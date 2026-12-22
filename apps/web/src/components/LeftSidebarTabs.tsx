@@ -1,0 +1,783 @@
+import React, { useMemo, useState } from 'react';
+import { RELIC_CATALOG, type Bounty, type RealmSnapshot } from '@hex-and-dagger/game-core';
+import {
+  Bot,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Cpu,
+  Flame,
+  Handshake,
+  Radio,
+  ScrollText,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  Trophy,
+  Users,
+} from 'lucide-react';
+import { shortAddress } from '../lib/wallet';
+import { getRiftSprite, LOOT_CHEST_SPRITE, RELIC_ICONS } from '../lib/sprites';
+
+type LeftTab = 'feed' | 'pacts' | 'crypto' | 'agent';
+
+interface LeftSidebarTabsProps {
+  snapshot: RealmSnapshot | null;
+  myAddress: string | null;
+  selectedCoord: { q: number; r: number } | null;
+  nowMs: number;
+  busy: boolean;
+  onFocusTile: (q: number, r: number) => void;
+  onSpawnRift: () => Promise<void>;
+  onCreateWarband: (name: string) => Promise<void>;
+  onJoinWarband: (warbandId: string) => Promise<void>;
+  onSignTreaty: (partnerAddress: string, bondEach: number) => Promise<void>;
+  onPostBounty: (
+    kind: Bounty['kind'],
+    targetQ: number,
+    targetR: number,
+    rewardGold: number,
+  ) => Promise<void>;
+  onClaimBounty: (bountyId: string) => Promise<void>;
+}
+
+export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
+  snapshot,
+  myAddress,
+  selectedCoord,
+  nowMs,
+  busy,
+  onFocusTile,
+  onSpawnRift,
+  onCreateWarband,
+  onJoinWarband,
+  onSignTreaty,
+  onPostBounty,
+  onClaimBounty,
+}) => {
+  const [collapsed, setCollapsed] = useState(false);
+  const [tab, setTab] = useState<LeftTab>('feed');
+
+  // Pacts form state
+  const [warbandName, setWarbandName] = useState('');
+  const [treatyPartner, setTreatyPartner] = useState('');
+  const [treatyBond, setTreatyBond] = useState(50);
+  const [bountyKind, setBountyKind] = useState<Bounty['kind']>('break_rift');
+  const [bountyReward, setBountyReward] = useState(60);
+
+  // Copy feedback for Agent SDK snippets
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const activeRifts = useMemo(
+    () => (snapshot ? snapshot.rifts.filter((r) => r.status !== 'collapsed') : []),
+    [snapshot],
+  );
+
+  const sortedLords = useMemo(() => {
+    if (!snapshot) return [];
+    return Object.values(snapshot.lords).sort(
+      (a, b) => b.essence - a.essence || b.victories - a.victories || b.gold - a.gold,
+    );
+  }, [snapshot]);
+
+  const otherLords = useMemo(
+    () => sortedLords.filter((l) => l.address !== myAddress),
+    [sortedLords, myAddress],
+  );
+
+  const myDeeds = useMemo(
+    () => (snapshot && myAddress ? snapshot.tiles.filter((t) => t.owner === myAddress) : []),
+    [snapshot, myAddress],
+  );
+
+  const myRelics = useMemo(
+    () => (snapshot && myAddress ? snapshot.relics.filter((r) => r.owner === myAddress) : []),
+    [snapshot, myAddress],
+  );
+
+  const copySnippet = (id: string, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    setCopiedId(id);
+    window.setTimeout(() => setCopiedId(null), 1600);
+  };
+
+  if (collapsed) {
+    return (
+      <div className="left-dock collapsed">
+        <button
+          className="game-panel btn-chunky btn-purple btn-sm"
+          style={{ padding: '10px 12px' }}
+          onClick={() => setCollapsed(false)}
+        >
+          <ChevronRight size={16} /> Realm Panels
+        </button>
+      </div>
+    );
+  }
+
+  const cliSnippet = `pnpm --filter @hex-and-dagger/agent-sdk playtest`;
+  const sdkSnippet = `import { HexAgentClient } from '@hex-and-dagger/agent-sdk';
+
+const agent = new HexAgentClient({
+  nodeUrl: 'http://localhost:3001',
+  callsign: 'My-DAO-Bot',
+  isAgent: true,
+});
+
+await agent.register();
+const realm = await agent.getRealm();
+// Forge real BN254 Groth16 proofs & raid Rifts!
+await agent.claimStronghold(4, 4);`;
+
+  return (
+    <aside className="game-panel left-dock" style={{ overflow: 'hidden' }}>
+      {/* Top 4-Tab Switcher + Collapse Button */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 6px 0 6px' }}>
+        <div className="tab-bar" style={{ flex: 1, padding: 3, borderBottom: 'none', borderRadius: 12 }}>
+          <button className={`tab-btn ${tab === 'feed' ? 'active' : ''}`} onClick={() => setTab('feed')}>
+            <Flame size={14} color={tab === 'feed' ? '#fde047' : '#f472b6'} />
+            <span>Rifts</span>
+          </button>
+          <button className={`tab-btn ${tab === 'pacts' ? 'active' : ''}`} onClick={() => setTab('pacts')}>
+            <Handshake size={14} color={tab === 'pacts' ? '#fde047' : '#2dd4bf'} />
+            <span>Pacts</span>
+          </button>
+          <button className={`tab-btn ${tab === 'crypto' ? 'active' : ''}`} onClick={() => setTab('crypto')}>
+            <Cpu size={14} color={tab === 'crypto' ? '#fde047' : '#c084fc'} />
+            <span>ZK Lab</span>
+          </button>
+          <button className={`tab-btn ${tab === 'agent' ? 'active' : ''}`} onClick={() => setTab('agent')}>
+            <Bot size={14} color={tab === 'agent' ? '#fde047' : '#38bdf8'} />
+            <span>Agents</span>
+          </button>
+        </div>
+        <button
+          className="btn-chunky btn-slate btn-sm"
+          style={{ padding: '8px 6px' }}
+          onClick={() => setCollapsed(true)}
+          title="Collapse Sidebar"
+        >
+          <ChevronLeft size={15} />
+        </button>
+      </div>
+
+      <div style={{ height: 2, background: 'rgba(14,10,32,0.75)', marginTop: 6 }} />
+
+      {/* Scrollable Tab Body */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 11, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {/* === TAB 1: WORLD FEED & RIFTS === */}
+        {tab === 'feed' && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#f9a8d4' }}>
+                🌀 Active Rift Dungeons ({activeRifts.length})
+              </span>
+              <button
+                className="btn-chunky btn-pink btn-sm"
+                disabled={busy}
+                onClick={() => onSpawnRift()}
+                title="Trigger a fresh drand-seeded Rift Dungeon on the map!"
+              >
+                <Sparkles size={12} /> + drand Rift
+              </button>
+            </div>
+
+            {activeRifts.length === 0 ? (
+              <div className="game-card" style={{ padding: 11, fontSize: 12, color: '#b8b0d8', textAlign: 'center' }}>
+                No active Rifts right now — hit <b>+ drand Rift</b> to tear open a Jelly-Void portal!
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {activeRifts.map((rf) => {
+                  const targetTime = rf.status === 'telegraph' ? rf.opensAt : rf.collapsesAt;
+                  const secs = Math.max(0, Math.ceil((targetTime - nowMs) / 1000));
+                  return (
+                    <button
+                      key={rf.id}
+                      className="game-card"
+                      onClick={() => onFocusTile(rf.q, rf.r)}
+                      style={{
+                        padding: '8px 10px',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        color: 'inherit',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        borderColor: rf.status === 'claimed' ? '#2dd4bf' : '#f472b6',
+                      }}
+                    >
+                      <img
+                        src={getRiftSprite(rf.tier)}
+                        alt={`Tier ${rf.tier} Rift`}
+                        className="pixel-art"
+                        style={{ width: 38, height: 38, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span className="font-display" style={{ fontSize: 13, fontWeight: 700, color: '#fbcfe8' }}>
+                            {rf.name}
+                          </span>
+                          <span style={{ fontSize: 11, color: '#fde047' }}>{'★'.repeat(rf.tier)}</span>
+                        </div>
+                        <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2 }}>
+                          ({rf.q},{rf.r}) • <b style={{ color: rf.status === 'claimed' ? '#5eead4' : '#fbbf24' }}>{rf.status.toUpperCase()}</b>{' '}
+                          • {secs}s • {Math.floor(rf.accumulatedEssence)} Ess
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Leaderboard */}
+            <div className="game-card" style={{ padding: 10 }}>
+              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', marginBottom: 6 }}>
+                <Trophy size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                Realm Lords &amp; AI Agents ({sortedLords.length})
+              </div>
+              {sortedLords.length === 0 ? (
+                <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Waiting for first Lord to enter…</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {sortedLords.slice(0, 7).map((lord, idx) => {
+                    const isMe = lord.address === myAddress;
+                    const deedsCount = snapshot?.tiles.filter((t) => t.owner === lord.address).length ?? 0;
+                    return (
+                      <div
+                        key={lord.address}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '5px 7px',
+                          borderRadius: 8,
+                          background: isMe ? 'rgba(45,212,191,0.16)' : 'rgba(12,9,28,0.55)',
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span className="mono" style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                            #{idx + 1}
+                          </span>
+                          <span
+                            style={{
+                              width: 9,
+                              height: 9,
+                              borderRadius: 99,
+                              background: lord.color,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {lord.callsign} {lord.isAgent ? '🤖' : ''} {isMe ? '(You)' : ''}
+                          </span>
+                        </div>
+                        <span className="mono" style={{ fontSize: 11, color: '#f9a8d4', flexShrink: 0 }}>
+                          {Math.floor(lord.essence)}E · {deedsCount}T
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Live Event Log */}
+            <div className="game-card" style={{ padding: 10 }}>
+              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#5eead4', marginBottom: 6 }}>
+                <ScrollText size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                Live World Feed
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {(snapshot?.recentEvents ?? []).slice(0, 14).map((ev) => (
+                  <div
+                    key={ev.id}
+                    style={{
+                      fontSize: 11.5,
+                      padding: '6px 8px',
+                      borderRadius: 8,
+                      background: 'rgba(12,9,28,0.6)',
+                      lineHeight: 1.35,
+                      borderLeft: '3px solid #a855f7',
+                    }}
+                  >
+                    <div style={{ color: '#f8fafc' }}>{ev.summary}</div>
+                    <div className="mono" style={{ fontSize: 9.5, color: '#8279a8', marginTop: 2 }}>
+                      {new Date(ev.timestamp).toLocaleTimeString()} · {ev.type}
+                    </div>
+                  </div>
+                ))}
+                {(snapshot?.recentEvents?.length ?? 0) === 0 && (
+                  <div style={{ fontSize: 11.5, color: '#94a3b8' }}>No events yet — claim a Keep to kick off the realm!</div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* === TAB 2: PACTS & BOUNTIES === */}
+        {tab === 'pacts' && (
+          <>
+            {/* Warbands */}
+            <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
+              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#5eead4' }}>
+                <Users size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                Warbands
+              </div>
+              <div style={{ display: 'flex', gap: 5 }}>
+                <input
+                  className="game-input"
+                  placeholder="New Warband name…"
+                  value={warbandName}
+                  onChange={(e) => setWarbandName(e.target.value)}
+                />
+                <button
+                  className="btn-chunky btn-mint btn-sm"
+                  disabled={busy || !myAddress || !warbandName.trim()}
+                  onClick={() => {
+                    void onCreateWarband(warbandName.trim());
+                    setWarbandName('');
+                  }}
+                >
+                  Create
+                </button>
+              </div>
+              {(snapshot?.warbands ?? []).map((wb) => {
+                const joined = Boolean(myAddress && wb.members.includes(myAddress));
+                return (
+                  <div
+                    key={wb.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      padding: '6px 8px',
+                      borderRadius: 9,
+                      background: 'rgba(12,9,28,0.65)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div>
+                      <div className="font-display" style={{ fontWeight: 700, color: '#fef08a' }}>
+                        {wb.name}
+                      </div>
+                      <div style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                        {wb.members.length} members • Chest {wb.warChestGold}g
+                      </div>
+                    </div>
+                    {joined ? (
+                      <span className="badge" style={{ background: '#0f766e', color: '#fff' }}>
+                        MEMBER
+                      </span>
+                    ) : (
+                      <button
+                        className="btn-chunky btn-slate btn-sm"
+                        disabled={busy || !myAddress}
+                        onClick={() => onJoinWarband(wb.id)}
+                      >
+                        Join
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Staked Treaties */}
+            <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
+              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#c4b5fd' }}>
+                <Handshake size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                Staked Treaties (Bond-Slashing!)
+              </div>
+              <select
+                className="game-select"
+                value={treatyPartner}
+                onChange={(e) => setTreatyPartner(e.target.value)}
+              >
+                <option value="">Select partner Lord…</option>
+                {otherLords.map((l) => (
+                  <option key={l.address} value={l.address}>
+                    {l.callsign} ({shortAddress(l.address)})
+                  </option>
+                ))}
+              </select>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  type="number"
+                  min={10}
+                  max={500}
+                  className="game-input"
+                  value={treatyBond}
+                  onChange={(e) => setTreatyBond(Math.max(10, Number(e.target.value)))}
+                />
+                <button
+                  className="btn-chunky btn-purple btn-sm"
+                  style={{ flexShrink: 0 }}
+                  disabled={busy || !myAddress || !treatyPartner}
+                  onClick={() => onSignTreaty(treatyPartner, treatyBond)}
+                >
+                  Sign ({treatyBond}g)
+                </button>
+              </div>
+              {(snapshot?.treaties ?? []).slice(0, 5).map((tr) => (
+                <div
+                  key={tr.id}
+                  style={{
+                    fontSize: 11,
+                    padding: '6px 8px',
+                    borderRadius: 8,
+                    background: 'rgba(12,9,28,0.65)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span>
+                    {snapshot?.lords[tr.lordA]?.callsign || shortAddress(tr.lordA)} 🤝{' '}
+                    {snapshot?.lords[tr.lordB]?.callsign || shortAddress(tr.lordB)}
+                  </span>
+                  <span style={{ color: tr.status === 'broken' ? '#fb7185' : '#5eead4', fontWeight: 700 }}>
+                    {tr.status.toUpperCase()} ({tr.bondEach}g)
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {/* Permissionless Bounties */}
+            <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
+              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fdba74' }}>
+                <Target size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                Permissionless Bounties
+              </div>
+              <div style={{ fontSize: 11, color: '#cbd5e1' }}>
+                Target Hex: <b>{selectedCoord ? `(${selectedCoord.q}, ${selectedCoord.r})` : 'Click a hex on map'}</b>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 78px', gap: 6 }}>
+                <select
+                  className="game-select"
+                  value={bountyKind}
+                  onChange={(e) => setBountyKind(e.target.value as Bounty['kind'])}
+                >
+                  <option value="break_rift">Break Rift</option>
+                  <option value="conquer_tile">Conquer Tile</option>
+                  <option value="scout_tile">ZK Scout Tile</option>
+                </select>
+                <input
+                  type="number"
+                  min={15}
+                  max={500}
+                  className="game-input"
+                  value={bountyReward}
+                  onChange={(e) => setBountyReward(Math.max(15, Number(e.target.value)))}
+                />
+              </div>
+              <button
+                className="btn-chunky btn-orange btn-sm"
+                disabled={busy || !myAddress || !selectedCoord}
+                onClick={() => {
+                  if (!selectedCoord) return;
+                  void onPostBounty(bountyKind, selectedCoord.q, selectedCoord.r, bountyReward);
+                }}
+              >
+                Post {bountyReward}g Bounty
+              </button>
+
+              {(snapshot?.bounties ?? []).map((b) => (
+                <div
+                  key={b.id}
+                  style={{
+                    fontSize: 11.5,
+                    padding: '6px 8px',
+                    borderRadius: 9,
+                    background: 'rgba(12,9,28,0.65)',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 6,
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 700, color: '#fde047' }}>
+                      {b.kind.replace('_', ' ')} ({b.targetQ},{b.targetR}) · {b.rewardGold}g
+                    </div>
+                    <div style={{ fontSize: 10, color: '#94a3b8' }}>Status: {b.status}</div>
+                  </div>
+                  {b.status === 'open' && (
+                    <button
+                      className="btn-chunky btn-gold btn-sm"
+                      disabled={busy || !myAddress}
+                      onClick={() => onClaimBounty(b.id)}
+                    >
+                      Claim
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+
+        {/* === TAB 3: CRYPTO & STANDARDS LAB === */}
+        {tab === 'crypto' && (
+          <>
+            {/* Protocol Badges */}
+            <div className="game-card" style={{ padding: 11 }}>
+              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fef08a', marginBottom: 7 }}>
+                Stellar Protocol 25 Stack
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                <span className="badge" style={{ background: '#854d0e', color: '#fef08a' }}>
+                  SEP-41 RealmGold
+                </span>
+                <span className="badge" style={{ background: '#0f766e', color: '#99f6e4' }}>
+                  SEP-50 OZ NFTs
+                </span>
+                <span className="badge" style={{ background: '#6b21a8', color: '#e9d5ff' }}>
+                  CAP-74/75 BN254 + Poseidon
+                </span>
+                <span className="badge" style={{ background: '#075985', color: '#bae6fd' }}>
+                  CAP-59 BLS12-381 drand
+                </span>
+              </div>
+            </div>
+
+            {/* Live drand Beacon Inspector */}
+            <div className="game-card" style={{ padding: 11 }}>
+              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#7dd3fc', marginBottom: 5 }}>
+                <Radio size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                Live drand Quicknet Pulse
+              </div>
+              <div className="mono" style={{ fontSize: 11, color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <div>Round: <b style={{ color: '#fef08a' }}>#{snapshot?.latestDrand.round ?? '—'}</b></div>
+                <div>Source: <span style={{ color: '#5eead4' }}>{snapshot?.latestDrand.source ?? '—'}</span></div>
+                <div style={{ wordBreak: 'break-all', fontSize: 10, color: '#a5b4fc' }}>
+                  Rand: {snapshot?.latestDrand.randomness ?? '—'}
+                </div>
+              </div>
+            </div>
+
+            {/* Owned SEP-50 Deeds & Relics */}
+            <div className="game-card" style={{ padding: 11 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 7 }}>
+                <img
+                  src={LOOT_CHEST_SPRITE}
+                  alt="Relic Loot Chest"
+                  className="pixel-art float-bob"
+                  style={{ width: 38, height: 38, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                />
+                <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#d8b4fe' }}>
+                  My SEP-50 Deeds ({myDeeds.length}) &amp; Relics ({myRelics.length})
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                {myDeeds.map((d) => (
+                  <button
+                    key={`${d.q},${d.r}`}
+                    className="badge"
+                    style={{ background: '#1e1640', color: '#5eead4', cursor: 'pointer' }}
+                    onClick={() => onFocusTile(d.q, d.r)}
+                  >
+                    Deed #{d.deedTokenId ?? '?'} ({d.q},{d.r})
+                  </button>
+                ))}
+                {myDeeds.length === 0 && (
+                  <span style={{ fontSize: 11.5, color: '#94a3b8' }}>No Deeds yet — claim a Stronghold!</span>
+                )}
+              </div>
+
+              {myRelics.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 9 }}>
+                  {myRelics.map((rel) => (
+                    <div
+                      key={rel.tokenId}
+                      style={{
+                        padding: '6px 8px',
+                        borderRadius: 10,
+                        background: 'rgba(168,85,247,0.2)',
+                        border: '1.5px solid rgba(216,180,254,0.35)',
+                        fontSize: 11.5,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <img
+                        src={RELIC_ICONS[rel.kind]}
+                        alt={rel.name}
+                        className="relic-icon"
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ color: '#fef08a', fontWeight: 700 }}>
+                          #{rel.tokenId} {rel.name}
+                        </div>
+                        <div style={{ fontSize: 10.5, color: '#e9d5ff' }}>{rel.bonusText}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Relic Vault Showcase (all 4 pixel Relic icons visible!) */}
+              <div style={{ marginTop: 9, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, color: '#b8b0d8', marginBottom: 6 }}>
+                  Rift Relic Drop Pool
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                  {RELIC_CATALOG.map((cat) => {
+                    const ownedCount = myRelics.filter((r) => r.kind === cat.kind).length;
+                    return (
+                      <div
+                        key={cat.kind}
+                        title={`${cat.name} — ${cat.bonusText}`}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '5px 7px',
+                          borderRadius: 9,
+                          background: ownedCount > 0 ? 'rgba(250,204,21,0.14)' : 'rgba(12,9,28,0.55)',
+                          border: ownedCount > 0 ? '1px solid rgba(250,204,21,0.5)' : '1px solid rgba(255,255,255,0.06)',
+                          opacity: ownedCount > 0 ? 1 : 0.78,
+                        }}
+                      >
+                        <img
+                          src={RELIC_ICONS[cat.kind]}
+                          alt={cat.name}
+                          className="relic-icon"
+                          style={{ width: 24, height: 24 }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 10.5, fontWeight: 700, color: ownedCount > 0 ? '#fde047' : '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {cat.name.replace('Cloak of ', '').replace('Sparkly ', '').replace('Crown of ', '').replace('Honk-o-Matic ', '')}
+                          </div>
+                          <div style={{ fontSize: 9.5, color: ownedCount > 0 ? '#5eead4' : '#94a3b8' }}>
+                            {ownedCount > 0 ? `Owned ×${ownedCount}` : `+${Math.round(cat.powerBonusBps / 100)}%`}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Verified Groth16 Proof Receipts */}
+            <div className="game-card" style={{ padding: 11 }}>
+              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#86efac', marginBottom: 6 }}>
+                <ShieldCheck size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                Verified Groth16 Proof Receipts ({snapshot?.recentProofs.length ?? 0})
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {(snapshot?.recentProofs ?? []).slice(0, 12).map((pr) => (
+                  <div
+                    key={pr.id}
+                    style={{
+                      padding: '7px 8px',
+                      borderRadius: 9,
+                      background: 'rgba(12,9,28,0.7)',
+                      borderLeft: '3px solid #2dd4bf',
+                      fontSize: 11,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                      <span className="mono" style={{ color: '#5eead4' }}>{pr.circuit}</span>
+                      <span style={{ color: '#86efac' }}>
+                        ✓ {pr.provingMs ? `${pr.provingMs}ms` : 'BN254'}
+                      </span>
+                    </div>
+                    <div className="mono" style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+                      Prover: {shortAddress(pr.prover)} · Signals: [{pr.publicSignals.slice(0, 2).map((s) => s.length > 10 ? s.slice(0, 8) + '…' : s).join(', ')}]
+                    </div>
+                  </div>
+                ))}
+                {(snapshot?.recentProofs.length ?? 0) === 0 && (
+                  <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
+                    Claim a Stronghold or Seal a ZK Garrison to generate your first live BN254 proof receipt!
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* === TAB 4: CONNECT YOUR OWN AGENT === */}
+        {tab === 'agent' && (
+          <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Bot size={22} color="#38bdf8" />
+              <div>
+                <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#7dd3fc' }}>
+                  Open Agent &amp; DAO Arena
+                </div>
+                <div style={{ fontSize: 11, color: '#b8b0d8' }}>
+                  No privileged bots — every human, AI agent, or DAO uses the exact same Stellar keys &amp; Groth16 proofs!
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#fde047' }}>1. Launch Autonomous Rival Agents</span>
+                <button
+                  className="btn-chunky btn-slate btn-sm"
+                  style={{ padding: '2px 7px', fontSize: 10 }}
+                  onClick={() => copySnippet('cli', cliSnippet)}
+                >
+                  {copiedId === 'cli' ? <Check size={11} /> : <Copy size={11} />} Copy
+                </button>
+              </div>
+              <pre
+                className="mono"
+                style={{
+                  fontSize: 10.5,
+                  background: '#0d0920',
+                  padding: 8,
+                  borderRadius: 8,
+                  overflowX: 'auto',
+                  color: '#5eead4',
+                }}
+              >
+                {cliSnippet}
+              </pre>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#d8b4fe' }}>2. Plug In Your Own Agent SDK</span>
+                <button
+                  className="btn-chunky btn-slate btn-sm"
+                  style={{ padding: '2px 7px', fontSize: 10 }}
+                  onClick={() => copySnippet('sdk', sdkSnippet)}
+                >
+                  {copiedId === 'sdk' ? <Check size={11} /> : <Copy size={11} />} Copy
+                </button>
+              </div>
+              <pre
+                className="mono"
+                style={{
+                  fontSize: 10,
+                  background: '#0d0920',
+                  padding: 8,
+                  borderRadius: 8,
+                  overflowX: 'auto',
+                  color: '#e9d5ff',
+                  lineHeight: 1.45,
+                }}
+              >
+                {sdkSnippet}
+              </pre>
+            </div>
+
+            <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45 }}>
+              <b>Live World API:</b> <span className="mono" style={{ color: '#fde047' }}>GET /api/realm</span> ·{' '}
+              <span className="mono" style={{ color: '#5eead4' }}>WS /ws</span> ·{' '}
+              <span className="mono" style={{ color: '#f9a8d4' }}>POST /api/action/*</span>
+            </div>
+          </div>
+        )}
+      </div>
+    </aside>
+  );
+};

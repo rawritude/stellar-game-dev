@@ -1,0 +1,350 @@
+{
+  "version": 1,
+  "count": 36,
+  "sprites": {
+    "portrait-vanguard": {
+      "path": "/sprites/portrait-vanguard.png",
+      "category": "portrait",
+      "grid": "256x256",
+      "width": 256,
+      "height": 256,
+      "coverage": 0.758,
+      "avgSaturation": 0.551
+    },
+    "portrait-ranger": {
+      "path": "/sprites/portrait-ranger.png",
+      "category": "portrait",
+      "grid": "256x256",
+      "width": 256,
+      "height": 256,
+      "coverage": 0.758,
+      "avgSaturation": 0.543
+    },
+    "portrait-arcanist": {
+      "path": "/sprites/portrait-arcanist.png",
+      "category": "portrait",
+      "grid": "256x256",
+      "width": 256,
+      "height": 256,
+      "coverage": 0.758,
+      "avgSaturation": 0.505
+    },
+    "portrait-raider": {
+      "path": "/sprites/portrait-raider.png",
+      "category": "portrait",
+      "grid": "256x256",
+      "width": 256,
+      "height": 256,
+      "coverage": 0.758,
+      "avgSaturation": 0.63
+    },
+    "emblem": {
+      "path": "/sprites/emblem.png",
+      "category": "emblem",
+      "grid": "256x256",
+      "width": 256,
+      "height": 256,
+      "coverage": 0.596,
+      "avgSaturation": 0.543
+    },
+    "sprite-shellbasher": {
+      "path": "/sprites/sprite-shellbasher.png",
+      "category": "monster",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.524,
+      "avgSaturation": 0.62,
+      "animated": true,
+      "frames": [
+        "/sprites/sprite-shellbasher-f0.png",
+        "/sprites/sprite-shellbasher-f1.png"
+      ]
+    },
+    "sprite-shellbasher-f0": {
+      "path": "/sprites/sprite-shellbasher-f0.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.524,
+      "avgSaturation": 0.62
+    },
+    "sprite-shellbasher-f1": {
+      "path": "/sprites/sprite-shellbasher-f1.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.542,
+      "avgSaturation": 0.621
+    },
+    "sprite-peepbow": {
+      "path": "/sprites/sprite-peepbow.png",
+      "category": "monster",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.443,
+      "avgSaturation": 0.55,
+      "animated": true,
+      "frames": [
+        "/sprites/sprite-peepbow-f0.png",
+        "/sprites/sprite-peepbow-f1.png"
+      ]
+    },
+    "sprite-peepbow-f0": {
+      "path": "/sprites/sprite-peepbow-f0.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.443,
+      "avgSaturation": 0.55
+    },
+    "sprite-peepbow-f1": {
+      "path": "/sprites/sprite-peepbow-f1.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.456,
+      "avgSaturation": 0.552
+    },
+    "sprite-fizzlewiz": {
+      "path": "/sprites/sprite-fizzlewiz.png",
+      "category": "monster",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.475,
+      "avgSaturation": 0.53,
+      "animated": true,
+      "frames": [
+        "/sprites/sprite-fizzlewiz-f0.png",
+        "/sprites/sprite-fizzlewiz-f1.png"
+      ]
+    },
+    "sprite-fizzlewiz-f0": {
+      "path": "/sprites/sprite-fizzlewiz-f0.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.475,
+      "avgSaturation": 0.53
+    },
+    "sprite-fizzlewiz-f1": {
+      "path": "/sprites/sprite-fizzlewiz-f1.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.483,
+      "avgSaturation": 0.532
+    },
+    "sprite-stabnib": {
+      "path": "/sprites/sprite-stabnib.png",
+      "category": "monster",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.44,
+      "avgSaturation": 0.558,
+      "animated": true,
+      "frames": [
+        "/sprites/sprite-stabnib-f0.png",
+        "/sprites/sprite-stabnib-f1.png"
+      ]
+    },
+    "sprite-stabnib-f0": {
+      "path": "/sprites/sprite-stabnib-f0.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.44,
+      "avgSaturation": 0.558
+    },
+    "sprite-stabnib-f1": {
+      "path": "/sprites/sprite-stabnib-f1.png",
+      "category": "monster-frame",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.471,
+      "avgSaturation": 0.552
+    },
+    "keep-lv1": {
+      "path": "/sprites/keep-lv1.png",
+      "category": "keep",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.485,
+      "avgSaturation": 0.625
+    },
+    "keep-lv2": {
+      "path": "/sprites/keep-lv2.png",
+      "category": "keep",
+      "grid": "64x64@2x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.439,
+      "avgSaturation": 0.449
+    },
+    "keep-lv3": {
+      "path": "/sprites/keep-lv3.png",
+      "category": "keep",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.589,
+      "avgSaturation": 0.39
+    },
+    "rift-t1": {
+      "path": "/sprites/rift-t1.png",
+      "category": "rift",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.45,
+      "avgSaturation": 0.512
+    },
+    "rift-t2": {
+      "path": "/sprites/rift-t2.png",
+      "category": "rift",
+      "grid": "64x64@2x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.59,
+      "avgSaturation": 0.419
+    },
+    "rift-t3": {
+      "path": "/sprites/rift-t3.png",
+      "category": "rift",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.589,
+      "avgSaturation": 0.574
+    },
+    "prop-meadow": {
+      "path": "/sprites/prop-meadow.png",
+      "category": "prop",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.345,
+      "avgSaturation": 0.608
+    },
+    "prop-crags": {
+      "path": "/sprites/prop-crags.png",
+      "category": "prop",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.247,
+      "avgSaturation": 0.377
+    },
+    "prop-peaks": {
+      "path": "/sprites/prop-peaks.png",
+      "category": "prop",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.26,
+      "avgSaturation": 0.467
+    },
+    "prop-marsh": {
+      "path": "/sprites/prop-marsh.png",
+      "category": "prop",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.302,
+      "avgSaturation": 0.531
+    },
+    "prop-ashlands": {
+      "path": "/sprites/prop-ashlands.png",
+      "category": "prop",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.345,
+      "avgSaturation": 0.508
+    },
+    "trap-spikes": {
+      "path": "/sprites/trap-spikes.png",
+      "category": "trap",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.42,
+      "avgSaturation": 0.34
+    },
+    "trap-snare": {
+      "path": "/sprites/trap-snare.png",
+      "category": "trap",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.319,
+      "avgSaturation": 0.556
+    },
+    "trap-decoy": {
+      "path": "/sprites/trap-decoy.png",
+      "category": "trap",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.292,
+      "avgSaturation": 0.457
+    },
+    "relic-cloak": {
+      "path": "/sprites/relic-cloak.png",
+      "category": "relic",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.332,
+      "avgSaturation": 0.606
+    },
+    "relic-dagger": {
+      "path": "/sprites/relic-dagger.png",
+      "category": "relic",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.181,
+      "avgSaturation": 0.538
+    },
+    "relic-crown": {
+      "path": "/sprites/relic-crown.png",
+      "category": "relic",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.285,
+      "avgSaturation": 0.589
+    },
+    "relic-horn": {
+      "path": "/sprites/relic-horn.png",
+      "category": "relic",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.24,
+      "avgSaturation": 0.493
+    },
+    "loot-chest": {
+      "path": "/sprites/loot-chest.png",
+      "category": "loot",
+      "grid": "64x64@2x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.512,
+      "avgSaturation": 0.69
+    }
+  }
+}

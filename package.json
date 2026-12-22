@@ -1,0 +1,18 @@
+{
+  "name": "hex-and-dagger",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HEX & DAGGER — Persistent ownable-map territory & Rift Dungeon conquest game on Stellar/Soroban with ZK privacy and drand randomness.",
+  "scripts": {
+    "dev:web": "pnpm --filter @hex-and-dagger/web dev",
+    "dev:node": "pnpm --filter @hex-and-dagger/node dev",
+    "test:juice": "pnpm --filter @hex-and-dagger/game-juice test",
+    "test:bridge": "pnpm --filter @hex-and-dagger/stellar-bridge test",
+    "build:circuits": "pnpm --filter @hex-and-dagger/circuits build",
+    "test:circuits": "pnpm --filter @hex-and-dagger/circuits test",
+    "build:contracts": "scripts/build-contracts.sh",
+    "test:contracts": "cargo test --workspace",
+    "playtest:agents": "pnpm --filter @hex-and-dagger/agent-sdk playtest"
+  },
+  "packageManager": "pnpm@10.0.0"
+}

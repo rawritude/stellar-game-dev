@@ -1,0 +1,848 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  hexDistance,
+  type Bounty,
+  type RealmSnapshot,
+  type ScoutQueryType,
+  type ScoutRequest,
+  type Squad,
+  type StealthMarch,
+  type StructureKind,
+  type TrapType,
+  type UnitKey,
+} from '@hex-and-dagger/game-core';
+import { HexAtlasCanvas } from './components/HexAtlasCanvas';
+import { HeaderHUD } from './components/HeaderHUD';
+import { LeftSidebarTabs } from './components/LeftSidebarTabs';
+import { TileDrawer } from './components/TileDrawer';
+import { ZkProvingToast, type ToastItem } from './components/ZkProvingToast';
+import { connectRealmSocket, fetchRealmSnapshot, realmApi } from './lib/api';
+import { sound } from './lib/sound';
+import {
+  connectFreighterWallet,
+  createQuickPlayWallet,
+  loadSavedWallet,
+  type WalletIdentity,
+} from './lib/wallet';
+import {
+  getGarrisonWitness,
+  getMarchWitness,
+  proveGarrisonCommitBrowser,
+  proveScoutResponseBrowser,
+  proveStealthMarchBrowser,
+  saveGarrisonWitness,
+  saveMarchWitness,
+} from './lib/zkClient';
+import { Crosshair, Sparkles, X } from 'lucide-react';
+
+export function App() {
+  const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [wallet, setWallet] = useState<WalletIdentity | null>(() => loadSavedWallet());
+  const [selectedCoord, setSelectedCoord] = useState<{ q: number; r: number } | null>({ q: 4, r: 4 });
+  const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number } | null>(null);
+
+  // Stealth march targeting state
+  const [targetingFrom, setTargetingFrom] = useState<{ q: number; r: number } | null>(null);
+  const [pickedTarget, setPickedTarget] = useState<{ q: number; r: number } | null>(null);
+
+  // UI feedback states
+  const [busy, setBusy] = useState(false);
+  const [provingLabel, setProvingLabel] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [sfxMuted, setSfxMuted] = useState(() => sound.isMuted());
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const toastIdRef = useRef(1);
+  const registeredAddrRef = useRef<string | null>(null);
+
+  const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
+    const id = toastIdRef.current++;
+    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4400);
+  }, []);
+
+  // 1-second live clock for countdowns & progress bars
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Initial fetch + live WebSocket + fallback polling
+  const refreshRealm = useCallback(async () => {
+    try {
+      const snap = await fetchRealmSnapshot();
+      setSnapshot(snap);
+    } catch {
+      // ignore transient network errors while node starts
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshRealm();
+    const cleanup = connectRealmSocket(
+      (snap) => setSnapshot(snap),
+      (connected) => setWsConnected(connected),
+    );
+    const poll = window.setInterval(() => {
+      void refreshRealm();
+    }, 5000);
+    return () => {
+      cleanup();
+      window.clearInterval(poll);
+    };
+  }, [refreshRealm]);
+
+  // Auto-register saved wallet with World Node if not yet in snapshot.lords
+  useEffect(() => {
+    if (!wallet || !snapshot) return;
+    if (snapshot.lords[wallet.address]) {
+      registeredAddrRef.current = wallet.address;
+      return;
+    }
+    if (registeredAddrRef.current === wallet.address) return;
+    registeredAddrRef.current = wallet.address;
+    void realmApi
+      .register({
+        address: wallet.address,
+        callsign: wallet.callsign,
+        isAgent: false,
+        color: wallet.color,
+      })
+      .then((res) => {
+        if (res.snapshot) setSnapshot(res.snapshot);
+      })
+      .catch(() => {
+        registeredAddrRef.current = null;
+      });
+  }, [wallet, snapshot]);
+
+  // Ensure a wallet exists (1-click seamless onboarding)
+  const ensureWallet = useCallback(async (): Promise<WalletIdentity> => {
+    if (wallet) {
+      if (!snapshot?.lords[wallet.address]) {
+        const res = await realmApi.register({
+          address: wallet.address,
+          callsign: wallet.callsign,
+          isAgent: false,
+          color: wallet.color,
+        });
+        if (res.snapshot) setSnapshot(res.snapshot);
+      }
+      return wallet;
+    }
+    const created = createQuickPlayWallet();
+    setWallet(created);
+    const res = await realmApi.register({
+      address: created.address,
+      callsign: created.callsign,
+      isAgent: false,
+      color: created.color,
+    });
+    if (res.snapshot) setSnapshot(res.snapshot);
+    return created;
+  }, [wallet, snapshot]);
+
+  const handleQuickPlay = async () => {
+    sound.play('click');
+    setBusy(true);
+    try {
+      const created = createQuickPlayWallet();
+      setWallet(created);
+      registeredAddrRef.current = null;
+      const res = await realmApi.register({
+        address: created.address,
+        callsign: created.callsign,
+        isAgent: false,
+        color: created.color,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      sound.play('claim');
+      pushToast('success', `Welcome, ${created.callsign}! Stellar Ed25519 keypair ready.`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Failed to register Quick Play wallet');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConnectFreighter = async () => {
+    sound.play('click');
+    setBusy(true);
+    try {
+      const connected = await connectFreighterWallet();
+      setWallet(connected);
+      registeredAddrRef.current = null;
+      const res = await realmApi.register({
+        address: connected.address,
+        callsign: connected.callsign,
+        isAgent: false,
+        color: connected.color,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      sound.play('claim');
+      pushToast('success', `Freighter connected as ${connected.callsign}!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Freighter connection failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleMute = () => {
+    setSfxMuted(sound.toggleMute());
+  };
+
+  const handleSelectTile = (q: number, r: number) => {
+    sound.play('click');
+    setSelectedCoord({ q, r });
+  };
+
+  const handleFocusTile = (q: number, r: number) => {
+    sound.play('click');
+    setSelectedCoord({ q, r });
+    setFocusRequest({ q, r, nonce: Date.now() });
+  };
+
+  const handleQuickTargetTile = (targetQ: number, targetR: number) => {
+    if (!snapshot || !wallet) return;
+    const myTiles = snapshot.tiles.filter((t) => t.owner === wallet.address);
+    if (myTiles.length === 0) return;
+
+    // Pick closest owned tile to the target
+    let best = myTiles[0];
+    let bestDist = hexDistance(best.q, best.r, targetQ, targetR);
+    for (const t of myTiles) {
+      const d = hexDistance(t.q, t.r, targetQ, targetR);
+      if (d < bestDist) {
+        best = t;
+        bestDist = d;
+      }
+    }
+
+    sound.play('click');
+    setSelectedCoord({ q: best.q, r: best.r });
+    setPickedTarget({ q: targetQ, r: targetR });
+    setTargetingFrom(null);
+    if (bestDist > 4) {
+      pushToast(
+        'info',
+        `Target (${targetQ},${targetR}) is ${bestDist} hexes away — conquer a closer hex first (max range 4)!`,
+      );
+    }
+  };
+
+  // === GAMEPLAY & ZK ACTIONS ===
+
+  const handleClaimStronghold = async (q: number, r: number) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const starterSquad: Squad = { vanguard: 3, ranger: 2, arcanist: 1, raider: 2 };
+      const starterTrap: TrapType = 0;
+
+      setProvingLabel(`Sealing starter Critter Keep at (${q},${r}) with garrison_commit…`);
+      const proved = await proveGarrisonCommitBrowser({
+        squad: starterSquad,
+        trap: starterTrap,
+        maxTotalUnits: 12,
+      });
+
+      const res = await realmApi.claimStronghold({
+        address: activeWallet.address,
+        q,
+        r,
+        commitment: proved.commitment,
+        threatTier: proved.threatTier,
+        proof: proved.proof,
+        publicSignals: proved.publicSignals,
+        provingMs: proved.provingMs,
+      });
+
+      saveGarrisonWitness(activeWallet.address, {
+        q,
+        r,
+        squad: starterSquad,
+        trap: starterTrap,
+        salt: proved.salt,
+        commitment: proved.commitment,
+        threatTier: proved.threatTier,
+        updatedAt: Date.now(),
+      });
+
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+
+      sound.play('claim');
+      pushToast('success', `Critter Keep planted at (${q},${r})! Groth16 proved in ${proved.provingMs}ms.`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Claim Stronghold failed');
+    } finally {
+      setProvingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  const handleUpgradeStructure = async (q: number, r: number, structure: StructureKind) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.upgradeStructure({ address: activeWallet.address, q, r, structure });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('upgrade');
+      pushToast('success', `Upgraded ${structure} at (${q},${r})!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Upgrade failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRecruit = async (q: number, r: number, unit: UnitKey, count: number) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.recruit({ address: activeWallet.address, q, r, unit, count });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('recruit');
+      pushToast('success', `Queued +${count} ${unit} at (${q},${r})!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Recruit failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHarvest = async (q: number, r: number) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.harvest({ address: activeWallet.address, q, r });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('loot');
+      pushToast('success', `Harvested SEP-41 RealmGold from (${q},${r})!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Harvest failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCommitGarrison = async (
+    q: number,
+    r: number,
+    squad: Squad,
+    trap: TrapType,
+    maxUnits: number,
+  ) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      setProvingLabel(`Proving hidden garrison & trap at (${q},${r}) with garrison_commit…`);
+      const proved = await proveGarrisonCommitBrowser({
+        squad,
+        trap,
+        maxTotalUnits: maxUnits,
+      });
+
+      const res = await realmApi.commitGarrison({
+        address: activeWallet.address,
+        q,
+        r,
+        commitment: proved.commitment,
+        threatTier: proved.threatTier,
+        proof: proved.proof,
+        publicSignals: proved.publicSignals,
+        provingMs: proved.provingMs,
+      });
+
+      saveGarrisonWitness(activeWallet.address, {
+        q,
+        r,
+        squad,
+        trap,
+        salt: proved.salt,
+        commitment: proved.commitment,
+        threatTier: proved.threatTier,
+        updatedAt: Date.now(),
+      });
+
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('zkSeal');
+      pushToast('success', `ZK Garrison sealed (Tier ${proved.threatTier}) in ${proved.provingMs}ms!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Commit ZK Garrison failed');
+    } finally {
+      setProvingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  const handleLaunchStealthMarch = async (
+    fromQ: number,
+    fromR: number,
+    targetQ: number,
+    targetR: number,
+    squad: Squad,
+    maxUnits: number,
+  ) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      setProvingLabel(`Concealing target (${targetQ},${targetR}) with stealth_march Groth16…`);
+      const proved = await proveStealthMarchBrowser({
+        originQ: fromQ,
+        originR: fromR,
+        targetQ,
+        targetR,
+        squad,
+        maxRange: 4,
+        maxSquadUnits: maxUnits,
+      });
+
+      const res = await realmApi.launchStealthMarch({
+        address: activeWallet.address,
+        fromQ,
+        fromR,
+        marchCommitment: proved.marchCommitment,
+        squadSize: proved.squadSize,
+        proof: proved.proof,
+        publicSignals: proved.publicSignals,
+        provingMs: proved.provingMs,
+      });
+
+      const returnedId = res.march?.id || res.marchId;
+      saveMarchWitness(activeWallet.address, {
+        marchId: returnedId,
+        fromQ,
+        fromR,
+        targetQ,
+        targetR,
+        squad,
+        salt: proved.salt,
+        marchCommitment: proved.marchCommitment,
+        squadSize: proved.squadSize,
+        createdAt: Date.now(),
+      });
+
+      setTargetingFrom(null);
+      setPickedTarget(null);
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('march');
+      pushToast(
+        'success',
+        `Stealth March launched (${proved.squadSize} critters)! Target hidden via Groth16 (${proved.provingMs}ms).`,
+      );
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Stealth March failed');
+    } finally {
+      setProvingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  const handleRequestScout = async (
+    q: number,
+    r: number,
+    queryType: ScoutQueryType,
+    threshold: number,
+  ) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.requestScout({
+        address: activeWallet.address,
+        q,
+        r,
+        queryType,
+        threshold,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('alert');
+      pushToast('info', `ZK Scout dispatched to (${q},${r})! Awaiting defender's Groth16 proof.`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Scout request failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRespondScout = async (req: ScoutRequest) => {
+    if (!wallet) return;
+    setBusy(true);
+    try {
+      const witness = getGarrisonWitness(wallet.address, req.q, req.r);
+      if (!witness) {
+        throw new Error(`No local ZK garrison witness found for (${req.q},${req.r}). Seal your ZK Garrison first!`);
+      }
+      setProvingLabel(`Proving truthful scout answer for (${req.q},${req.r}) with scout_response…`);
+      const proved = await proveScoutResponseBrowser({
+        witness,
+        queryType: req.queryType,
+        threshold: req.threshold,
+      });
+
+      const res = await realmApi.respondScout({
+        address: wallet.address,
+        requestId: req.id,
+        meetsThreshold: proved.meetsThreshold,
+        proof: proved.proof,
+        publicSignals: proved.publicSignals,
+        provingMs: proved.provingMs,
+      });
+
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('zkSeal');
+      pushToast(
+        'success',
+        `ZK Scout answered (${proved.meetsThreshold ? 'YES' : 'NO'}) without leaking counts! (${proved.provingMs}ms)`,
+      );
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Scout response failed');
+    } finally {
+      setProvingLabel(null);
+      setBusy(false);
+    }
+  };
+
+  const handleRevealMarch = async (march: StealthMarch) => {
+    if (!wallet) return;
+    setBusy(true);
+    try {
+      const w = getMarchWitness(wallet.address, march.id, march.marchCommitment);
+      if (!w) {
+        throw new Error('March secret witness not found in browser vault!');
+      }
+      const res = await realmApi.revealMarch({
+        address: wallet.address,
+        marchId: march.id,
+        targetQ: w.targetQ,
+        targetR: w.targetR,
+        squad: w.squad,
+        salt: w.salt,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('march');
+      pushToast('success', `Target (${w.targetQ},${w.targetR}) revealed! Clash underway!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Reveal March failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResolveBattle = async (march: StealthMarch, asDefender: boolean) => {
+    if (!wallet) return;
+    setBusy(true);
+    try {
+      let payload: {
+        address: string;
+        marchId: string;
+        defenderSquad?: Squad;
+        defenderTrap?: TrapType;
+        defenderSalt?: string;
+      } = {
+        address: wallet.address,
+        marchId: march.id,
+      };
+
+      if (asDefender && march.revealedTargetQ !== undefined && march.revealedTargetR !== undefined) {
+        const witness = getGarrisonWitness(wallet.address, march.revealedTargetQ, march.revealedTargetR);
+        if (!witness) {
+          throw new Error(
+            `No local ZK garrison witness found for (${march.revealedTargetQ},${march.revealedTargetR})!`,
+          );
+        }
+        payload = {
+          ...payload,
+          defenderSquad: witness.squad,
+          defenderTrap: witness.trap,
+          defenderSalt: witness.salt,
+        };
+      }
+
+      const res = await realmApi.resolveBattle(payload);
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('loot');
+      pushToast('success', 'Battle resolved with verifiable drand randomness!');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Resolve Battle failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClaimRiftCollapse = async (riftId: string) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.claimRiftCollapse({ address: activeWallet.address, riftId });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('loot');
+      pushToast('success', 'Rift collapsed! Loot burst + SEP-50 Relic NFT minted!');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Rift collapse claim failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSpawnRift = async () => {
+    setBusy(true);
+    try {
+      const res = await realmApi.spawnRift({ address: wallet?.address });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('rift');
+      pushToast('info', 'Fresh drand-seeded Jelly-Void Rift tore open on the Atlas!');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Spawn Rift failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateWarband = async (name: string) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.createWarband({ address: activeWallet.address, name });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('claim');
+      pushToast('success', `Warband "${name}" founded!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Create Warband failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoinWarband = async (warbandId: string) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.joinWarband({ address: activeWallet.address, warbandId });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('upgrade');
+      pushToast('success', 'Joined Warband!');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Join Warband failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSignTreaty = async (partnerAddress: string, bondEach: number) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.signTreaty({
+        address: activeWallet.address,
+        partnerAddress,
+        bondEach,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('zkSeal');
+      pushToast('success', `Staked Non-Aggression Treaty signed (${bondEach}g bond each)!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Sign Treaty failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePostBounty = async (
+    kind: Bounty['kind'],
+    targetQ: number,
+    targetR: number,
+    rewardGold: number,
+  ) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.postBounty({
+        address: activeWallet.address,
+        kind,
+        targetQ,
+        targetR,
+        rewardGold,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('alert');
+      pushToast('success', `Posted ${rewardGold}g bounty on (${targetQ},${targetR})!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Post Bounty failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClaimBounty = async (bountyId: string) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.claimBounty({ address: activeWallet.address, bountyId });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('loot');
+      pushToast('success', 'Bounty reward claimed!');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Claim Bounty failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedTile = useMemo(() => {
+    if (!snapshot || !selectedCoord) return null;
+    return snapshot.tiles.find((t) => t.q === selectedCoord.q && t.r === selectedCoord.r) ?? null;
+  }, [snapshot, selectedCoord]);
+
+  const hasStronghold = useMemo(() => {
+    if (!snapshot || !wallet) return false;
+    return snapshot.tiles.some((t) => t.owner === wallet.address);
+  }, [snapshot, wallet]);
+
+  return (
+    <div className="app-shell">
+      {/* Full-Viewport Interactive 10x10 Pixel-Art Hex Atlas */}
+      <HexAtlasCanvas
+        snapshot={snapshot}
+        myAddress={wallet?.address ?? null}
+        selectedCoord={selectedCoord}
+        onSelectTile={handleSelectTile}
+        targetingFrom={targetingFrom}
+        targetingMaxRange={4}
+        onPickTarget={(q, r) => {
+          sound.play('click');
+          setPickedTarget({ q, r });
+          setTargetingFrom(null);
+          pushToast('info', `Stealth target locked: (${q},${r})!`);
+        }}
+        focusRequest={focusRequest}
+      />
+
+      {/* Top Playful Game HUD */}
+      <HeaderHUD
+        snapshot={snapshot}
+        wsConnected={wsConnected}
+        wallet={wallet}
+        sfxMuted={sfxMuted}
+        onToggleMute={handleToggleMute}
+        onQuickPlay={handleQuickPlay}
+        onConnectFreighter={handleConnectFreighter}
+        busy={busy}
+      />
+
+      {/* Quick-Spawn Welcome Banner (when player doesn't own a Stronghold yet) */}
+      {!hasStronghold && !targetingFrom && (
+        <div className="welcome-banner">
+          <Sparkles size={18} color="#fef08a" style={{ flexShrink: 0 }} />
+          <span>
+            Pick any empty hex &amp; click <b>Claim Stronghold</b> to drop your Critter Keep (generates your first real BN254 Groth16 ZK garrison proof!)
+          </span>
+        </div>
+      )}
+
+      {/* Stealth March Targeting Banner */}
+      {targetingFrom && (
+        <div className="targeting-banner">
+          <Crosshair size={18} />
+          <span>
+            Click any glowing hex within range 4 of ({targetingFrom.q},{targetingFrom.r}) to hide your Stealth March target!
+          </span>
+          <button
+            className="btn-chunky btn-slate btn-sm"
+            onClick={() => setTargetingFrom(null)}
+          >
+            <X size={13} /> Cancel
+          </button>
+        </div>
+      )}
+
+      {/* Left Compact Switcher Tabs */}
+      <LeftSidebarTabs
+        snapshot={snapshot}
+        myAddress={wallet?.address ?? null}
+        selectedCoord={selectedCoord}
+        nowMs={nowMs}
+        busy={busy}
+        onFocusTile={handleFocusTile}
+        onSpawnRift={handleSpawnRift}
+        onCreateWarband={handleCreateWarband}
+        onJoinWarband={handleJoinWarband}
+        onSignTreaty={handleSignTreaty}
+        onPostBounty={handlePostBounty}
+        onClaimBounty={handleClaimBounty}
+      />
+
+      {/* Right Contextual Action Drawer */}
+      <TileDrawer
+        snapshot={snapshot}
+        myAddress={wallet?.address ?? null}
+        selectedTile={selectedTile}
+        nowMs={nowMs}
+        busy={busy}
+        targetingFrom={targetingFrom}
+        pickedTarget={pickedTarget}
+        onStartTargeting={(fromQ, fromR) => {
+          sound.play('click');
+          setTargetingFrom({ q: fromQ, r: fromR });
+        }}
+        onCancelTargeting={() => setTargetingFrom(null)}
+        onSelectTile={handleFocusTile}
+        onQuickTargetTile={handleQuickTargetTile}
+        onClaimStronghold={handleClaimStronghold}
+        onUpgradeStructure={handleUpgradeStructure}
+        onRecruit={handleRecruit}
+        onHarvest={handleHarvest}
+        onCommitGarrison={handleCommitGarrison}
+        onLaunchStealthMarch={handleLaunchStealthMarch}
+        onRequestScout={handleRequestScout}
+        onRespondScout={handleRespondScout}
+        onRevealMarch={handleRevealMarch}
+        onResolveBattle={handleResolveBattle}
+        onClaimRiftCollapse={handleClaimRiftCollapse}
+      />
+
+      {/* Live ZK Proving Banner & Toast Notifications */}
+      <ZkProvingToast provingLabel={provingLabel} toasts={toasts} />
+    </div>
+  );
+}
+
+export default App;

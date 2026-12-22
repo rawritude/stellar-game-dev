@@ -1,0 +1,208 @@
+#!/usr/bin/env node
+/**
+ * Build pipeline for HEX & DAGGER BN254 Groth16 + Poseidon circuits:
+ *   1. Compiles all 3 Circom circuits (--r1cs --wasm --sym)
+ *   2. Generates a local Powers of Tau (pot12, 2^12 = 4096 constraints)
+ *   3. Runs Groth16 setup + beacon contribution + exports verification keys
+ *   4. Copies browser artifacts (.wasm, _final.zkey, _vk.json) into apps/web/public/circuits/
+ */
+
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const CIRCUITS_DIR = path.resolve(__dirname, "..");
+const REPO_ROOT = path.resolve(CIRCUITS_DIR, "..");
+const SRC_DIR = path.join(CIRCUITS_DIR, "src");
+const BUILD_DIR = path.join(CIRCUITS_DIR, "build");
+const PTAU_DIR = path.join(BUILD_DIR, "ptau");
+const ZKEY_DIR = path.join(BUILD_DIR, "zkeys");
+const VKEY_DIR = path.join(BUILD_DIR, "vkeys");
+const WEB_PUBLIC_CIRCUITS_DIR = path.join(REPO_ROOT, "apps", "web", "public", "circuits");
+
+const CIRCUITS = ["garrison_commit", "scout_response", "stealth_march"];
+
+const PTAU_POWER = 12; // 2^12 = 4096 constraints (plenty for ~500-1500 constraint circuits)
+const PTAU_0 = path.join(PTAU_DIR, `pot${PTAU_POWER}_0000.ptau`);
+const PTAU_1 = path.join(PTAU_DIR, `pot${PTAU_POWER}_0001.ptau`);
+const PTAU_FINAL = path.join(PTAU_DIR, `pot${PTAU_POWER}_final.ptau`);
+
+// Ensure ~/.local/bin is in PATH so `circom` is found reliably
+const LOCAL_BIN = path.join(os.homedir(), ".local", "bin");
+const ENV = {
+  ...process.env,
+  PATH: `${LOCAL_BIN}:${process.env.PATH ?? ""}`,
+};
+
+const SNARKJS_BIN = path.join(CIRCUITS_DIR, "node_modules", ".bin", "snarkjs");
+
+function run(cmd, args, label) {
+  const start = performance.now();
+  const output = execFileSync(cmd, args, {
+    cwd: CIRCUITS_DIR,
+    env: ENV,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const elapsedMs = Math.round(performance.now() - start);
+  if (label) {
+    console.log(`  [ok] ${label} (${elapsedMs}ms)`);
+  }
+  return output;
+}
+
+function parseR1csInfo(infoText) {
+  const match = (re) => {
+    const m = infoText.match(re);
+    return m ? Number(m[1]) : null;
+  };
+  return {
+    wires: match(/# of Wires:\s*(\d+)/i),
+    constraints: match(/# of Constraints:\s*(\d+)/i),
+    privateInputs: match(/# of Private Inputs:\s*(\d+)/i),
+    publicInputs: match(/# of Public Inputs:\s*(\d+)/i),
+    outputs: match(/# of Outputs:\s*(\d+)/i),
+    labels: match(/# of Labels:\s*(\d+)/i),
+  };
+}
+
+function ensureDirs() {
+  for (const dir of [BUILD_DIR, PTAU_DIR, ZKEY_DIR, VKEY_DIR, WEB_PUBLIC_CIRCUITS_DIR]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+function compileCircuits() {
+  console.log("\n=== 1. Compiling Circom circuits (BN254) ===");
+  const stats = {};
+
+  for (const name of CIRCUITS) {
+    const srcFile = path.join(SRC_DIR, `${name}.circom`);
+    const circomOut = run(
+      "circom",
+      [srcFile, "--r1cs", "--wasm", "--sym", "-o", BUILD_DIR, "-l", path.join(CIRCUITS_DIR, "node_modules")],
+      `circom ${name}.circom`,
+    );
+
+    const r1csPath = path.join(BUILD_DIR, `${name}.r1cs`);
+    const infoOut = run(SNARKJS_BIN, ["r1cs", "info", r1csPath]);
+    const parsed = parseR1csInfo(infoOut);
+
+    const nlMatch = circomOut.match(/non-linear constraints:\s*(\d+)/i);
+    const lMatch = circomOut.match(/(?<!non-)linear constraints:\s*(\d+)/i);
+
+    stats[name] = {
+      ...parsed,
+      nonLinearConstraints: nlMatch ? Number(nlMatch[1]) : parsed.constraints,
+      linearConstraints: lMatch ? Number(lMatch[1]) : 0,
+    };
+
+    console.log(
+      `       constraints=${stats[name].constraints} (non-linear=${stats[name].nonLinearConstraints}, linear=${stats[name].linearConstraints}), ` +
+        `pubIn=${stats[name].publicInputs}, privIn=${stats[name].privateInputs}, out=${stats[name].outputs}`,
+    );
+  }
+
+  return stats;
+}
+
+function generatePowersOfTau() {
+  console.log(`\n=== 2. Generating local Powers of Tau (pot${PTAU_POWER}, 2^${PTAU_POWER} = ${2 ** PTAU_POWER} max constraints) ===`);
+
+  if (fs.existsSync(PTAU_FINAL) && !process.argv.includes("--force-ptau")) {
+    console.log(`  [skip] Reusing existing ${path.relative(CIRCUITS_DIR, PTAU_FINAL)} (pass --force-ptau to regenerate)`);
+    return;
+  }
+
+  run(SNARKJS_BIN, ["powersoftau", "new", "bn128", String(PTAU_POWER), PTAU_0], "powersoftau new bn128 12");
+  run(
+    SNARKJS_BIN,
+    [
+      "powersoftau",
+      "contribute",
+      PTAU_0,
+      PTAU_1,
+      "--name=HEX & DAGGER Local Phase 1",
+      "-e=hex-and-dagger-bn254-phase1-entropy-2026",
+    ],
+    "powersoftau contribute",
+  );
+  run(SNARKJS_BIN, ["powersoftau", "prepare", "phase2", PTAU_1, PTAU_FINAL], "powersoftau prepare phase2");
+}
+
+function setupGroth16() {
+  console.log("\n=== 3. Running Groth16 setup + beacon + vkey export ===");
+
+  for (const name of CIRCUITS) {
+    const r1csPath = path.join(BUILD_DIR, `${name}.r1cs`);
+    const zkey0 = path.join(ZKEY_DIR, `${name}_0000.zkey`);
+    const zkeyFinal = path.join(ZKEY_DIR, `${name}_final.zkey`);
+    const vkeyPath = path.join(VKEY_DIR, `${name}_vk.json`);
+
+    run(SNARKJS_BIN, ["groth16", "setup", r1csPath, PTAU_FINAL, zkey0], `groth16 setup ${name}`);
+    run(
+      SNARKJS_BIN,
+      [
+        "zkey",
+        "beacon",
+        zkey0,
+        zkeyFinal,
+        "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "10",
+        `-n=HEX & DAGGER ${name} Final Beacon`,
+      ],
+      `zkey beacon ${name}`,
+    );
+    run(SNARKJS_BIN, ["zkey", "export", "verificationkey", zkeyFinal, vkeyPath], `export vkey ${name}`);
+  }
+}
+
+function copyBrowserArtifacts(stats) {
+  console.log(`\n=== 4. Copying browser artifacts to ${path.relative(REPO_ROOT, WEB_PUBLIC_CIRCUITS_DIR)} ===`);
+
+  for (const name of CIRCUITS) {
+    const wasmSrc = path.join(BUILD_DIR, `${name}_js`, `${name}.wasm`);
+    const zkeySrc = path.join(ZKEY_DIR, `${name}_final.zkey`);
+    const vkeySrc = path.join(VKEY_DIR, `${name}_vk.json`);
+
+    const wasmDst = path.join(WEB_PUBLIC_CIRCUITS_DIR, `${name}.wasm`);
+    const zkeyDst = path.join(WEB_PUBLIC_CIRCUITS_DIR, `${name}_final.zkey`);
+    const vkeyDst = path.join(WEB_PUBLIC_CIRCUITS_DIR, `${name}_vk.json`);
+
+    fs.copyFileSync(wasmSrc, wasmDst);
+    fs.copyFileSync(zkeySrc, zkeyDst);
+    fs.copyFileSync(vkeySrc, vkeyDst);
+
+    const wasmKb = (fs.statSync(wasmDst).size / 1024).toFixed(1);
+    const zkeyKb = (fs.statSync(zkeyDst).size / 1024).toFixed(1);
+    const vkeyKb = (fs.statSync(vkeyDst).size / 1024).toFixed(1);
+
+    console.log(`  [ok] ${name}: wasm=${wasmKb}KB, zkey=${zkeyKb}KB, vk=${vkeyKb}KB`);
+  }
+
+  const manifest = {
+    protocol: "groth16",
+    curve: "bn128",
+    ptauPower: PTAU_POWER,
+    builtAt: new Date().toISOString(),
+    circuits: stats,
+  };
+  fs.writeFileSync(path.join(BUILD_DIR, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+}
+
+function main() {
+  const totalStart = performance.now();
+  ensureDirs();
+  const stats = compileCircuits();
+  generatePowersOfTau();
+  setupGroth16();
+  copyBrowserArtifacts(stats);
+  const totalSec = ((performance.now() - totalStart) / 1000).toFixed(2);
+  console.log(`\nBuild complete in ${totalSec}s.`);
+}
+
+main();

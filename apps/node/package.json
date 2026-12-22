@@ -1,0 +1,30 @@
+{
+  "name": "@hex-and-dagger/node",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Authoritative real-time World Node for HEX & DAGGER (HTTP + WebSocket, real BN254 Groth16 verification, Poseidon commitments, drand quicknet)",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hex-and-dagger/circuits": "workspace:*",
+    "@hex-and-dagger/game-core": "workspace:*",
+    "@hex-and-dagger/stellar-bridge": "workspace:*",
+    "@stellar/stellar-sdk": "^13.1.0",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "snarkjs": "^0.7.5",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.5.13",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

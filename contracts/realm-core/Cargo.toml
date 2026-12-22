@@ -1,0 +1,18 @@
+[package]
+name = "realm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = { workspace = true }
+
+[dev-dependencies]
+soroban-sdk = { workspace = true, features = ["testutils"] }
+realm-gold = { path = "../realm-gold" }
+realm-assets = { path = "../realm-assets" }
+rift-oracle = { path = "../rift-oracle" }
+zk-veil = { path = "../zk-veil" }

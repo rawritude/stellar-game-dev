@@ -1,0 +1,728 @@
+import { Keypair } from '@stellar/stellar-sdk';
+import WebSocket from 'ws';
+import {
+  proveGarrisonCommit,
+  proveScoutResponse,
+  proveStealthMarch,
+  randomFieldSalt,
+} from '@hex-and-dagger/circuits/prover';
+import {
+  hexDistance,
+  totalSquadUnits,
+  type Bounty,
+  type GameEvent,
+  type LordProfile,
+  type ProofReceipt,
+  type RealmSnapshot,
+  type RecruitOrder,
+  type RelicNFT,
+  type RiftDungeon,
+  type ScoutQueryType,
+  type ScoutRequest,
+  type Squad,
+  type StakedTreaty,
+  type StealthMarch,
+  type StructureKind,
+  type TileState,
+  type TrapType,
+  type UnitKey,
+  type Warband,
+} from '@hex-and-dagger/game-core';
+
+export interface GarrisonWitness {
+  q: number;
+  r: number;
+  squad: Squad;
+  trap: TrapType;
+  salt: string;
+  commitment: string;
+  threatTier: number;
+}
+
+export interface MarchWitness {
+  marchId: string;
+  fromQ: number;
+  fromR: number;
+  targetQ: number;
+  targetR: number;
+  squad: Squad;
+  salt: string;
+  marchCommitment: string;
+  etaAt: number;
+}
+
+export interface HexDaggerAgentOptions {
+  nodeUrl?: string;
+  secretKey?: string;
+  callsign?: string;
+  color?: string;
+  isAgent?: boolean;
+  signRequests?: boolean;
+}
+
+export interface DefenseWatcherOptions {
+  pollIntervalMs?: number;
+  onScoutAnswered?: (scout: ScoutRequest, proofReceipt: ProofReceipt) => void;
+  onBattleResolved?: (march: StealthMarch, outcome: unknown) => void;
+  onError?: (err: Error) => void;
+}
+
+function coordKey(q: number, r: number): string {
+  return `${q},${r}`;
+}
+
+export class HexDaggerAgent {
+  readonly keypair: Keypair;
+  readonly address: string;
+  readonly nodeUrl: string;
+  readonly callsign: string;
+  readonly color?: string;
+  readonly isAgent: boolean;
+  readonly signRequests: boolean;
+
+  private garrisons = new Map<string, GarrisonWitness>();
+  private marches = new Map<string, MarchWitness>();
+  private defenseTimer: ReturnType<typeof setInterval> | null = null;
+  private handlingScouts = new Set<string>();
+  private handlingMarches = new Set<string>();
+
+  constructor(opts: HexDaggerAgentOptions = {}) {
+    this.keypair = opts.secretKey ? Keypair.fromSecret(opts.secretKey) : Keypair.random();
+    this.address = this.keypair.publicKey();
+    this.nodeUrl = (opts.nodeUrl ?? 'http://localhost:3001').replace(/\/+$/, '');
+    this.callsign = opts.callsign ?? `Agent-${this.address.slice(0, 6)}`;
+    this.color = opts.color;
+    this.isAgent = opts.isAgent ?? true;
+    this.signRequests = opts.signRequests ?? true;
+  }
+
+  get secretKey(): string {
+    return this.keypair.secret();
+  }
+
+  getGarrisonWitness(q: number, r: number): GarrisonWitness | undefined {
+    return this.garrisons.get(coordKey(q, r));
+  }
+
+  getMarchWitness(marchId: string): MarchWitness | undefined {
+    return this.marches.get(marchId);
+  }
+
+  listGarrisonWitnesses(): GarrisonWitness[] {
+    return Array.from(this.garrisons.values());
+  }
+
+  listMarchWitnesses(): MarchWitness[] {
+    return Array.from(this.marches.values());
+  }
+
+  private signHeaders(body: Record<string, unknown>): Record<string, string> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'x-stellar-address': this.address,
+    };
+    if (this.signRequests) {
+      const timestamp = String(Date.now());
+      const payload = Buffer.from(`${timestamp}:${JSON.stringify(body)}`, 'utf8');
+      const sig = this.keypair.sign(payload).toString('base64');
+      headers['x-stellar-timestamp'] = timestamp;
+      headers['x-stellar-signature'] = sig;
+    }
+    return headers;
+  }
+
+  private async getJson<T>(path: string): Promise<T> {
+    const res = await fetch(`${this.nodeUrl}${path}`);
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new Error(`GET ${path} failed (${res.status}): ${String(data.error ?? res.statusText)}`);
+    }
+    return data as T;
+  }
+
+  private async postAction<T>(action: string, body: Record<string, unknown>): Promise<T> {
+    const fullBody = { address: this.address, ...body };
+    const res = await fetch(`${this.nodeUrl}/api/action/${action}`, {
+      method: 'POST',
+      headers: this.signHeaders(fullBody),
+      body: JSON.stringify(fullBody),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok || data.ok === false) {
+      throw new Error(
+        `POST /api/action/${action} failed (${res.status}): ${String(data.error ?? res.statusText)}`,
+      );
+    }
+    return data as T;
+  }
+
+  // ==========================================================================
+  // Read & Realtime Watch APIs
+  // ==========================================================================
+
+  async getHealth(): Promise<{
+    ok: boolean;
+    realmId: number;
+    serverTime: number;
+    latestDrand: RealmSnapshot['latestDrand'];
+  }> {
+    return this.getJson('/api/health');
+  }
+
+  async getRealm(): Promise<RealmSnapshot> {
+    return this.getJson('/api/realm');
+  }
+
+  async getEvents(since = 0): Promise<GameEvent[]> {
+    const res = await this.getJson<{ events: GameEvent[] }>(`/api/events?since=${since}`);
+    return res.events;
+  }
+
+  /**
+   * Streams live snapshots over WebSocket and delivers new GameEvents in order.
+   * Returns a stop() cleanup function.
+   */
+  watchEvents(
+    onEvent: (event: GameEvent, snapshot: RealmSnapshot) => void,
+    onSnapshot?: (snapshot: RealmSnapshot) => void,
+  ): () => void {
+    const wsUrl = this.nodeUrl.replace(/^http/, 'ws') + '/ws';
+    const ws = new WebSocket(wsUrl);
+    let lastEventId = 0;
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString()) as { type: string; data: RealmSnapshot };
+        if (msg.type === 'snapshot' && msg.data) {
+          onSnapshot?.(msg.data);
+          for (const evt of msg.data.recentEvents) {
+            if (evt.id > lastEventId) {
+              lastEventId = evt.id;
+              onEvent(evt, msg.data);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed messages
+      }
+    });
+
+    return () => {
+      ws.close();
+    };
+  }
+
+  // ==========================================================================
+  // Core Game Actions (with automatic local BN254 Groth16 proving)
+  // ==========================================================================
+
+  async register(opts?: {
+    callsign?: string;
+    color?: string;
+    isAgent?: boolean;
+  }): Promise<{ ok: true; lord: LordProfile; snapshot: RealmSnapshot }> {
+    return this.postAction('register', {
+      callsign: opts?.callsign ?? this.callsign,
+      color: opts?.color ?? this.color,
+      isAgent: opts?.isAgent ?? this.isAgent,
+    });
+  }
+
+  async claimStronghold(
+    q: number,
+    r: number,
+    squad: Squad,
+    trap: TrapType = 0,
+  ): Promise<{
+    ok: true;
+    tile: TileState;
+    proofReceipt: ProofReceipt;
+    witness: GarrisonWitness;
+    proveTimeMs: number;
+    snapshot: RealmSnapshot;
+  }> {
+    const salt = randomFieldSalt();
+    const proved = await proveGarrisonCommit({
+      vanguard: squad.vanguard,
+      ranger: squad.ranger,
+      arcanist: squad.arcanist,
+      raider: squad.raider,
+      trap,
+      salt,
+      maxTotalUnits: 12,
+    });
+
+    const res = await this.postAction<{
+      ok: true;
+      tile: TileState;
+      proofReceipt: ProofReceipt;
+      snapshot: RealmSnapshot;
+    }>('claim-stronghold', {
+      q,
+      r,
+      commitment: proved.commitment,
+      threatTier: proved.threatTier,
+      proof: proved.proof,
+      publicSignals: proved.publicSignals,
+      provingMs: proved.proveTimeMs,
+    });
+
+    const witness: GarrisonWitness = {
+      q,
+      r,
+      squad: { ...squad },
+      trap,
+      salt,
+      commitment: proved.commitment,
+      threatTier: proved.threatTier,
+    };
+    this.garrisons.set(coordKey(q, r), witness);
+
+    return {
+      ...res,
+      witness,
+      proveTimeMs: proved.proveTimeMs,
+    };
+  }
+
+  async upgradeStructure(
+    q: number,
+    r: number,
+    structure: StructureKind,
+  ): Promise<{ ok: true; tile: TileState; cost: number; snapshot: RealmSnapshot }> {
+    return this.postAction('upgrade-structure', { q, r, structure });
+  }
+
+  async recruit(
+    q: number,
+    r: number,
+    unit: UnitKey,
+    count: number,
+  ): Promise<{ ok: true; order: RecruitOrder; tile: TileState; snapshot: RealmSnapshot }> {
+    return this.postAction('recruit', { q, r, unit, count });
+  }
+
+  async harvest(
+    q: number,
+    r: number,
+  ): Promise<{
+    ok: true;
+    harvestedGold: number;
+    harvestedEssence: number;
+    lord: LordProfile;
+    snapshot: RealmSnapshot;
+  }> {
+    return this.postAction('harvest', { q, r });
+  }
+
+  async commitGarrison(
+    q: number,
+    r: number,
+    squad: Squad,
+    trap: TrapType = 0,
+    maxTotalUnits?: number,
+  ): Promise<{
+    ok: true;
+    tile: TileState;
+    rift: RiftDungeon | null;
+    proofReceipt: ProofReceipt;
+    witness: GarrisonWitness;
+    proveTimeMs: number;
+    snapshot: RealmSnapshot;
+  }> {
+    let cap = maxTotalUnits;
+    if (cap === undefined) {
+      const realm = await this.getRealm();
+      const tile = realm.tiles.find((t) => t.q === q && t.r === r);
+      cap = tile ? Math.max(totalSquadUnits(squad), tile.reserveUnits) : totalSquadUnits(squad);
+    }
+
+    const salt = randomFieldSalt();
+    const proved = await proveGarrisonCommit({
+      vanguard: squad.vanguard,
+      ranger: squad.ranger,
+      arcanist: squad.arcanist,
+      raider: squad.raider,
+      trap,
+      salt,
+      maxTotalUnits: cap,
+    });
+
+    const res = await this.postAction<{
+      ok: true;
+      tile: TileState;
+      rift: RiftDungeon | null;
+      proofReceipt: ProofReceipt;
+      snapshot: RealmSnapshot;
+    }>('commit-garrison', {
+      q,
+      r,
+      commitment: proved.commitment,
+      threatTier: proved.threatTier,
+      proof: proved.proof,
+      publicSignals: proved.publicSignals,
+      provingMs: proved.proveTimeMs,
+    });
+
+    const witness: GarrisonWitness = {
+      q,
+      r,
+      squad: { ...squad },
+      trap,
+      salt,
+      commitment: proved.commitment,
+      threatTier: proved.threatTier,
+    };
+    this.garrisons.set(coordKey(q, r), witness);
+
+    return {
+      ...res,
+      witness,
+      proveTimeMs: proved.proveTimeMs,
+    };
+  }
+
+  async requestScout(
+    q: number,
+    r: number,
+    queryType: ScoutQueryType,
+    threshold: number,
+  ): Promise<{ ok: true; scoutRequest: ScoutRequest; snapshot: RealmSnapshot }> {
+    return this.postAction('request-scout', { q, r, queryType, threshold });
+  }
+
+  async respondScout(
+    requestId: string,
+    scoutHint?: Pick<ScoutRequest, 'q' | 'r' | 'queryType' | 'threshold'>,
+  ): Promise<{
+    ok: true;
+    scoutRequest: ScoutRequest;
+    proofReceipt: ProofReceipt;
+    proveTimeMs: number;
+    snapshot: RealmSnapshot;
+  }> {
+    let target = scoutHint;
+    if (!target) {
+      const realm = await this.getRealm();
+      const found = realm.scouts.find((s) => s.id === requestId);
+      if (!found) {
+        throw new Error(`ScoutRequest ${requestId} not found in realm snapshot`);
+      }
+      target = found;
+    }
+
+    const witness = this.garrisons.get(coordKey(target.q, target.r));
+    if (!witness) {
+      throw new Error(
+        `No local garrison witness stored for tile (${target.q},${target.r}) to answer scout ${requestId}`,
+      );
+    }
+
+    const proved = await proveScoutResponse({
+      vanguard: witness.squad.vanguard,
+      ranger: witness.squad.ranger,
+      arcanist: witness.squad.arcanist,
+      raider: witness.squad.raider,
+      trap: witness.trap,
+      salt: witness.salt,
+      commitment: witness.commitment,
+      queryType: target.queryType,
+      threshold: target.threshold,
+    });
+
+    const res = await this.postAction<{
+      ok: true;
+      scoutRequest: ScoutRequest;
+      proofReceipt: ProofReceipt;
+      snapshot: RealmSnapshot;
+    }>('respond-scout', {
+      requestId,
+      meetsThreshold: proved.meetsThreshold,
+      proof: proved.proof,
+      publicSignals: proved.publicSignals,
+      provingMs: proved.proveTimeMs,
+    });
+
+    return {
+      ...res,
+      proveTimeMs: proved.proveTimeMs,
+    };
+  }
+
+  async launchStealthMarch(
+    fromQ: number,
+    fromR: number,
+    targetQ: number,
+    targetR: number,
+    squad: Squad,
+    maxRange?: number,
+  ): Promise<{
+    ok: true;
+    march: StealthMarch;
+    proofReceipt: ProofReceipt;
+    witness: MarchWitness;
+    proveTimeMs: number;
+    snapshot: RealmSnapshot;
+  }> {
+    const dist = hexDistance(fromQ, fromR, targetQ, targetR);
+    const effectiveRange = Math.max(4, dist, maxRange ?? 4);
+    const squadTotal = totalSquadUnits(squad);
+    if (squadTotal < 1) {
+      throw new Error('March squad must contain at least 1 unit');
+    }
+
+    const realm = await this.getRealm();
+    const originTile = realm.tiles.find((t) => t.q === fromQ && t.r === fromR);
+    const maxSquadUnits = originTile ? Math.max(squadTotal, originTile.reserveUnits) : squadTotal;
+
+    const salt = randomFieldSalt();
+    const proved = await proveStealthMarch({
+      targetQ,
+      targetR,
+      vanguard: squad.vanguard,
+      ranger: squad.ranger,
+      arcanist: squad.arcanist,
+      raider: squad.raider,
+      salt,
+      originQ: fromQ,
+      originR: fromR,
+      maxRange: effectiveRange,
+      maxSquadUnits,
+    });
+
+    const res = await this.postAction<{
+      ok: true;
+      march: StealthMarch;
+      proofReceipt: ProofReceipt;
+      snapshot: RealmSnapshot;
+    }>('launch-stealth-march', {
+      fromQ,
+      fromR,
+      marchCommitment: proved.marchCommitment,
+      squadSize: proved.squadSize,
+      proof: proved.proof,
+      publicSignals: proved.publicSignals,
+      provingMs: proved.proveTimeMs,
+    });
+
+    const witness: MarchWitness = {
+      marchId: res.march.id,
+      fromQ,
+      fromR,
+      targetQ,
+      targetR,
+      squad: { ...squad },
+      salt,
+      marchCommitment: proved.marchCommitment,
+      etaAt: res.march.etaAt,
+    };
+    this.marches.set(res.march.id, witness);
+
+    return {
+      ...res,
+      witness,
+      proveTimeMs: proved.proveTimeMs,
+    };
+  }
+
+  async revealMarch(marchId: string): Promise<{
+    ok: true;
+    march: StealthMarch;
+    combat?: Record<string, unknown>;
+    rift?: RiftDungeon;
+    tile?: TileState;
+    awaitingDefenderReveal?: boolean;
+    brokenTreaties?: StakedTreaty[];
+    snapshot: RealmSnapshot;
+  }> {
+    const witness = this.marches.get(marchId);
+    if (!witness) {
+      throw new Error(`No local march witness found for marchId=${marchId}`);
+    }
+    return this.postAction('reveal-march', {
+      marchId,
+      targetQ: witness.targetQ,
+      targetR: witness.targetR,
+      squad: witness.squad,
+      salt: witness.salt,
+    });
+  }
+
+  async resolveBattle(
+    marchId: string,
+    opts?: { forfeit?: boolean; targetQ?: number; targetR?: number },
+  ): Promise<{
+    ok: true;
+    march: StealthMarch;
+    combat: Record<string, unknown>;
+    defenderRouted: boolean;
+    plunderGold: number;
+    tile: TileState;
+    rift: RiftDungeon | null;
+    snapshot: RealmSnapshot;
+  }> {
+    if (opts?.forfeit) {
+      return this.postAction('resolve-battle', { marchId });
+    }
+
+    let q = opts?.targetQ;
+    let r = opts?.targetR;
+    if (q === undefined || r === undefined) {
+      const realm = await this.getRealm();
+      const march = realm.marches.find((m) => m.id === marchId);
+      q = march?.revealedTargetQ;
+      r = march?.revealedTargetR;
+    }
+
+    const witness = q !== undefined && r !== undefined ? this.garrisons.get(coordKey(q, r)) : undefined;
+    if (witness) {
+      return this.postAction('resolve-battle', {
+        marchId,
+        defenderSquad: witness.squad,
+        defenderTrap: witness.trap,
+        defenderSalt: witness.salt,
+      });
+    }
+
+    return this.postAction('resolve-battle', { marchId });
+  }
+
+  async claimRiftCollapse(riftId: string): Promise<{
+    ok: true;
+    rift: RiftDungeon;
+    relic: RelicNFT;
+    goldBurst: number;
+    essenceBurst: number;
+    earlyExtract: boolean;
+    snapshot: RealmSnapshot;
+  }> {
+    return this.postAction('claim-rift-collapse', { riftId });
+  }
+
+  async spawnRift(): Promise<{ ok: true; rift: RiftDungeon; snapshot: RealmSnapshot }> {
+    return this.postAction('spawn-rift', {});
+  }
+
+  async createWarband(
+    name: string,
+  ): Promise<{ ok: true; warband: Warband; snapshot: RealmSnapshot }> {
+    return this.postAction('create-warband', { name });
+  }
+
+  async joinWarband(
+    warbandId: string,
+  ): Promise<{ ok: true; warband: Warband; snapshot: RealmSnapshot }> {
+    return this.postAction('join-warband', { warbandId });
+  }
+
+  async signTreaty(
+    partnerAddress: string,
+    bondEach: number,
+  ): Promise<{ ok: true; treaty: StakedTreaty; snapshot: RealmSnapshot }> {
+    return this.postAction('sign-treaty', { partnerAddress, bondEach });
+  }
+
+  async postBounty(
+    kind: Bounty['kind'],
+    targetQ: number,
+    targetR: number,
+    rewardGold: number,
+  ): Promise<{ ok: true; bounty: Bounty; snapshot: RealmSnapshot }> {
+    return this.postAction('post-bounty', { kind, targetQ, targetR, rewardGold });
+  }
+
+  async claimBounty(
+    bountyId: string,
+  ): Promise<{ ok: true; bounty: Bounty; alreadyClaimed?: boolean; snapshot: RealmSnapshot }> {
+    return this.postAction('claim-bounty', { bountyId });
+  }
+
+  // ==========================================================================
+  // Automated Defense Watcher (ZK Scout Proofs + Siege Garrison Reveals)
+  // ==========================================================================
+
+  startDefenseWatcher(opts: DefenseWatcherOptions = {}): void {
+    if (this.defenseTimer) return;
+    const pollMs = opts.pollIntervalMs ?? 1200;
+
+    const scan = async () => {
+      try {
+        const realm = await this.getRealm();
+
+        // 1. Auto-answer incoming pending ZK Scout Requests with real Groth16 proofs
+        for (const scout of realm.scouts) {
+          if (
+            scout.status === 'pending' &&
+            scout.defender === this.address &&
+            !this.handlingScouts.has(scout.id) &&
+            this.garrisons.has(coordKey(scout.q, scout.r))
+          ) {
+            this.handlingScouts.add(scout.id);
+            try {
+              const res = await this.respondScout(scout.id, scout);
+              opts.onScoutAnswered?.(res.scoutRequest, res.proofReceipt);
+            } catch (err) {
+              opts.onError?.(err instanceof Error ? err : new Error(String(err)));
+            } finally {
+              this.handlingScouts.delete(scout.id);
+            }
+          }
+        }
+
+        // 2. Auto-reveal hidden Poseidon(6) garrison when a rival siege lands on our tile/rift
+        for (const march of realm.marches) {
+          if (
+            march.status === 'awaiting_defender_reveal' &&
+            march.revealedTargetQ !== undefined &&
+            march.revealedTargetR !== undefined &&
+            !this.handlingMarches.has(march.id)
+          ) {
+            const tile = realm.tiles.find(
+              (t) => t.q === march.revealedTargetQ && t.r === march.revealedTargetR,
+            );
+            const rift = realm.rifts.find(
+              (rf) =>
+                rf.q === march.revealedTargetQ &&
+                rf.r === march.revealedTargetR &&
+                rf.status === 'claimed',
+            );
+            const isOurDefense =
+              (rift && rift.claimer === this.address) ||
+              (!rift && tile && tile.owner === this.address);
+
+            if (isOurDefense) {
+              this.handlingMarches.add(march.id);
+              try {
+                const res = await this.resolveBattle(march.id, {
+                  targetQ: march.revealedTargetQ,
+                  targetR: march.revealedTargetR,
+                });
+                opts.onBattleResolved?.(res.march, res);
+              } catch (err) {
+                opts.onError?.(err instanceof Error ? err : new Error(String(err)));
+              } finally {
+                this.handlingMarches.delete(march.id);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        opts.onError?.(err instanceof Error ? err : new Error(String(err)));
+      }
+    };
+
+    void scan();
+    this.defenseTimer = setInterval(() => {
+      void scan();
+    }, pollMs);
+  }
+
+  stopDefenseWatcher(): void {
+    if (this.defenseTimer) {
+      clearInterval(this.defenseTimer);
+      this.defenseTimer = null;
+    }
+  }
+}
+
+export * from '@hex-and-dagger/game-core';

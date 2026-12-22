@@ -1,0 +1,2097 @@
+import crypto from 'node:crypto';
+import {
+  BIOME_META,
+  RELIC_CATALOG,
+  RIFT_NAMES,
+  TRAP_SPECS,
+  UNIT_SPECS,
+  computeThreatTier,
+  deterministicByte,
+  generateBiome,
+  hexDistance,
+  resolveCombat,
+  totalSquadUnits,
+  type Bounty,
+  type CataclysmEvent,
+  type CombatResult,
+  type DrandPulse,
+  type GameEvent,
+  type LordProfile,
+  type ProofReceipt,
+  type RealmSnapshot,
+  type RecruitOrder,
+  type RelicNFT,
+  type RiftDungeon,
+  type RiftTier,
+  type ScoutQueryType,
+  type ScoutRequest,
+  type Squad,
+  type StakedTreaty,
+  type StealthMarch,
+  type StructureKind,
+  type TileState,
+  type TrapType,
+  type UnitKey,
+  type Warband,
+} from '@hex-and-dagger/game-core';
+import { isValidStellarAddress } from './auth.js';
+import { fetchLatestDrandPulse, getCachedDrandPulse } from './drand.js';
+import {
+  preloadAllVkeys,
+  verifyGarrisonPoseidon,
+  verifyGroth16Proof,
+  verifyMarchPoseidon,
+} from './zk.js';
+
+export class ActionError extends Error {
+  status: number;
+  details?: Record<string, unknown>;
+
+  constructor(message: string, status = 400, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ActionError';
+    this.status = status;
+    this.details = details;
+  }
+}
+
+const LORD_COLORS = [
+  '#f43f5e',
+  '#38bdf8',
+  '#facc15',
+  '#a855f7',
+  '#22c55e',
+  '#fb923c',
+  '#ec4899',
+  '#14b8a6',
+];
+
+const CATACLYSM_CATALOG: Array<{
+  kind: CataclysmEvent['kind'];
+  name: string;
+  desc: string;
+}> = [
+  {
+    kind: 'blood_moon',
+    name: 'Blood Moon Frenzy',
+    desc: 'Stabnib Raiders gain +20% combat power across the realm.',
+  },
+  {
+    kind: 'eclipse_veil',
+    name: 'Eclipse Veil',
+    desc: 'Dark skies cloak Stealth Marches and empower hidden traps.',
+  },
+  {
+    kind: 'gilded_tide',
+    name: 'Gilded Tide',
+    desc: 'Harvesting owned hexes yields +40% SEP-41 RealmGold.',
+  },
+  {
+    kind: 'rift_tempest',
+    name: 'Rift Tempest',
+    desc: 'Claimed Rift Dungeons accrue +30% Rift Essence per pulse.',
+  },
+];
+
+const ZERO_SQUAD: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
+const GRID_SIZE = 10;
+const REALM_ID = 1;
+const REALM_NAME = 'Shard I: Shattered Meadows';
+const SPEED_MULTIPLIER = 4;
+const STRONGHOLD_BOND_GOLD = 60;
+const STARTER_GOLD = 250;
+const SCOUT_FEE_GOLD = 20;
+const SCOUT_DEFENDER_REWARD = 5;
+const SCOUT_DEADLINE_MS = 25_000;
+const REVEAL_DEADLINE_MS = 25_000;
+const RIFT_SPAWN_INTERVAL_MS = 45_000;
+const CATACLYSM_ROTATE_MS = 90_000;
+const MAX_ACTIVE_RIFTS = 4;
+const MAX_RECENT_EVENTS = 120;
+const MAX_RECENT_PROOFS = 50;
+
+function makeId(prefix: string): string {
+  return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
+}
+
+function isValidCoord(q: unknown, r: unknown): q is number {
+  return (
+    typeof q === 'number' &&
+    typeof r === 'number' &&
+    Number.isInteger(q) &&
+    Number.isInteger(r) &&
+    q >= 0 &&
+    q < GRID_SIZE &&
+    r >= 0 &&
+    r < GRID_SIZE
+  );
+}
+
+function parseSquad(raw: unknown): Squad {
+  if (!raw || typeof raw !== 'object') {
+    throw new ActionError('Invalid squad object');
+  }
+  const obj = raw as Record<string, unknown>;
+  const fields: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
+  const squad: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
+  for (const f of fields) {
+    const val = Number(obj[f] ?? 0);
+    if (!Number.isInteger(val) || val < 0 || val > 511) {
+      throw new ActionError(`Invalid unit count for ${f}: must be integer in [0, 511]`);
+    }
+    squad[f] = val;
+  }
+  return squad;
+}
+
+function parseTrap(raw: unknown): TrapType {
+  const n = Number(raw ?? 0);
+  if (n !== 0 && n !== 1 && n !== 2 && n !== 3) {
+    throw new ActionError('Invalid trap type: must be 0, 1, 2, or 3');
+  }
+  return n;
+}
+
+export class WorldEngine {
+  private latestDrand: DrandPulse = getCachedDrandPulse();
+  private activeCataclysm: CataclysmEvent | null = null;
+  private tiles: TileState[] = [];
+  private rifts: RiftDungeon[] = [];
+  private marches: StealthMarch[] = [];
+  private scouts: ScoutRequest[] = [];
+  private lords: Record<string, LordProfile> = {};
+  private relics: RelicNFT[] = [];
+  private warbands: Warband[] = [];
+  private treaties: StakedTreaty[] = [];
+  private bounties: Bounty[] = [];
+  private events: GameEvent[] = [];
+  private proofs: ProofReceipt[] = [];
+
+  private nextEventId = 1;
+  private nextDeedTokenId = 1001;
+  private nextRelicTokenId = 5001;
+  private nextRiftSeedCounter = 1;
+  private lastRiftSpawnAt = 0;
+  private lastDrandRefreshAt = 0;
+  private collapseNotified = new Set<string>();
+  private tickHandle: ReturnType<typeof setInterval> | null = null;
+  private onStateChange?: () => void;
+
+  constructor(onStateChange?: () => void) {
+    this.onStateChange = onStateChange;
+  }
+
+  async init(): Promise<void> {
+    preloadAllVkeys();
+    this.latestDrand = await fetchLatestDrandPulse(true);
+    this.lastDrandRefreshAt = Date.now();
+    this.generateRealm();
+    this.rotateCataclysm(this.latestDrand);
+
+    // Immediately spawn 2 mechanical Rift Dungeons:
+    // 1 already OPEN so players/agents can assault right away, 1 in TELEGRAPH countdown.
+    this.spawnMechanicalRift({
+      pulse: this.latestDrand,
+      tierOverride: 1,
+      immediateOpen: true,
+    });
+    this.spawnMechanicalRift({
+      pulse: this.latestDrand,
+      tierOverride: 2,
+      immediateOpen: false,
+      telegraphMs: 18_000,
+    });
+    this.lastRiftSpawnAt = Date.now();
+
+    this.emit('realm_booted', `${REALM_NAME} initialized via ${this.latestDrand.source} round #${this.latestDrand.round}`, {
+      realmId: REALM_ID,
+      drandRound: this.latestDrand.round,
+      drandSource: this.latestDrand.source,
+      activeRifts: this.rifts.length,
+    });
+
+    this.startTicker();
+  }
+
+  stop(): void {
+    if (this.tickHandle) {
+      clearInterval(this.tickHandle);
+      this.tickHandle = null;
+    }
+  }
+
+  private startTicker(): void {
+    if (this.tickHandle) return;
+    this.tickHandle = setInterval(() => {
+      void this.tick();
+    }, 2000);
+  }
+
+  private generateRealm(): void {
+    const now = Date.now();
+    const seedHex = this.latestDrand.randomness;
+    this.tiles = [];
+
+    for (let r = 0; r < GRID_SIZE; r++) {
+      for (let q = 0; q < GRID_SIZE; q++) {
+        const biome = generateBiome(seedHex, q, r);
+        const dist = hexDistance(q, r, 4, 4);
+        const b = deterministicByte(seedHex, q * 13 + r * 29 + 5);
+
+        let neutralGuards: Squad;
+        if (dist >= 4) {
+          neutralGuards = {
+            vanguard: 1 + (b % 2),
+            ranger: 1,
+            arcanist: 0,
+            raider: (b >> 2) % 2,
+          };
+        } else if (dist >= 2) {
+          neutralGuards = {
+            vanguard: 2 + (b % 2),
+            ranger: 1 + ((b >> 2) % 2),
+            arcanist: 1,
+            raider: 1,
+          };
+        } else {
+          neutralGuards = {
+            vanguard: 3 + (b % 2),
+            ranger: 2,
+            arcanist: 1 + ((b >> 3) % 2),
+            raider: 2,
+          };
+        }
+
+        this.tiles.push({
+          q,
+          r,
+          biome,
+          owner: null,
+          deedTokenId: null,
+          isStronghold: false,
+          structures: { keep: 0, barracks: 0, watchtower: 0, vault: 0 },
+          neutralGuards,
+          garrisonCommitment: null,
+          threatTier: 0,
+          reserveUnits: 0,
+          lastHarvestAt: now,
+          recruitQueue: [],
+          equippedRelicId: null,
+        });
+      }
+    }
+  }
+
+  private notify(): void {
+    if (this.onStateChange) {
+      this.onStateChange();
+    }
+  }
+
+  private emit(type: string, summary: string, payload: Record<string, unknown> = {}): GameEvent {
+    const evt: GameEvent = {
+      id: this.nextEventId++,
+      type,
+      timestamp: Date.now(),
+      summary,
+      payload,
+    };
+    this.events.push(evt);
+    if (this.events.length > MAX_RECENT_EVENTS) {
+      this.events.splice(0, this.events.length - MAX_RECENT_EVENTS);
+    }
+    return evt;
+  }
+
+  private recordProof(
+    circuit: ProofReceipt['circuit'],
+    prover: string,
+    publicSignals: string[],
+    verified: boolean,
+    provingMs?: number,
+  ): ProofReceipt {
+    const receipt: ProofReceipt = {
+      id: makeId('zk'),
+      circuit,
+      prover,
+      publicSignals,
+      verified,
+      provingMs,
+      timestamp: Date.now(),
+    };
+    this.proofs.push(receipt);
+    if (this.proofs.length > MAX_RECENT_PROOFS) {
+      this.proofs.splice(0, this.proofs.length - MAX_RECENT_PROOFS);
+    }
+    return receipt;
+  }
+
+  private getTile(q: number, r: number): TileState {
+    if (!isValidCoord(q, r)) {
+      throw new ActionError(`Coordinates (${q}, ${r}) out of bounds [0..${GRID_SIZE - 1}]`);
+    }
+    const tile = this.tiles[r * GRID_SIZE + q];
+    if (!tile) {
+      throw new ActionError(`Tile (${q}, ${r}) not found`, 404);
+    }
+    return tile;
+  }
+
+  private getLord(address: string): LordProfile {
+    if (!isValidStellarAddress(address)) {
+      throw new ActionError('Invalid Stellar G... public key address');
+    }
+    const lord = this.lords[address];
+    if (!lord) {
+      throw new ActionError('Lord wallet not registered yet. Call /api/action/register first.', 404);
+    }
+    return lord;
+  }
+
+  private getActiveRiftAt(q: number, r: number): RiftDungeon | undefined {
+    return this.rifts.find((rf) => rf.q === q && rf.r === r && rf.status !== 'collapsed');
+  }
+
+  private getLordRelicBonusBps(address: string, mode: 'attack' | 'defense' | 'rift_attack'): number {
+    let bps = 0;
+    for (const relic of this.relics) {
+      if (relic.owner !== address) continue;
+      if (mode === 'defense' && relic.kind === 'cloak_of_fog') {
+        bps += relic.powerBonusBps;
+      } else if (mode === 'attack' && relic.kind === 'rift_dagger') {
+        bps += relic.powerBonusBps;
+      } else if (mode === 'rift_attack') {
+        if (relic.kind === 'rift_dagger' || relic.kind === 'siege_horn') {
+          bps += relic.powerBonusBps;
+        }
+      }
+    }
+    return Math.min(3500, bps);
+  }
+
+  private hasCrownOfShards(address: string): boolean {
+    return this.relics.some((r) => r.owner === address && r.kind === 'crown_of_shards');
+  }
+
+  getLatestDrand(): DrandPulse {
+    return this.latestDrand;
+  }
+
+  getEventsSince(sinceId: number): GameEvent[] {
+    return this.events.filter((e) => e.id > sinceId);
+  }
+
+  getSnapshot(): RealmSnapshot {
+    return {
+      realmId: REALM_ID,
+      name: REALM_NAME,
+      gridSize: GRID_SIZE,
+      speedMultiplier: SPEED_MULTIPLIER,
+      serverTime: Date.now(),
+      latestDrand: this.latestDrand,
+      activeCataclysm: this.activeCataclysm,
+      tiles: this.tiles,
+      rifts: this.rifts,
+      marches: this.marches,
+      scouts: this.scouts,
+      lords: this.lords,
+      relics: this.relics,
+      warbands: this.warbands,
+      treaties: this.treaties,
+      bounties: this.bounties,
+      recentEvents: this.events.slice(-40),
+      recentProofs: this.proofs.slice(-25),
+      standards: {
+        network: 'Stellar Protocol 25 / Soroban',
+        tokenStandard: 'SEP-41',
+        nftStandard: 'SEP-50 (OpenZeppelin stellar-tokens)',
+        zkStack: 'Protocol 25 BN254 Groth16 + Poseidon (CAP-74/75)',
+        randomnessStack: 'CAP-59 BLS12-381 drand quicknet',
+      },
+    };
+  }
+
+  // ==========================================================================
+  // Mechanical World Ticker (Runs every 2 seconds — Zero fake NPC Lords)
+  // ==========================================================================
+
+  private async tick(): Promise<void> {
+    const now = Date.now();
+
+    // Periodically refresh real drand pulse (every ~12s without stalling ticks)
+    if (now - this.lastDrandRefreshAt >= 12_000) {
+      this.lastDrandRefreshAt = now;
+      this.latestDrand = await fetchLatestDrandPulse(true);
+    }
+
+    // 1. Complete finished recruitQueue orders
+    for (const tile of this.tiles) {
+      if (tile.recruitQueue.length === 0) continue;
+      const remaining: RecruitOrder[] = [];
+      for (const order of tile.recruitQueue) {
+        if (order.completesAt <= now) {
+          tile.reserveUnits += order.count;
+          this.emit(
+            'recruit_completed',
+            `${order.count}× ${UNIT_SPECS[order.unit].name} finished training at (${tile.q},${tile.r})`,
+            { q: tile.q, r: tile.r, owner: tile.owner, unit: order.unit, count: order.count, reserveUnits: tile.reserveUnits },
+          );
+        } else {
+          remaining.push(order);
+        }
+      }
+      tile.recruitQueue = remaining;
+    }
+
+    // 2. Rift transitions, Essence accrual, Mechanical Rift Guardian Surges & Collapse
+    for (const rift of this.rifts) {
+      if (rift.status === 'collapsed') continue;
+
+      if (rift.status === 'telegraph' && now >= rift.opensAt) {
+        rift.status = 'open';
+        this.emit(
+          'rift_opened',
+          `Rift Dungeon "${rift.name}" (Tier ${rift.tier}) tore open at (${rift.q},${rift.r})!`,
+          { riftId: rift.id, q: rift.q, r: rift.r, tier: rift.tier },
+        );
+      }
+
+      if (rift.status === 'open' && now >= rift.collapsesAt) {
+        rift.status = 'collapsed';
+        this.emit(
+          'rift_expired',
+          `Unclaimed Rift "${rift.name}" at (${rift.q},${rift.r}) collapsed into the void.`,
+          { riftId: rift.id, q: rift.q, r: rift.r },
+        );
+        continue;
+      }
+
+      if (rift.status === 'claimed' && rift.claimer) {
+        const tile = this.getTile(rift.q, rift.r);
+        let essenceGain = 4 * rift.tier;
+        if (tile.biome === 'marsh') essenceGain = Math.round(essenceGain * 1.25);
+        if (this.activeCataclysm?.kind === 'rift_tempest') essenceGain = Math.round(essenceGain * 1.3);
+        rift.accumulatedEssence += essenceGain;
+
+        // Periodic mechanical Rift Guardian Surge testing the claimer!
+        if (now >= rift.nextSurgeAt && now < rift.collapsesAt) {
+          rift.surgeCount += 1;
+          rift.nextSurgeAt = now + 35_000;
+          const surgeLosses = Math.min(tile.reserveUnits, rift.tier);
+          if (tile.owner === rift.claimer && tile.reserveUnits > 1) {
+            tile.reserveUnits = Math.max(1, tile.reserveUnits - surgeLosses);
+          }
+          const claimerLord = this.lords[rift.claimer];
+          const surgeEssenceBonus = 6 * rift.tier;
+          if (claimerLord) {
+            claimerLord.essence += surgeEssenceBonus;
+          }
+          this.emit(
+            'rift_guardian_surge',
+            `Rift Guardian Surge #${rift.surgeCount} hit "${rift.name}" at (${rift.q},${rift.r})! Claimer held the breach (+${surgeEssenceBonus} Essence, -${surgeLosses} reserve).`,
+            {
+              riftId: rift.id,
+              q: rift.q,
+              r: rift.r,
+              claimer: rift.claimer,
+              surgeCount: rift.surgeCount,
+              surgeLosses,
+              surgeEssenceBonus,
+            },
+          );
+        }
+
+        // Flag collapse readiness when collapsesAt is reached
+        if (now >= rift.collapsesAt) {
+          if (!this.collapseNotified.has(rift.id)) {
+            this.collapseNotified.add(rift.id);
+            this.emit(
+              'rift_collapse_ready',
+              `Rift "${rift.name}" at (${rift.q},${rift.r}) reached critical collapse! Claimer can extract full Relic NFT & Essence burst.`,
+              { riftId: rift.id, q: rift.q, r: rift.r, claimer: rift.claimer },
+            );
+          } else if (now >= rift.collapsesAt + 30_000) {
+            // Auto-settle after 30s grace so collapsed rifts free up map slots
+            this.settleRiftCollapseInternal(rift, rift.claimer, false);
+          }
+        }
+      }
+    }
+
+    // 3. Mechanical Rift Spawner (~45s, up to 4 active Rifts)
+    const activeRiftsCount = this.rifts.filter((rf) => rf.status !== 'collapsed').length;
+    if (activeRiftsCount < MAX_ACTIVE_RIFTS && now - this.lastRiftSpawnAt >= RIFT_SPAWN_INTERVAL_MS) {
+      this.lastRiftSpawnAt = now;
+      this.spawnMechanicalRift({
+        pulse: this.latestDrand,
+        immediateOpen: false,
+        telegraphMs: 15_000,
+      });
+    }
+
+    // 4. Mechanical World Cataclysm rotation (~90s)
+    if (!this.activeCataclysm || now >= this.activeCataclysm.endsAt) {
+      this.rotateCataclysm(this.latestDrand);
+    }
+
+    // 5. Auto-expire overdue ScoutRequests
+    for (const scout of this.scouts) {
+      if (scout.status === 'pending' && now >= scout.deadlineAt) {
+        scout.status = 'timed_out';
+        const attacker = this.lords[scout.attacker];
+        const defender = this.lords[scout.defender];
+        if (attacker) {
+          attacker.gold += scout.fee;
+        }
+        let penalty = 0;
+        if (defender && defender.gold > 0) {
+          penalty = Math.min(10, defender.gold);
+          defender.gold -= penalty;
+          if (attacker) attacker.gold += penalty;
+        }
+        this.emit(
+          'scout_timed_out',
+          `Scout request #${scout.id} on (${scout.q},${scout.r}) timed out! Defender slashed ${penalty} Gold & attacker refunded ${scout.fee} Gold.`,
+          { requestId: scout.id, q: scout.q, r: scout.r, penalty },
+        );
+      }
+    }
+
+    // 6. Auto-resolve overdue awaiting_defender_reveal marches (anti-griefing timeout slash)
+    for (const march of this.marches) {
+      if (
+        march.status === 'awaiting_defender_reveal' &&
+        march.revealDeadlineAt !== null &&
+        now >= march.revealDeadlineAt
+      ) {
+        try {
+          await this.resolveBattle({
+            address: march.attacker,
+            marchId: march.id,
+          });
+        } catch {
+          // Ignore if already settled concurrently
+        }
+      }
+    }
+
+    // 7. Auto-expire overdue StakedTreaties
+    for (const treaty of this.treaties) {
+      if (treaty.status === 'active' && now >= treaty.expiresAt) {
+        treaty.status = 'expired';
+        const a = this.lords[treaty.lordA];
+        const b = this.lords[treaty.lordB];
+        if (a) {
+          const ret = Math.min(a.bondedGold, treaty.bondEach);
+          a.bondedGold -= ret;
+          a.gold += ret;
+        }
+        if (b) {
+          const ret = Math.min(b.bondedGold, treaty.bondEach);
+          b.bondedGold -= ret;
+          b.gold += ret;
+        }
+        this.emit('treaty_expired', `Staked Treaty ${treaty.id} expired peacefully; bonds returned.`, {
+          treatyId: treaty.id,
+        });
+      }
+    }
+
+    this.notify();
+  }
+
+  private rotateCataclysm(pulse: DrandPulse): void {
+    const now = Date.now();
+    const idx = deterministicByte(pulse.randomness, Math.floor(now / 1000) % 24) % CATACLYSM_CATALOG.length;
+    const picked = CATACLYSM_CATALOG[idx];
+    this.activeCataclysm = {
+      id: makeId('cata'),
+      kind: picked.kind,
+      name: picked.name,
+      desc: picked.desc,
+      drandRound: pulse.round,
+      startedAt: now,
+      endsAt: now + CATACLYSM_ROTATE_MS,
+    };
+    this.emit('cataclysm_rotated', `World Cataclysm: ${picked.name} — ${picked.desc}`, {
+      cataclysm: this.activeCataclysm,
+    });
+  }
+
+  private spawnMechanicalRift(opts: {
+    pulse: DrandPulse;
+    tierOverride?: RiftTier;
+    immediateOpen?: boolean;
+    telegraphMs?: number;
+  }): RiftDungeon {
+    const now = Date.now();
+    const seedCounter = this.nextRiftSeedCounter++;
+    const occupied = new Set(
+      this.rifts.filter((rf) => rf.status !== 'collapsed').map((rf) => `${rf.q},${rf.r}`),
+    );
+
+    // Weighted candidate list: unowned tiles (no stronghold), ashlands get 2x weight
+    const candidates: TileState[] = [];
+    for (const tile of this.tiles) {
+      if (tile.isStronghold) continue;
+      if (occupied.has(`${tile.q},${tile.r}`)) continue;
+      candidates.push(tile);
+      if (tile.biome === 'ashlands') {
+        candidates.push(tile); // 2x Ashlands Rift spawn weight
+      }
+    }
+
+    const pool = candidates.length > 0 ? candidates : this.tiles.filter((t) => !t.isStronghold);
+    const b1 = deterministicByte(opts.pulse.randomness, seedCounter * 5);
+    const b2 = deterministicByte(opts.pulse.randomness, seedCounter * 5 + 1);
+    const chosenTile = pool[(b1 * 257 + b2 + seedCounter * 17) % pool.length];
+
+    const tierRoll = deterministicByte(opts.pulse.randomness, seedCounter * 5 + 2) % 100;
+    const tier: RiftTier =
+      opts.tierOverride ?? (tierRoll < 50 ? 1 : tierRoll < 85 ? 2 : 3);
+
+    const names = RIFT_NAMES[tier];
+    const name = names[deterministicByte(opts.pulse.randomness, seedCounter * 5 + 3) % names.length];
+
+    const guardians: Squad =
+      tier === 1
+        ? { vanguard: 2, ranger: 2, arcanist: 0, raider: 1 }
+        : tier === 2
+          ? { vanguard: 4, ranger: 3, arcanist: 2, raider: 2 }
+          : { vanguard: 6, ranger: 5, arcanist: 4, raider: 4 };
+
+    const immediateOpen = Boolean(opts.immediateOpen);
+    const telegraphMs = immediateOpen ? 0 : (opts.telegraphMs ?? 15_000);
+    const durationMs = tier === 1 ? 180_000 : tier === 2 ? 210_000 : 240_000;
+
+    const rift: RiftDungeon = {
+      id: makeId('rift'),
+      q: chosenTile.q,
+      r: chosenTile.r,
+      tier,
+      name,
+      drandRound: opts.pulse.round,
+      drandRandomness: opts.pulse.randomness,
+      spawnedAt: now,
+      opensAt: now + telegraphMs,
+      collapsesAt: now + telegraphMs + durationMs,
+      nextSurgeAt: now + telegraphMs + 35_000,
+      surgeCount: 0,
+      guardians,
+      claimer: null,
+      claimerCommitment: null,
+      claimerThreatTier: 0,
+      accumulatedEssence: 0,
+      status: immediateOpen ? 'open' : 'telegraph',
+    };
+
+    this.rifts.push(rift);
+    this.emit(
+      'rift_spawned',
+      `${immediateOpen ? 'Open' : 'Telegraphed'} Tier ${tier} Rift "${name}" spawned at (${rift.q},${rift.r}) [drand #${opts.pulse.round}]`,
+      { riftId: rift.id, q: rift.q, r: rift.r, tier, status: rift.status, drandRound: opts.pulse.round },
+    );
+    return rift;
+  }
+
+  private autoClaimMatchingBounties(
+    claimer: string,
+    kind: Bounty['kind'],
+    q: number,
+    r: number,
+  ): Bounty[] {
+    const claimed: Bounty[] = [];
+    const claimerLord = this.lords[claimer];
+    if (!claimerLord) return claimed;
+
+    for (const bounty of this.bounties) {
+      if (
+        bounty.status === 'open' &&
+        bounty.kind === kind &&
+        bounty.targetQ === q &&
+        bounty.targetR === r
+      ) {
+        const posterLord = this.lords[bounty.poster];
+        if (posterLord) {
+          posterLord.bondedGold = Math.max(0, posterLord.bondedGold - bounty.rewardGold);
+        }
+        claimerLord.gold += bounty.rewardGold;
+        bounty.status = 'claimed';
+        bounty.claimedBy = claimer;
+        claimed.push(bounty);
+
+        this.emit(
+          'bounty_claimed',
+          `${claimerLord.callsign} collected ${bounty.rewardGold} Gold bounty (${kind}) at (${q},${r})!`,
+          { bountyId: bounty.id, claimer, kind, q, r, rewardGold: bounty.rewardGold },
+        );
+      }
+    }
+    return claimed;
+  }
+
+  private settleRiftCollapseInternal(
+    rift: RiftDungeon,
+    claimerAddress: string,
+    earlyExtract: boolean,
+  ): { relic: RelicNFT; goldBurst: number; essenceBurst: number } {
+    const claimer = this.getLord(claimerAddress);
+    const mult = earlyExtract ? 0.5 : 1.0;
+    const goldBurst = Math.round(60 * rift.tier * mult);
+    const essenceBurst = Math.round((rift.accumulatedEssence + 40 * rift.tier) * mult);
+
+    rift.status = 'collapsed';
+    rift.accumulatedEssence = 0;
+    claimer.gold += goldBurst;
+    claimer.essence += essenceBurst;
+
+    const relicTokenId = this.nextRelicTokenId++;
+    const rollIdx =
+      deterministicByte(this.latestDrand.randomness, relicTokenId % 31) % RELIC_CATALOG.length;
+    const spec = RELIC_CATALOG[rollIdx];
+
+    const relic: RelicNFT = {
+      tokenId: relicTokenId,
+      owner: claimerAddress,
+      kind: spec.kind,
+      name: spec.name,
+      bonusText: spec.bonusText,
+      powerBonusBps: spec.powerBonusBps,
+      mintedFromRiftId: rift.id,
+      mintedAt: Date.now(),
+    };
+    this.relics.push(relic);
+
+    this.emit(
+      'rift_collapsed',
+      `${claimer.callsign} ${earlyExtract ? 'early-extracted' : 'claimed collapse of'} "${rift.name}" for +${goldBurst} Gold, +${essenceBurst} Essence & SEP-50 Relic "${relic.name}" (#${relic.tokenId})!`,
+      {
+        riftId: rift.id,
+        claimer: claimerAddress,
+        goldBurst,
+        essenceBurst,
+        earlyExtract,
+        relicTokenId: relic.tokenId,
+        relicKind: relic.kind,
+      },
+    );
+
+    return { relic, goldBurst, essenceBurst };
+  }
+
+  // ==========================================================================
+  // Authoritative Action Handlers
+  // ==========================================================================
+
+  register(body: {
+    address: string;
+    callsign?: string;
+    isAgent?: boolean;
+    color?: string;
+  }) {
+    const { address } = body;
+    if (!isValidStellarAddress(address)) {
+      throw new ActionError('address must be a valid Stellar Ed25519 G... public key');
+    }
+
+    const existing = this.lords[address];
+    if (existing) {
+      if (typeof body.callsign === 'string' && body.callsign.trim()) {
+        existing.callsign = body.callsign.trim().slice(0, 28);
+      }
+      if (typeof body.color === 'string' && body.color.trim()) {
+        existing.color = body.color.trim();
+      }
+      if (typeof body.isAgent === 'boolean') {
+        existing.isAgent = body.isAgent;
+      }
+      this.notify();
+      return { ok: true, lord: existing, snapshot: this.getSnapshot() };
+    }
+
+    const lordIndex = Object.keys(this.lords).length;
+    const callsign =
+      typeof body.callsign === 'string' && body.callsign.trim()
+        ? body.callsign.trim().slice(0, 28)
+        : `Lord-${address.slice(0, 6)}`;
+    const color =
+      typeof body.color === 'string' && body.color.trim()
+        ? body.color.trim()
+        : LORD_COLORS[lordIndex % LORD_COLORS.length];
+
+    const lord: LordProfile = {
+      address,
+      callsign,
+      isAgent: Boolean(body.isAgent),
+      color,
+      gold: STARTER_GOLD,
+      essence: 0,
+      bondedGold: 0,
+      oathbreaker: false,
+      warbandId: null,
+      victories: 0,
+      riftsClaimed: 0,
+      joinedAt: Date.now(),
+    };
+    this.lords[address] = lord;
+
+    this.emit(
+      'lord_registered',
+      `${lord.callsign} (${lord.isAgent ? 'External Agent' : 'Human Lord'}) joined with ${STARTER_GOLD} SEP-41 Gold.`,
+      { address, callsign: lord.callsign, isAgent: lord.isAgent },
+    );
+    this.notify();
+    return { ok: true, lord, snapshot: this.getSnapshot() };
+  }
+
+  async claimStronghold(body: {
+    address: string;
+    q: number;
+    r: number;
+    commitment: string;
+    threatTier: number;
+    proof: unknown;
+    publicSignals: unknown;
+    provingMs?: number;
+  }) {
+    const lord = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+
+    if (tile.owner !== null) {
+      throw new ActionError(`Tile (${body.q},${body.r}) is already owned`, 409);
+    }
+    if (this.getActiveRiftAt(body.q, body.r)) {
+      throw new ActionError(`Cannot claim a Stronghold on an active Rift tile (${body.q},${body.r})`, 409);
+    }
+    if (this.tiles.some((t) => t.owner === lord.address && t.isStronghold)) {
+      throw new ActionError('Lord already controls a Stronghold', 409);
+    }
+    if (lord.gold < STRONGHOLD_BOND_GOLD) {
+      throw new ActionError(`Insufficient Gold: need ${STRONGHOLD_BOND_GOLD} Gold bond`, 400);
+    }
+
+    const { verified, signals } = await verifyGroth16Proof(
+      'garrison_commit',
+      body.proof,
+      body.publicSignals,
+    );
+    if (!verified || signals.length < 3) {
+      throw new ActionError('Invalid BN254 Groth16 garrison_commit proof', 400);
+    }
+
+    const provenCommitment = signals[0];
+    const provenThreatTier = Number(signals[1]);
+    const provenMaxUnits = Number(signals[2]);
+
+    if (provenCommitment !== String(body.commitment)) {
+      throw new ActionError('Commitment does not match Groth16 publicSignals[0]', 400);
+    }
+    if (body.threatTier !== undefined && Number(body.threatTier) !== provenThreatTier) {
+      throw new ActionError('threatTier does not match Groth16 publicSignals[1]', 400);
+    }
+    if (provenMaxUnits > 12) {
+      throw new ActionError(`Stronghold starter reserve is 12 units; proof maxTotalUnits=${provenMaxUnits} exceeds cap`, 400);
+    }
+
+    const proofReceipt = this.recordProof(
+      'garrison_commit',
+      lord.address,
+      signals,
+      true,
+      body.provingMs,
+    );
+
+    lord.gold -= STRONGHOLD_BOND_GOLD;
+    lord.bondedGold += STRONGHOLD_BOND_GOLD;
+
+    tile.owner = lord.address;
+    tile.deedTokenId = this.nextDeedTokenId++;
+    tile.isStronghold = true;
+    tile.structures = { keep: 1, barracks: 1, watchtower: 0, vault: 1 };
+    tile.neutralGuards = { ...ZERO_SQUAD };
+    tile.reserveUnits = 12;
+    tile.garrisonCommitment = provenCommitment;
+    tile.threatTier = provenThreatTier;
+    tile.lastHarvestAt = Date.now();
+
+    this.emit(
+      'stronghold_claimed',
+      `${lord.callsign} claimed Stronghold at (${tile.q},${tile.r}) [SEP-50 Deed #${tile.deedTokenId}, Threat Tier ${provenThreatTier}, Groth16 verified]`,
+      {
+        address: lord.address,
+        q: tile.q,
+        r: tile.r,
+        deedTokenId: tile.deedTokenId,
+        threatTier: provenThreatTier,
+        proofId: proofReceipt.id,
+      },
+    );
+    this.notify();
+
+    return { ok: true, tile, proofReceipt, snapshot: this.getSnapshot() };
+  }
+
+  upgradeStructure(body: {
+    address: string;
+    q: number;
+    r: number;
+    structure: StructureKind;
+  }) {
+    const lord = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+    if (tile.owner !== lord.address) {
+      throw new ActionError('You do not own this tile', 403);
+    }
+
+    const validStructures: StructureKind[] = ['keep', 'barracks', 'watchtower', 'vault'];
+    if (!validStructures.includes(body.structure)) {
+      throw new ActionError(`Invalid structure: ${String(body.structure)}`);
+    }
+
+    const currentLevel = tile.structures[body.structure];
+    if (currentLevel >= 3) {
+      throw new ActionError(`${body.structure} is already at max level 3`, 400);
+    }
+
+    const nextLevel = currentLevel + 1;
+    const cost = 45 * nextLevel;
+    if (lord.gold < cost) {
+      throw new ActionError(`Insufficient Gold: need ${cost}, have ${lord.gold}`, 400);
+    }
+
+    lord.gold -= cost;
+    tile.structures[body.structure] = nextLevel;
+
+    this.emit(
+      'structure_upgraded',
+      `${lord.callsign} upgraded ${body.structure} to Lv.${nextLevel} at (${tile.q},${tile.r}) for ${cost} Gold.`,
+      { address: lord.address, q: tile.q, r: tile.r, structure: body.structure, level: nextLevel, cost },
+    );
+    this.notify();
+
+    return { ok: true, tile, cost, snapshot: this.getSnapshot() };
+  }
+
+  recruit(body: {
+    address: string;
+    q: number;
+    r: number;
+    unit: UnitKey;
+    count: number;
+  }) {
+    const lord = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+    if (tile.owner !== lord.address) {
+      throw new ActionError('You do not own this tile', 403);
+    }
+
+    const spec = UNIT_SPECS[body.unit];
+    if (!spec) {
+      throw new ActionError(`Unknown unit type: ${String(body.unit)}`);
+    }
+    const count = Number(body.count);
+    if (!Number.isInteger(count) || count < 1 || count > 50) {
+      throw new ActionError('count must be an integer between 1 and 50');
+    }
+
+    const cost = spec.cost * count;
+    if (lord.gold < cost) {
+      throw new ActionError(`Insufficient Gold: need ${cost}, have ${lord.gold}`, 400);
+    }
+
+    const queuedTotal = tile.recruitQueue.reduce((sum, o) => sum + o.count, 0);
+    const maxReserve = 30 + tile.structures.barracks * 15 + tile.structures.vault * 10;
+    if (tile.reserveUnits + queuedTotal + count > maxReserve) {
+      throw new ActionError(
+        `Tile supply cap exceeded (${tile.reserveUnits + queuedTotal + count} > ${maxReserve}). Upgrade Barracks or Vault.`,
+        400,
+      );
+    }
+
+    const biomeSpeed = tile.biome === 'crags' ? 1.25 : 1.0;
+    const rawSec = (spec.trainSeconds * count) / ((1 + tile.structures.barracks * 0.35) * biomeSpeed);
+    // Blitz speed (~4–12s) so real-time training is snappy and responsive
+    const blitzSec = Math.max(4, Math.min(12, Math.round(rawSec * 0.35)));
+    const now = Date.now();
+
+    const order: RecruitOrder = {
+      id: makeId('rec'),
+      unit: body.unit,
+      count,
+      startedAt: now,
+      completesAt: now + blitzSec * 1000,
+    };
+
+    lord.gold -= cost;
+    tile.recruitQueue.push(order);
+
+    this.emit(
+      'recruit_started',
+      `${lord.callsign} queued ${count}× ${spec.name} at (${tile.q},${tile.r}) (${blitzSec}s Blitz train, ${cost} Gold).`,
+      { address: lord.address, q: tile.q, r: tile.r, order, cost },
+    );
+    this.notify();
+
+    return { ok: true, order, tile, snapshot: this.getSnapshot() };
+  }
+
+  harvest(body: { address: string; q: number; r: number }) {
+    const lord = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+    const rift = this.getActiveRiftAt(body.q, body.r);
+    const ownsTile = tile.owner === lord.address;
+    const holdsRift = rift?.status === 'claimed' && rift.claimer === lord.address;
+
+    if (!ownsTile && !holdsRift) {
+      throw new ActionError('You do not control this tile or Rift', 403);
+    }
+
+    const now = Date.now();
+    const elapsedSec = Math.max(1, (now - tile.lastHarvestAt) / 1000);
+
+    let harvestedGold = 0;
+    if (ownsTile) {
+      let goldPerMin = 24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0);
+      if (tile.biome === 'meadow') goldPerMin *= 1.25;
+      if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
+      if (this.hasCrownOfShards(lord.address)) goldPerMin *= 1.2;
+
+      const upkeepPerMin = tile.reserveUnits * 0.15;
+      const netPerMin = Math.max(6, goldPerMin - upkeepPerMin);
+      harvestedGold = Math.max(1, Math.floor((netPerMin * elapsedSec) / 60));
+      lord.gold += harvestedGold;
+      tile.lastHarvestAt = now;
+    }
+
+    let harvestedEssence = 0;
+    if (holdsRift && rift) {
+      harvestedEssence = Math.floor(rift.accumulatedEssence);
+      if (this.hasCrownOfShards(lord.address)) {
+        harvestedEssence = Math.round(harvestedEssence * 1.2);
+      }
+      rift.accumulatedEssence = 0;
+      lord.essence += harvestedEssence;
+    }
+
+    this.emit(
+      'tile_harvested',
+      `${lord.callsign} harvested (${tile.q},${tile.r}): +${harvestedGold} Gold${harvestedEssence > 0 ? `, +${harvestedEssence} Essence` : ''}.`,
+      { address: lord.address, q: tile.q, r: tile.r, harvestedGold, harvestedEssence },
+    );
+    this.notify();
+
+    return { ok: true, harvestedGold, harvestedEssence, lord, snapshot: this.getSnapshot() };
+  }
+
+  async commitGarrison(body: {
+    address: string;
+    q: number;
+    r: number;
+    commitment: string;
+    threatTier: number;
+    proof: unknown;
+    publicSignals: unknown;
+    provingMs?: number;
+  }) {
+    const lord = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+    const rift = this.getActiveRiftAt(body.q, body.r);
+    const ownsTile = tile.owner === lord.address;
+    const holdsRift = rift?.status === 'claimed' && rift.claimer === lord.address;
+
+    if (!ownsTile && !holdsRift) {
+      throw new ActionError('You must own this tile or hold the claimed Rift here', 403);
+    }
+
+    const { verified, signals } = await verifyGroth16Proof(
+      'garrison_commit',
+      body.proof,
+      body.publicSignals,
+    );
+    if (!verified || signals.length < 3) {
+      throw new ActionError('Invalid BN254 Groth16 garrison_commit proof', 400);
+    }
+
+    const provenCommitment = signals[0];
+    const provenThreatTier = Number(signals[1]);
+    const provenMaxUnits = Number(signals[2]);
+
+    if (provenCommitment !== String(body.commitment)) {
+      throw new ActionError('Commitment does not match Groth16 publicSignals[0]', 400);
+    }
+    if (body.threatTier !== undefined && Number(body.threatTier) !== provenThreatTier) {
+      throw new ActionError('threatTier does not match Groth16 publicSignals[1]', 400);
+    }
+
+    const maxAllowed = ownsTile ? tile.reserveUnits : Math.max(tile.reserveUnits, 25);
+    if (provenMaxUnits > maxAllowed) {
+      throw new ActionError(
+        `Proof maxTotalUnits (${provenMaxUnits}) exceeds tile reserveUnits (${maxAllowed})`,
+        400,
+      );
+    }
+
+    const proofReceipt = this.recordProof(
+      'garrison_commit',
+      lord.address,
+      signals,
+      true,
+      body.provingMs,
+    );
+
+    if (ownsTile) {
+      tile.garrisonCommitment = provenCommitment;
+      tile.threatTier = provenThreatTier;
+    }
+    if (holdsRift && rift) {
+      rift.claimerCommitment = provenCommitment;
+      rift.claimerThreatTier = provenThreatTier;
+    }
+
+    this.emit(
+      'garrison_committed',
+      `${lord.callsign} sealed hidden ZK garrison at (${tile.q},${tile.r}) [Threat Tier ${provenThreatTier}, Groth16 verified]`,
+      {
+        address: lord.address,
+        q: tile.q,
+        r: tile.r,
+        threatTier: provenThreatTier,
+        proofId: proofReceipt.id,
+      },
+    );
+    this.notify();
+
+    return { ok: true, tile, rift: holdsRift ? rift : null, proofReceipt, snapshot: this.getSnapshot() };
+  }
+
+  requestScout(body: {
+    address: string;
+    q: number;
+    r: number;
+    queryType: ScoutQueryType;
+    threshold: number;
+  }) {
+    const attacker = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+    const rift = this.getActiveRiftAt(body.q, body.r);
+
+    const defenderAddress =
+      rift && rift.status === 'claimed' && rift.claimer && rift.claimerCommitment
+        ? rift.claimer
+        : tile.owner;
+    const commitment =
+      rift && rift.status === 'claimed' && rift.claimerCommitment
+        ? rift.claimerCommitment
+        : tile.garrisonCommitment;
+
+    if (!defenderAddress || defenderAddress === attacker.address) {
+      throw new ActionError('Target tile must be controlled by a rival Lord', 400);
+    }
+    if (!commitment) {
+      throw new ActionError('Target tile has no sealed ZK garrison commitment to scout', 400);
+    }
+
+    const queryType = Number(body.queryType) as ScoutQueryType;
+    if (![0, 1, 2, 3, 4].includes(queryType)) {
+      throw new ActionError('queryType must be 0 (Vanguard), 1 (Ranger), 2 (Arcanist), 3 (Raider), or 4 (TrapArmed)');
+    }
+    const threshold = Number(body.threshold);
+    if (!Number.isInteger(threshold) || threshold < 0 || threshold > 511) {
+      throw new ActionError('threshold must be an integer in [0, 511]');
+    }
+
+    if (attacker.gold < SCOUT_FEE_GOLD) {
+      throw new ActionError(`Insufficient Gold: scouting costs ${SCOUT_FEE_GOLD} Gold`, 400);
+    }
+
+    attacker.gold -= SCOUT_FEE_GOLD;
+    const now = Date.now();
+    const scoutRequest: ScoutRequest = {
+      id: makeId('scout'),
+      attacker: attacker.address,
+      defender: defenderAddress,
+      q: tile.q,
+      r: tile.r,
+      queryType,
+      threshold,
+      fee: SCOUT_FEE_GOLD,
+      createdAt: now,
+      deadlineAt: now + SCOUT_DEADLINE_MS,
+      status: 'pending',
+    };
+    this.scouts.push(scoutRequest);
+
+    const defender = this.lords[defenderAddress];
+    this.emit(
+      'scout_requested',
+      `${attacker.callsign} sent ZK Scout query (type=${queryType}, >=${threshold}) to ${defender?.callsign ?? defenderAddress.slice(0, 6)} at (${tile.q},${tile.r}).`,
+      { requestId: scoutRequest.id, q: tile.q, r: tile.r, queryType, threshold },
+    );
+    this.notify();
+
+    return { ok: true, scoutRequest, snapshot: this.getSnapshot() };
+  }
+
+  async respondScout(body: {
+    address: string;
+    requestId: string;
+    meetsThreshold: boolean;
+    proof: unknown;
+    publicSignals: unknown;
+    provingMs?: number;
+  }) {
+    const defender = this.getLord(body.address);
+    const scout = this.scouts.find((s) => s.id === body.requestId);
+    if (!scout) {
+      throw new ActionError(`Scout request ${body.requestId} not found`, 404);
+    }
+    if (scout.status !== 'pending') {
+      throw new ActionError(`Scout request ${body.requestId} is already ${scout.status}`, 409);
+    }
+    if (scout.defender !== defender.address) {
+      throw new ActionError('Only the target defender may respond to this scout request', 403);
+    }
+
+    const tile = this.getTile(scout.q, scout.r);
+    const rift = this.getActiveRiftAt(scout.q, scout.r);
+    const expectedCommitment =
+      rift && rift.status === 'claimed' && rift.claimer === defender.address && rift.claimerCommitment
+        ? rift.claimerCommitment
+        : tile.garrisonCommitment;
+
+    if (!expectedCommitment) {
+      throw new ActionError('Tile no longer has a garrison commitment', 400);
+    }
+
+    const { verified, signals } = await verifyGroth16Proof(
+      'scout_response',
+      body.proof,
+      body.publicSignals,
+    );
+    if (!verified || signals.length < 4) {
+      throw new ActionError('Invalid BN254 Groth16 scout_response proof', 400);
+    }
+
+    const provenMeets = signals[0] === '1';
+    const provenCommitment = signals[1];
+    const provenQueryType = Number(signals[2]);
+    const provenThreshold = Number(signals[3]);
+
+    if (provenCommitment !== expectedCommitment) {
+      throw new ActionError('Scout proof commitment does not match tile garrison commitment', 400);
+    }
+    if (provenQueryType !== scout.queryType || provenThreshold !== scout.threshold) {
+      throw new ActionError('Scout proof queryType/threshold does not match request', 400);
+    }
+    if (body.meetsThreshold !== undefined && Boolean(body.meetsThreshold) !== provenMeets) {
+      throw new ActionError('meetsThreshold does not match Groth16 publicSignals[0]', 400);
+    }
+
+    const proofReceipt = this.recordProof(
+      'scout_response',
+      defender.address,
+      signals,
+      true,
+      body.provingMs,
+    );
+
+    scout.status = 'answered';
+    scout.meetsThreshold = provenMeets;
+    scout.zkProofVerified = true;
+    defender.gold += SCOUT_DEFENDER_REWARD;
+
+    this.autoClaimMatchingBounties(scout.attacker, 'scout_tile', scout.q, scout.r);
+
+    this.emit(
+      'scout_answered',
+      `${defender.callsign} answered ZK Scout #${scout.id} at (${scout.q},${scout.r}): meetsThreshold=${provenMeets} [Groth16 verified, +${SCOUT_DEFENDER_REWARD} Gold]`,
+      {
+        requestId: scout.id,
+        q: scout.q,
+        r: scout.r,
+        meetsThreshold: provenMeets,
+        proofId: proofReceipt.id,
+      },
+    );
+    this.notify();
+
+    return { ok: true, scoutRequest: scout, proofReceipt, snapshot: this.getSnapshot() };
+  }
+
+  async launchStealthMarch(body: {
+    address: string;
+    fromQ: number;
+    fromR: number;
+    marchCommitment: string;
+    squadSize: number;
+    proof: unknown;
+    publicSignals: unknown;
+    provingMs?: number;
+  }) {
+    const attacker = this.getLord(body.address);
+    const originTile = this.getTile(body.fromQ, body.fromR);
+
+    if (originTile.owner !== attacker.address) {
+      throw new ActionError('You do not own the march origin tile', 403);
+    }
+
+    const { verified, signals } = await verifyGroth16Proof(
+      'stealth_march',
+      body.proof,
+      body.publicSignals,
+    );
+    if (!verified || signals.length < 6) {
+      throw new ActionError('Invalid BN254 Groth16 stealth_march proof', 400);
+    }
+
+    // publicSignals: [marchCommitment, squadSize, originQ, originR, maxRange, maxSquadUnits]
+    const provenCommitment = signals[0];
+    const provenSquadSize = Number(signals[1]);
+    const provenOriginQ = Number(signals[2]);
+    const provenOriginR = Number(signals[3]);
+    const provenMaxRange = Number(signals[4]);
+
+    if (provenCommitment !== String(body.marchCommitment)) {
+      throw new ActionError('marchCommitment does not match Groth16 publicSignals[0]', 400);
+    }
+    if (provenOriginQ !== body.fromQ || provenOriginR !== body.fromR) {
+      throw new ActionError('Proof origin coordinates do not match fromQ/fromR', 400);
+    }
+    if (provenMaxRange < 4 || provenMaxRange > 18) {
+      throw new ActionError(`Proof maxRange (${provenMaxRange}) must be between 4 and 18`, 400);
+    }
+    if (body.squadSize !== undefined && Number(body.squadSize) !== provenSquadSize) {
+      throw new ActionError('squadSize does not match Groth16 publicSignals[1]', 400);
+    }
+    if (provenSquadSize < 1 || provenSquadSize > originTile.reserveUnits) {
+      throw new ActionError(
+        `Proven squadSize (${provenSquadSize}) exceeds origin reserveUnits (${originTile.reserveUnits})`,
+        400,
+      );
+    }
+
+    const proofReceipt = this.recordProof(
+      'stealth_march',
+      attacker.address,
+      signals,
+      true,
+      body.provingMs,
+    );
+
+    originTile.reserveUnits -= provenSquadSize;
+
+    const now = Date.now();
+    // Blitz travel time: ~6–10 seconds
+    const travelMs = 6_000 + Math.min(4_000, provenSquadSize * 200);
+    const march: StealthMarch = {
+      id: makeId('march'),
+      attacker: attacker.address,
+      fromQ: body.fromQ,
+      fromR: body.fromR,
+      marchCommitment: provenCommitment,
+      squadSize: provenSquadSize,
+      launchedAt: now,
+      etaAt: now + travelMs,
+      revealDeadlineAt: null,
+      status: 'marching',
+      zkProofVerified: true,
+    };
+    this.marches.push(march);
+
+    this.emit(
+      'stealth_march_launched',
+      `${attacker.callsign} launched Stealth March #${march.id} (${provenSquadSize} units, hidden destination) from (${originTile.q},${originTile.r}) [Groth16 verified, ETA ${Math.round(travelMs / 1000)}s]`,
+      {
+        marchId: march.id,
+        attacker: attacker.address,
+        fromQ: originTile.q,
+        fromR: originTile.r,
+        squadSize: provenSquadSize,
+        etaAt: march.etaAt,
+        proofId: proofReceipt.id,
+      },
+    );
+    this.notify();
+
+    return { ok: true, march, proofReceipt, snapshot: this.getSnapshot() };
+  }
+
+  async revealMarch(body: {
+    address: string;
+    marchId: string;
+    targetQ: number;
+    targetR: number;
+    squad: Squad;
+    salt: string | number;
+  }) {
+    const attacker = this.getLord(body.address);
+    const march = this.marches.find((m) => m.id === body.marchId);
+    if (!march) {
+      throw new ActionError(`March ${body.marchId} not found`, 404);
+    }
+    if (march.attacker !== attacker.address) {
+      throw new ActionError('Only the march attacker can reveal this march', 403);
+    }
+    if (march.status !== 'marching') {
+      throw new ActionError(`March ${march.id} is already ${march.status}`, 409);
+    }
+
+    const now = Date.now();
+    if (now < march.etaAt) {
+      throw new ActionError(
+        `March is still in transit (${march.etaAt - now}ms remaining)`,
+        400,
+        { etaRemainingMs: march.etaAt - now },
+      );
+    }
+
+    const targetTile = this.getTile(body.targetQ, body.targetR);
+    const squad = parseSquad(body.squad);
+    if (totalSquadUnits(squad) !== march.squadSize) {
+      throw new ActionError(
+        `Revealed squad total (${totalSquadUnits(squad)}) does not match committed squadSize (${march.squadSize})`,
+        400,
+      );
+    }
+
+    const { ok: poseidonOk } = await verifyMarchPoseidon({
+      targetQ: body.targetQ,
+      targetR: body.targetR,
+      squad,
+      salt: body.salt,
+      expectedCommitment: march.marchCommitment,
+    });
+    if (!poseidonOk) {
+      throw new ActionError('Poseidon(7) march commitment verification failed', 400);
+    }
+
+    march.revealedTargetQ = body.targetQ;
+    march.revealedTargetR = body.targetR;
+    march.revealedSquad = squad;
+
+    const rift = this.getActiveRiftAt(body.targetQ, body.targetR);
+
+    // Case 1: Target has an OPEN unclaimed Rift Dungeon -> resolve immediately vs Rift guardians!
+    if (rift && rift.status === 'open') {
+      const combat = resolveCombat({
+        attacker: squad,
+        defender: rift.guardians,
+        defenderTrap: 0,
+        defenderKeepLevel: 0,
+        defenderBiome: targetTile.biome,
+        defenderRouted: false,
+        drandHex: this.latestDrand.randomness,
+        activeCataclysm: this.activeCataclysm,
+        attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'rift_attack'),
+      });
+
+      march.status = 'resolved';
+      let claimBonusGold = 0;
+      let claimBonusEssence = 0;
+
+      if (combat.attackerWins) {
+        rift.status = 'claimed';
+        rift.claimer = attacker.address;
+        rift.claimerCommitment = null;
+        rift.claimerThreatTier = computeThreatTier(combat.attackerSurvivors, 0);
+        rift.nextSurgeAt = now + 35_000;
+
+        claimBonusGold = 25 * rift.tier;
+        claimBonusEssence = 15 * rift.tier;
+        attacker.gold += claimBonusGold;
+        attacker.essence += claimBonusEssence;
+        attacker.victories += 1;
+        attacker.riftsClaimed += 1;
+
+        const survivorsCount = Math.max(1, totalSquadUnits(combat.attackerSurvivors));
+        if (targetTile.owner === null) {
+          targetTile.owner = attacker.address;
+          targetTile.deedTokenId = this.nextDeedTokenId++;
+          targetTile.neutralGuards = { ...ZERO_SQUAD };
+          targetTile.reserveUnits = survivorsCount;
+          targetTile.lastHarvestAt = now;
+        } else if (targetTile.owner === attacker.address) {
+          targetTile.reserveUnits += survivorsCount;
+        }
+
+        march.outcomeSummary = `Claimed Rift "${rift.name}" (${combat.attackerPower} vs ${combat.defenderPower} PWR, +${claimBonusGold}g/+${claimBonusEssence}e)`;
+        this.autoClaimMatchingBounties(attacker.address, 'break_rift', targetTile.q, targetTile.r);
+        this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
+      } else {
+        rift.guardians = combat.defenderSurvivors;
+        march.outcomeSummary = `Repelled by Rift "${rift.name}" guardians (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
+      }
+
+      this.emit('rift_battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, {
+        marchId: march.id,
+        riftId: rift.id,
+        q: targetTile.q,
+        r: targetTile.r,
+        combat,
+        claimBonusGold,
+        claimBonusEssence,
+        drandRound: this.latestDrand.round,
+      });
+      this.notify();
+
+      return {
+        ok: true,
+        march,
+        combat,
+        rift,
+        tile: targetTile,
+        claimBonusGold,
+        claimBonusEssence,
+        snapshot: this.getSnapshot(),
+      };
+    }
+
+    // Case 2: Target is owned by a rival Lord OR is a rival-claimed Rift -> PvP siege!
+    const rivalAddress =
+      rift && rift.status === 'claimed' && rift.claimer && rift.claimer !== attacker.address
+        ? rift.claimer
+        : targetTile.owner && targetTile.owner !== attacker.address
+          ? targetTile.owner
+          : null;
+
+    if (rivalAddress) {
+      // Check & break any active StakedTreaty -> atomic bond slash + oathbreaker!
+      const brokenTreaties: StakedTreaty[] = [];
+      for (const treaty of this.treaties) {
+        if (
+          treaty.status === 'active' &&
+          ((treaty.lordA === attacker.address && treaty.lordB === rivalAddress) ||
+            (treaty.lordB === attacker.address && treaty.lordA === rivalAddress))
+        ) {
+          treaty.status = 'broken';
+          treaty.breaker = attacker.address;
+          attacker.oathbreaker = true;
+
+          const victim = this.lords[rivalAddress];
+          const slashAmt = Math.min(attacker.bondedGold, treaty.bondEach);
+          attacker.bondedGold -= slashAmt;
+          if (victim) {
+            const victimReturn = Math.min(victim.bondedGold, treaty.bondEach);
+            victim.bondedGold -= victimReturn;
+            victim.gold += victimReturn + slashAmt;
+          }
+          brokenTreaties.push(treaty);
+
+          this.emit(
+            'treaty_broken',
+            `OATHBREAKER! ${attacker.callsign} betrayed Staked Treaty ${treaty.id}! ${slashAmt} Gold bond slashed to ${victim?.callsign ?? rivalAddress.slice(0, 6)}.`,
+            { treatyId: treaty.id, breaker: attacker.address, victim: rivalAddress, slashedGold: slashAmt },
+          );
+        }
+      }
+
+      march.status = 'awaiting_defender_reveal';
+      march.revealDeadlineAt = now + REVEAL_DEADLINE_MS;
+      march.outcomeSummary = `Siege arrived at (${targetTile.q},${targetTile.r}); awaiting defender Poseidon(6) reveal`;
+
+      const defender = this.lords[rivalAddress];
+      this.emit(
+        'siege_arrived',
+        `${attacker.callsign}'s Stealth March (${march.squadSize} units) struck ${defender?.callsign ?? rivalAddress.slice(0, 6)} at (${targetTile.q},${targetTile.r})! Defender has 25s to reveal garrison.`,
+        {
+          marchId: march.id,
+          attacker: attacker.address,
+          defender: rivalAddress,
+          q: targetTile.q,
+          r: targetTile.r,
+          revealDeadlineAt: march.revealDeadlineAt,
+          brokenTreaties: brokenTreaties.map((t) => t.id),
+        },
+      );
+      this.notify();
+
+      return {
+        ok: true,
+        march,
+        awaitingDefenderReveal: true,
+        brokenTreaties,
+        snapshot: this.getSnapshot(),
+      };
+    }
+
+    // Case 3: Self-owned tile -> reinforcement
+    if (targetTile.owner === attacker.address) {
+      targetTile.reserveUnits += march.squadSize;
+      march.status = 'resolved';
+      march.outcomeSummary = `Reinforced (${targetTile.q},${targetTile.r}) with +${march.squadSize} units`;
+      this.emit('march_reinforced', `${attacker.callsign} reinforced (${targetTile.q},${targetTile.r}) (+${march.squadSize} reserve).`, {
+        marchId: march.id,
+        q: targetTile.q,
+        r: targetTile.r,
+        squadSize: march.squadSize,
+      });
+      this.notify();
+      return { ok: true, march, reinforced: true, tile: targetTile, snapshot: this.getSnapshot() };
+    }
+
+    // Case 4: Unowned neutral tile -> resolve immediately against neutralGuards!
+    const combat = resolveCombat({
+      attacker: squad,
+      defender: targetTile.neutralGuards,
+      defenderTrap: 0,
+      defenderKeepLevel: 0,
+      defenderBiome: targetTile.biome,
+      defenderRouted: false,
+      drandHex: this.latestDrand.randomness,
+      activeCataclysm: this.activeCataclysm,
+      attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'attack'),
+    });
+
+    march.status = 'resolved';
+    if (combat.attackerWins) {
+      targetTile.owner = attacker.address;
+      targetTile.deedTokenId = this.nextDeedTokenId++;
+      targetTile.neutralGuards = { ...ZERO_SQUAD };
+      targetTile.reserveUnits = Math.max(1, totalSquadUnits(combat.attackerSurvivors));
+      targetTile.garrisonCommitment = null;
+      targetTile.threatTier = 0;
+      targetTile.lastHarvestAt = now;
+      attacker.victories += 1;
+      attacker.gold += 15;
+      march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r}) [SEP-50 Deed #${targetTile.deedTokenId}]`;
+      this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
+    } else {
+      targetTile.neutralGuards = combat.defenderSurvivors;
+      march.outcomeSummary = `Repelled by borderland guards at (${targetTile.q},${targetTile.r}) (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
+    }
+
+    this.emit('neutral_battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, {
+      marchId: march.id,
+      q: targetTile.q,
+      r: targetTile.r,
+      combat,
+      deedTokenId: targetTile.deedTokenId,
+      drandRound: this.latestDrand.round,
+    });
+    this.notify();
+
+    return { ok: true, march, combat, tile: targetTile, snapshot: this.getSnapshot() };
+  }
+
+  async resolveBattle(body: {
+    address: string;
+    marchId: string;
+    defenderSquad?: Squad;
+    defenderTrap?: TrapType;
+    defenderSalt?: string | number;
+  }) {
+    this.getLord(body.address);
+    const march = this.marches.find((m) => m.id === body.marchId);
+    if (!march) {
+      throw new ActionError(`March ${body.marchId} not found`, 404);
+    }
+    if (march.status !== 'awaiting_defender_reveal') {
+      throw new ActionError(`March ${march.id} is not awaiting defender reveal (status=${march.status})`, 409);
+    }
+    if (
+      march.revealedTargetQ === undefined ||
+      march.revealedTargetR === undefined ||
+      !march.revealedSquad
+    ) {
+      throw new ActionError('March has not been revealed yet', 400);
+    }
+
+    const targetTile = this.getTile(march.revealedTargetQ, march.revealedTargetR);
+    const rift = this.getActiveRiftAt(targetTile.q, targetTile.r);
+    const defenderAddress =
+      rift && rift.status === 'claimed' && rift.claimer && rift.claimer !== march.attacker
+        ? rift.claimer
+        : targetTile.owner;
+
+    if (!defenderAddress) {
+      throw new ActionError('Target has no defender', 400);
+    }
+
+    const expectedCommitment =
+      rift && rift.status === 'claimed' && rift.claimer === defenderAddress && rift.claimerCommitment
+        ? rift.claimerCommitment
+        : targetTile.garrisonCommitment;
+
+    const now = Date.now();
+    const isPastDeadline = march.revealDeadlineAt !== null && now >= march.revealDeadlineAt;
+    const isDefenderCaller = body.address === defenderAddress;
+
+    let defenderSquad: Squad;
+    let defenderTrap: TrapType = 0;
+    let defenderRouted = false;
+
+    if (body.defenderSquad && body.defenderSalt !== undefined && isDefenderCaller) {
+      defenderSquad = parseSquad(body.defenderSquad);
+      defenderTrap = parseTrap(body.defenderTrap ?? 0);
+
+      if (expectedCommitment) {
+        const { ok } = await verifyGarrisonPoseidon({
+          squad: defenderSquad,
+          trap: defenderTrap,
+          salt: body.defenderSalt,
+          expectedCommitment,
+        });
+        if (!ok) {
+          throw new ActionError('Poseidon(6) defender garrison reveal does not match commitment', 400);
+        }
+      }
+      if (totalSquadUnits(defenderSquad) > Math.max(targetTile.reserveUnits, 25)) {
+        throw new ActionError('Revealed defender squad exceeds tile reserve units', 400);
+      }
+      defenderRouted = false;
+    } else if (!expectedCommitment && (isDefenderCaller || isPastDeadline)) {
+      const half = Math.floor(targetTile.reserveUnits / 2);
+      defenderSquad = {
+        vanguard: half,
+        ranger: targetTile.reserveUnits - half,
+        arcanist: 0,
+        raider: 0,
+      };
+      defenderTrap = 0;
+      defenderRouted = false;
+    } else if (isPastDeadline || (isDefenderCaller && !body.defenderSquad)) {
+      const half = Math.floor(targetTile.reserveUnits / 2);
+      defenderSquad = {
+        vanguard: half,
+        ranger: targetTile.reserveUnits - half,
+        arcanist: 0,
+        raider: 0,
+      };
+      defenderTrap = 0;
+      defenderRouted = true;
+    } else {
+      throw new ActionError(
+        `Waiting for defender reveal (${Math.max(0, (march.revealDeadlineAt ?? now) - now)}ms remaining)`,
+        400,
+        { revealRemainingMs: Math.max(0, (march.revealDeadlineAt ?? now) - now) },
+      );
+    }
+
+    const attackerLord = this.lords[march.attacker];
+    const defenderLord = this.lords[defenderAddress];
+
+    const combat: CombatResult = resolveCombat({
+      attacker: march.revealedSquad,
+      defender: defenderSquad,
+      defenderTrap,
+      defenderKeepLevel: targetTile.structures.keep,
+      defenderBiome: targetTile.biome,
+      defenderRouted,
+      drandHex: this.latestDrand.randomness,
+      activeCataclysm: this.activeCataclysm,
+      attackerRelicBonusBps: this.getLordRelicBonusBps(
+        march.attacker,
+        rift ? 'rift_attack' : 'attack',
+      ),
+      defenderRelicBonusBps: this.getLordRelicBonusBps(defenderAddress, 'defense'),
+    });
+
+    march.status = 'resolved';
+    let plunderGold = 0;
+
+    if (combat.attackerWins) {
+      targetTile.owner = march.attacker;
+      if (!targetTile.deedTokenId) {
+        targetTile.deedTokenId = this.nextDeedTokenId++;
+      }
+      if (targetTile.isStronghold) {
+        targetTile.isStronghold = false;
+        if (defenderLord && attackerLord) {
+          plunderGold = Math.min(30, defenderLord.bondedGold);
+          defenderLord.bondedGold -= plunderGold;
+          attackerLord.gold += plunderGold;
+        }
+      }
+      targetTile.reserveUnits = Math.max(1, totalSquadUnits(combat.attackerSurvivors));
+      targetTile.garrisonCommitment = null;
+      targetTile.threatTier = 0;
+      targetTile.lastHarvestAt = now;
+
+      if (rift && rift.status === 'claimed') {
+        rift.claimer = march.attacker;
+        rift.claimerCommitment = null;
+        rift.claimerThreatTier = computeThreatTier(combat.attackerSurvivors, 0);
+        if (attackerLord) attackerLord.riftsClaimed += 1;
+        this.autoClaimMatchingBounties(march.attacker, 'break_rift', targetTile.q, targetTile.r);
+      }
+
+      if (attackerLord) attackerLord.victories += 1;
+      this.autoClaimMatchingBounties(march.attacker, 'conquer_tile', targetTile.q, targetTile.r);
+
+      march.outcomeSummary = `${attackerLord?.callsign ?? march.attacker.slice(0, 6)} conquered (${targetTile.q},${targetTile.r})${defenderRouted ? ' [DEFENDER ROUTED TIMEOUT]' : ''} (${combat.attackerPower} vs ${combat.defenderPower} PWR)${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
+    } else {
+      targetTile.reserveUnits = Math.max(1, totalSquadUnits(combat.defenderSurvivors));
+      // Clear commitment after reveal for ZK forward hygiene (defender can re-commit fresh salt)
+      targetTile.garrisonCommitment = null;
+      targetTile.threatTier = 0;
+      if (rift && rift.status === 'claimed' && rift.claimer === defenderAddress) {
+        rift.claimerCommitment = null;
+        rift.claimerThreatTier = computeThreatTier(combat.defenderSurvivors, 0);
+      }
+      if (defenderLord) defenderLord.victories += 1;
+
+      march.outcomeSummary = `${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} defended (${targetTile.q},${targetTile.r}) (${combat.defenderPower} vs ${combat.attackerPower} PWR)${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
+    }
+
+    this.emit('pvp_battle_resolved', march.outcomeSummary, {
+      marchId: march.id,
+      q: targetTile.q,
+      r: targetTile.r,
+      attacker: march.attacker,
+      defender: defenderAddress,
+      defenderRouted,
+      defenderTrap: TRAP_SPECS[defenderTrap].name,
+      plunderGold,
+      combat,
+      drandRound: this.latestDrand.round,
+    });
+    this.notify();
+
+    return {
+      ok: true,
+      march,
+      combat,
+      defenderRouted,
+      plunderGold,
+      tile: targetTile,
+      rift: rift ?? null,
+      snapshot: this.getSnapshot(),
+    };
+  }
+
+  claimRiftCollapse(body: { address: string; riftId: string }) {
+    const lord = this.getLord(body.address);
+    const rift = this.rifts.find((rf) => rf.id === body.riftId);
+    if (!rift) {
+      throw new ActionError(`Rift ${body.riftId} not found`, 404);
+    }
+    if (rift.status !== 'claimed') {
+      throw new ActionError(`Rift ${rift.id} is not claimed (status=${rift.status})`, 400);
+    }
+    if (rift.claimer !== lord.address) {
+      throw new ActionError('Only the current Rift claimer can extract or claim collapse', 403);
+    }
+
+    const earlyExtract = Date.now() < rift.collapsesAt;
+    const { relic, goldBurst, essenceBurst } = this.settleRiftCollapseInternal(
+      rift,
+      lord.address,
+      earlyExtract,
+    );
+    this.notify();
+
+    return {
+      ok: true,
+      rift,
+      relic,
+      goldBurst,
+      essenceBurst,
+      earlyExtract,
+      snapshot: this.getSnapshot(),
+    };
+  }
+
+  async spawnRiftNow() {
+    this.latestDrand = await fetchLatestDrandPulse(true);
+    this.lastDrandRefreshAt = Date.now();
+    const openCount = this.rifts.filter((rf) => rf.status === 'open').length;
+    const rift = this.spawnMechanicalRift({
+      pulse: this.latestDrand,
+      immediateOpen: openCount < 2,
+      telegraphMs: 6_000,
+    });
+    this.lastRiftSpawnAt = Date.now();
+    this.notify();
+    return { ok: true, rift, snapshot: this.getSnapshot() };
+  }
+
+  createWarband(body: { address: string; name: string }) {
+    const lord = this.getLord(body.address);
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 32) : '';
+    if (!name) {
+      throw new ActionError('Warband name is required');
+    }
+
+    const warband: Warband = {
+      id: makeId('wb'),
+      name,
+      leader: lord.address,
+      members: [lord.address],
+      warChestGold: 0,
+      createdAt: Date.now(),
+    };
+    this.warbands.push(warband);
+    lord.warbandId = warband.id;
+
+    this.emit('warband_created', `${lord.callsign} founded Warband "${warband.name}".`, {
+      warbandId: warband.id,
+      leader: lord.address,
+      name: warband.name,
+    });
+    this.notify();
+    return { ok: true, warband, snapshot: this.getSnapshot() };
+  }
+
+  joinWarband(body: { address: string; warbandId: string }) {
+    const lord = this.getLord(body.address);
+    const warband = this.warbands.find((w) => w.id === body.warbandId);
+    if (!warband) {
+      throw new ActionError(`Warband ${body.warbandId} not found`, 404);
+    }
+    if (!warband.members.includes(lord.address)) {
+      warband.members.push(lord.address);
+    }
+    lord.warbandId = warband.id;
+
+    this.emit('warband_joined', `${lord.callsign} joined Warband "${warband.name}".`, {
+      warbandId: warband.id,
+      address: lord.address,
+    });
+    this.notify();
+    return { ok: true, warband, snapshot: this.getSnapshot() };
+  }
+
+  signTreaty(body: { address: string; partnerAddress: string; bondEach: number }) {
+    const lordA = this.getLord(body.address);
+    const lordB = this.getLord(body.partnerAddress);
+    if (lordA.address === lordB.address) {
+      throw new ActionError('Cannot sign a treaty with yourself');
+    }
+    const bondEach = Number(body.bondEach);
+    if (!Number.isInteger(bondEach) || bondEach < 10) {
+      throw new ActionError('bondEach must be an integer >= 10 Gold');
+    }
+    if (lordA.gold < bondEach) {
+      throw new ActionError(`Insufficient Gold for treaty bond (need ${bondEach})`);
+    }
+    if (lordB.gold < bondEach) {
+      throw new ActionError(`Partner has insufficient Gold for treaty bond (need ${bondEach})`);
+    }
+
+    lordA.gold -= bondEach;
+    lordA.bondedGold += bondEach;
+    lordB.gold -= bondEach;
+    lordB.bondedGold += bondEach;
+
+    const now = Date.now();
+    const treaty: StakedTreaty = {
+      id: makeId('trty'),
+      lordA: lordA.address,
+      lordB: lordB.address,
+      bondEach,
+      signedAt: now,
+      expiresAt: now + 5 * 60_000,
+      status: 'active',
+    };
+    this.treaties.push(treaty);
+
+    this.emit(
+      'treaty_signed',
+      `${lordA.callsign} & ${lordB.callsign} signed Staked Treaty (${bondEach} Gold bond each).`,
+      { treatyId: treaty.id, lordA: lordA.address, lordB: lordB.address, bondEach },
+    );
+    this.notify();
+    return { ok: true, treaty, snapshot: this.getSnapshot() };
+  }
+
+  postBounty(body: {
+    address: string;
+    kind: Bounty['kind'];
+    targetQ: number;
+    targetR: number;
+    rewardGold: number;
+  }) {
+    const poster = this.getLord(body.address);
+    this.getTile(body.targetQ, body.targetR);
+
+    const validKinds: Bounty['kind'][] = ['break_rift', 'conquer_tile', 'scout_tile'];
+    if (!validKinds.includes(body.kind)) {
+      throw new ActionError(`Invalid bounty kind: ${String(body.kind)}`);
+    }
+    const rewardGold = Number(body.rewardGold);
+    if (!Number.isInteger(rewardGold) || rewardGold < 10) {
+      throw new ActionError('rewardGold must be an integer >= 10');
+    }
+    if (poster.gold < rewardGold) {
+      throw new ActionError(`Insufficient Gold to escrow ${rewardGold} Gold bounty`);
+    }
+
+    poster.gold -= rewardGold;
+    poster.bondedGold += rewardGold;
+
+    const bounty: Bounty = {
+      id: makeId('bnty'),
+      poster: poster.address,
+      kind: body.kind,
+      targetQ: body.targetQ,
+      targetR: body.targetR,
+      rewardGold,
+      createdAt: Date.now(),
+      status: 'open',
+    };
+    this.bounties.push(bounty);
+
+    this.emit(
+      'bounty_posted',
+      `${poster.callsign} posted ${rewardGold} Gold Bounty (${body.kind}) on (${body.targetQ},${body.targetR})!`,
+      { bountyId: bounty.id, poster: poster.address, kind: body.kind, targetQ: body.targetQ, targetR: body.targetR, rewardGold },
+    );
+    this.notify();
+    return { ok: true, bounty, snapshot: this.getSnapshot() };
+  }
+
+  claimBounty(body: { address: string; bountyId: string }) {
+    const claimer = this.getLord(body.address);
+    const bounty = this.bounties.find((b) => b.id === body.bountyId);
+    if (!bounty) {
+      throw new ActionError(`Bounty ${body.bountyId} not found`, 404);
+    }
+    if (bounty.status === 'claimed') {
+      if (bounty.claimedBy === claimer.address) {
+        return { ok: true, bounty, alreadyClaimed: true, snapshot: this.getSnapshot() };
+      }
+      throw new ActionError(`Bounty ${bounty.id} was already claimed`, 409);
+    }
+    if (bounty.status !== 'open') {
+      throw new ActionError(`Bounty ${bounty.id} is ${bounty.status}`, 400);
+    }
+
+    const tile = this.getTile(bounty.targetQ, bounty.targetR);
+    let satisfied = false;
+    if (bounty.kind === 'conquer_tile') {
+      satisfied = tile.owner === claimer.address;
+    } else if (bounty.kind === 'break_rift') {
+      satisfied = this.rifts.some(
+        (rf) => rf.q === bounty.targetQ && rf.r === bounty.targetR && rf.claimer === claimer.address,
+      );
+    } else if (bounty.kind === 'scout_tile') {
+      satisfied = this.scouts.some(
+        (s) =>
+          s.q === bounty.targetQ &&
+          s.r === bounty.targetR &&
+          s.attacker === claimer.address &&
+          s.status === 'answered',
+      );
+    }
+
+    if (!satisfied) {
+      throw new ActionError(`Bounty condition (${bounty.kind}) at (${bounty.targetQ},${bounty.targetR}) is not yet satisfied`, 400);
+    }
+
+    const poster = this.lords[bounty.poster];
+    if (poster) {
+      poster.bondedGold = Math.max(0, poster.bondedGold - bounty.rewardGold);
+    }
+    claimer.gold += bounty.rewardGold;
+    bounty.status = 'claimed';
+    bounty.claimedBy = claimer.address;
+
+    this.emit(
+      'bounty_claimed',
+      `${claimer.callsign} claimed ${bounty.rewardGold} Gold Bounty (${bounty.kind}) at (${bounty.targetQ},${bounty.targetR})!`,
+      { bountyId: bounty.id, claimer: claimer.address, rewardGold: bounty.rewardGold },
+    );
+    this.notify();
+    return { ok: true, bounty, snapshot: this.getSnapshot() };
+  }
+}

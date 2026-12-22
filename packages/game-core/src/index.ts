@@ -1,0 +1,561 @@
+// HEX & DAGGER — Canonical Shared Types, Hex Math, Monster Stats & Mechanical Rules
+// Shared across Live World Node, Open Agent SDK, and Interactive Web Atlas
+
+export type Biome =
+  | 'meadow'     // Verdant Meadow: +25% Gold yield
+  | 'crags'      // Honey Crags: +25% Recruitment speed
+  | 'peaks'      // Cobalt Peaks: +25% Defense bonus
+  | 'marsh'      // Mint Marsh: +25% Essence yield & stealth cover
+  | 'ashlands';  // Magenta Ashlands: Higher Rift spawn weight
+
+export type UnitKey = 'vanguard' | 'ranger' | 'arcanist' | 'raider';
+
+export interface UnitSpec {
+  key: UnitKey;
+  name: string;
+  title: string;
+  tagline: string;
+  cost: number;
+  trainSeconds: number;
+  power: number;
+  speed: number; // hexes per minute baseline (scaled by realm speed)
+  counters: UnitKey;
+  weakTo: UnitKey;
+  color: string;
+  accent: string;
+  avatar: string;
+}
+
+export const UNIT_SPECS: Record<UnitKey, UnitSpec> = {
+  vanguard: {
+    key: 'vanguard',
+    name: 'Shellbasher',
+    title: 'Armored Tank',
+    tagline: 'Grumpy tortoise-goblin with an absurdly huge shield. Crushes Stabnibs & tanks traps.',
+    cost: 12,
+    trainSeconds: 8,
+    power: 14,
+    speed: 1.0,
+    counters: 'raider',
+    weakTo: 'ranger',
+    color: '#2dd4bf',
+    accent: '#0f766e',
+    avatar: '/assets/unit-vanguard.jpg',
+  },
+  ranger: {
+    key: 'ranger',
+    name: 'Peepbow',
+    title: 'Sneaky Archer',
+    tagline: 'Wide-eyed leafy owl-gremlin lobbing glowing berry arrows. Melts Shellbashers & boosts recon.',
+    cost: 14,
+    trainSeconds: 9,
+    power: 13,
+    speed: 1.15,
+    counters: 'vanguard',
+    weakTo: 'raider',
+    color: '#84cc16',
+    accent: '#3f6212',
+    avatar: '/assets/unit-ranger.jpg',
+  },
+  arcanist: {
+    key: 'arcanist',
+    name: 'Fizzlewiz',
+    title: 'Chaos Siege Mage',
+    tagline: 'Bubblegum puff-imp in an oversized hat. Blasts enemy Keeps & disarms traps.',
+    cost: 18,
+    trainSeconds: 12,
+    power: 16,
+    speed: 0.9,
+    counters: 'vanguard',
+    weakTo: 'raider',
+    color: '#c084fc',
+    accent: '#7e22ce',
+    avatar: '/assets/unit-arcanist.jpg',
+  },
+  raider: {
+    key: 'raider',
+    name: 'Stabnib',
+    title: 'Turbo Assassin',
+    tagline: 'Cheeky fiery fox-goblin with twin sparkly daggers. Zooms fast & ambushes Peepbows/Fizzlewizzes.',
+    cost: 15,
+    trainSeconds: 7,
+    power: 15,
+    speed: 1.6,
+    counters: 'ranger',
+    weakTo: 'vanguard',
+    color: '#fb923c',
+    accent: '#c2410c',
+    avatar: '/assets/unit-raider.jpg',
+  },
+};
+
+export type TrapType = 0 | 1 | 2 | 3; // 0=None, 1=SpikePits, 2=ArcaneSnare, 3=DecoyBanner
+
+export const TRAP_SPECS: Record<TrapType, { id: TrapType; name: string; cost: number; desc: string }> = {
+  0: { id: 0, name: 'No Trap', cost: 0, desc: 'No hidden trap armed.' },
+  1: { id: 1, name: 'Spiky Pit', cost: 25, desc: 'Shreds Stabnib raiders (-35% Raider power on impact).' },
+  2: { id: 2, name: 'Fizzle Snare', cost: 30, desc: 'Zaps Fizzlewiz mages (-35% Arcanist power on impact).' },
+  3: { id: 3, name: 'Goofy Decoy Banner', cost: 20, desc: 'Spoofs your ZK Threat Tier by +1 to bluff rivals!' },
+};
+
+export interface Squad {
+  vanguard: number;
+  ranger: number;
+  arcanist: number;
+  raider: number;
+}
+
+export type StructureKind = 'keep' | 'barracks' | 'watchtower' | 'vault';
+
+export interface Structures {
+  keep: number;       // Lv 1-3: +20% defense per level
+  barracks: number;   // Lv 0-3: faster recruit queue & bigger cap
+  watchtower: number; // Lv 0-3: detects stealth marches & extends scout reach
+  vault: number;      // Lv 0-3: boosts gold yield & supply cap
+}
+
+export interface RecruitOrder {
+  id: string;
+  unit: UnitKey;
+  count: number;
+  startedAt: number;
+  completesAt: number;
+}
+
+export interface TileState {
+  q: number;
+  r: number;
+  biome: Biome;
+  owner: string | null;       // Stellar G... public key
+  deedTokenId: number | null; // SEP-50 Land Deed NFT ID
+  isStronghold: boolean;
+  structures: Structures;
+  neutralGuards: Squad;       // Mechanical borderland defenders when unowned
+  garrisonCommitment: string | null; // Poseidon(6) hash on-chain
+  threatTier: number;         // 0..3 (publicly proven via Groth16; decoy boosts +1)
+  reserveUnits: number;       // Public max recruited supply cap on this tile
+  lastHarvestAt: number;
+  recruitQueue: RecruitOrder[];
+  equippedRelicId: number | null;
+}
+
+export type RiftTier = 1 | 2 | 3;
+
+export interface RiftDungeon {
+  id: string;
+  q: number;
+  r: number;
+  tier: RiftTier;
+  name: string;
+  drandRound: number;
+  drandRandomness: string;
+  spawnedAt: number;
+  opensAt: number;          // Telegraph window ends here (prevents 50ms bot sniping!)
+  collapsesAt: number;      // Final collapse loot burst + SEP-50 Relic mint
+  nextSurgeAt: number;      // Periodic mechanical guardian counter-wave
+  surgeCount: number;
+  guardians: Squad;         // Mechanical monsters guarding unclaimed Rift
+  claimer: string | null;   // Lord currently holding the claimed Rift
+  claimerCommitment: string | null;
+  claimerThreatTier: number;
+  accumulatedEssence: number;
+  status: 'telegraph' | 'open' | 'claimed' | 'collapsed';
+}
+
+export interface StealthMarch {
+  id: string;
+  attacker: string;
+  fromQ: number;
+  fromR: number;
+  marchCommitment: string;   // Poseidon(7) commitment
+  squadSize: number;         // Publicly proven squad total
+  launchedAt: number;
+  etaAt: number;             // Earliest impact time
+  revealDeadlineAt: number | null;
+  status: 'marching' | 'awaiting_defender_reveal' | 'resolved' | 'expired';
+  // Populated on attacker reveal at impact:
+  revealedTargetQ?: number;
+  revealedTargetR?: number;
+  revealedSquad?: Squad;
+  zkProofVerified: boolean;
+  outcomeSummary?: string;
+}
+
+export type ScoutQueryType = 0 | 1 | 2 | 3 | 4; // 0..3 units, 4=trapArmed
+
+export interface ScoutRequest {
+  id: string;
+  attacker: string;
+  defender: string;
+  q: number;
+  r: number;
+  queryType: ScoutQueryType;
+  threshold: number;
+  fee: number;
+  createdAt: number;
+  deadlineAt: number;
+  status: 'pending' | 'answered' | 'timed_out';
+  meetsThreshold?: boolean;
+  zkProofVerified?: boolean;
+}
+
+export interface RelicNFT {
+  tokenId: number; // SEP-50 NFT ID
+  owner: string;
+  kind: 'cloak_of_fog' | 'rift_dagger' | 'crown_of_shards' | 'siege_horn';
+  name: string;
+  bonusText: string;
+  powerBonusBps: number;
+  mintedFromRiftId: string;
+  mintedAt: number;
+}
+
+export interface Warband {
+  id: string;
+  name: string;
+  leader: string;
+  members: string[];
+  warChestGold: number;
+  createdAt: number;
+}
+
+export interface StakedTreaty {
+  id: string;
+  lordA: string;
+  lordB: string;
+  bondEach: number;
+  signedAt: number;
+  expiresAt: number;
+  status: 'active' | 'broken' | 'expired';
+  breaker?: string;
+}
+
+export interface Bounty {
+  id: string;
+  poster: string;
+  kind: 'break_rift' | 'conquer_tile' | 'scout_tile';
+  targetQ: number;
+  targetR: number;
+  rewardGold: number;
+  createdAt: number;
+  status: 'open' | 'claimed' | 'cancelled';
+  claimedBy?: string;
+}
+
+export interface CataclysmEvent {
+  id: string;
+  kind: 'blood_moon' | 'eclipse_veil' | 'gilded_tide' | 'rift_tempest';
+  name: string;
+  desc: string;
+  drandRound: number;
+  startedAt: number;
+  endsAt: number;
+}
+
+export interface LordProfile {
+  address: string;      // Stellar G... public key
+  callsign: string;     // Display label chosen by wallet/agent
+  isAgent: boolean;     // Self-declared tag for UI badge (all wallets equal on-chain)
+  color: string;        // Territory highlight color
+  gold: number;         // SEP-41 RealmGold balance
+  essence: number;      // Rift Essence score/currency
+  bondedGold: number;   // Staked SEP-41 entry & treaty bonds
+  oathbreaker: boolean;
+  warbandId: string | null;
+  victories: number;
+  riftsClaimed: number;
+  joinedAt: number;
+}
+
+export interface DrandPulse {
+  round: number;
+  randomness: string; // 64-char hex
+  signature: string;
+  source: 'drand-quicknet' | 'local-bls-beacon';
+  timestamp: number;
+}
+
+export interface ProofReceipt {
+  id: string;
+  circuit: 'garrison_commit' | 'scout_response' | 'stealth_march';
+  prover: string;
+  publicSignals: string[];
+  verified: boolean;
+  provingMs?: number;
+  timestamp: number;
+}
+
+export interface GameEvent {
+  id: number;
+  type: string;
+  timestamp: number;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface RealmSnapshot {
+  realmId: number;
+  name: string;
+  gridSize: number;
+  speedMultiplier: number;
+  serverTime: number;
+  latestDrand: DrandPulse;
+  activeCataclysm: CataclysmEvent | null;
+  tiles: TileState[];
+  rifts: RiftDungeon[];
+  marches: StealthMarch[];
+  scouts: ScoutRequest[];
+  lords: Record<string, LordProfile>;
+  relics: RelicNFT[];
+  warbands: Warband[];
+  treaties: StakedTreaty[];
+  bounties: Bounty[];
+  recentEvents: GameEvent[];
+  recentProofs: ProofReceipt[];
+  standards: {
+    network: string;
+    tokenStandard: 'SEP-41';
+    nftStandard: 'SEP-50 (OpenZeppelin stellar-tokens)';
+    zkStack: 'Protocol 25 BN254 Groth16 + Poseidon (CAP-74/75)';
+    randomnessStack: 'CAP-59 BLS12-381 drand quicknet';
+  };
+}
+
+// ============================================================================
+// Pure Mechanical Math & Helpers
+// ============================================================================
+
+export function hexDistance(q1: number, r1: number, q2: number, r2: number): number {
+  const dq = q1 - q2;
+  const dr = r1 - r2;
+  return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
+}
+
+export function hexNeighbors(q: number, r: number, gridSize = 10): Array<{ q: number; r: number }> {
+  const dirs = [
+    [1, 0], [-1, 0],
+    [0, 1], [0, -1],
+    [1, -1], [-1, 1],
+  ];
+  return dirs
+    .map(([dq, dr]) => ({ q: q + dq, r: r + dr }))
+    .filter((c) => c.q >= 0 && c.q < gridSize && c.r >= 0 && c.r < gridSize);
+}
+
+export function totalSquadUnits(s: Squad): number {
+  return s.vanguard + s.ranger + s.arcanist + s.raider;
+}
+
+export function computeThreatTier(squad: Squad, trap: TrapType): number {
+  const total = totalSquadUnits(squad);
+  let tier = 0;
+  if (total > 25) tier = 3;
+  else if (total > 10) tier = 2;
+  else if (total >= 1) tier = 1;
+  if (trap === 3 && tier < 3) tier += 1; // Goofy Decoy Banner bluff!
+  return tier;
+}
+
+export function deterministicByte(hexSeed: string, index: number): number {
+  const clean = hexSeed.replace(/^0x/, '') || 'deadbeef';
+  const offset = (index * 2) % clean.length;
+  const pair = clean.slice(offset, offset + 2).padEnd(2, '0');
+  return parseInt(pair, 16) || 0;
+}
+
+export function generateBiome(seedHex: string, q: number, r: number): Biome {
+  const h = (deterministicByte(seedHex, q * 11 + r * 7) + q * 31 + r * 17) % 100;
+  // Center tiles skew slightly toward Ashen Wastes (Rift hotspot!)
+  const distCenter = hexDistance(q, r, 4, 4);
+  if (distCenter <= 2 && h < 36) return 'ashlands';
+  if (h < 28) return 'meadow';
+  if (h < 50) return 'crags';
+  if (h < 68) return 'peaks';
+  if (h < 84) return 'marsh';
+  return 'ashlands';
+}
+
+export interface CombatResult {
+  attackerWins: boolean;
+  attackerPower: number;
+  defenderPower: number;
+  attackerSurvivors: Squad;
+  defenderSurvivors: Squad;
+  trapTriggered: string | null;
+  critMultiplierBps: number;
+}
+
+export function resolveCombat(params: {
+  attacker: Squad;
+  defender: Squad;
+  defenderTrap: TrapType;
+  defenderKeepLevel: number;
+  defenderBiome: Biome;
+  defenderRouted: boolean;
+  drandHex: string;
+  activeCataclysm: CataclysmEvent | null;
+  attackerRelicBonusBps?: number;
+  defenderRelicBonusBps?: number;
+}): CombatResult {
+  const {
+    attacker,
+    defender,
+    defenderTrap,
+    defenderKeepLevel,
+    defenderBiome,
+    defenderRouted,
+    drandHex,
+    activeCataclysm,
+    attackerRelicBonusBps = 0,
+    defenderRelicBonusBps = 0,
+  } = params;
+
+  let trapTriggered: string | null = null;
+  let atkRaiderEff = attacker.raider;
+  let atkArcanistEff = attacker.arcanist;
+
+  if (!defenderRouted && defenderTrap === 1 && attacker.raider > 0) {
+    trapTriggered = 'Spiky Pit shredded Stabnibs!';
+    atkRaiderEff = attacker.raider * 0.65;
+  } else if (!defenderRouted && defenderTrap === 2 && attacker.arcanist > 0) {
+    trapTriggered = 'Fizzle Snare zapped Fizzlewizzes!';
+    atkArcanistEff = attacker.arcanist * 0.65;
+  }
+
+  // Blood Moon cataclysm boosts Raiders
+  const raiderBoost = activeCataclysm?.kind === 'blood_moon' ? 1.2 : 1.0;
+
+  // Base power
+  let atkPow =
+    attacker.vanguard * UNIT_SPECS.vanguard.power +
+    attacker.ranger * UNIT_SPECS.ranger.power +
+    atkArcanistEff * UNIT_SPECS.arcanist.power +
+    atkRaiderEff * UNIT_SPECS.raider.power * raiderBoost;
+
+  let defPow =
+    defender.vanguard * UNIT_SPECS.vanguard.power +
+    defender.ranger * UNIT_SPECS.ranger.power +
+    defender.arcanist * UNIT_SPECS.arcanist.power +
+    defender.raider * UNIT_SPECS.raider.power * raiderBoost;
+
+  // Tactical RPS Counter bonuses (+25% against countered class!)
+  const defTotal = Math.max(1, totalSquadUnits(defender));
+  const atkTotal = Math.max(1, totalSquadUnits(attacker));
+
+  const atkCounterBonus =
+    (attacker.vanguard * (defender.raider / defTotal) +
+      attacker.ranger * (defender.vanguard / defTotal) +
+      atkRaiderEff * ((defender.ranger + defender.arcanist) / defTotal)) *
+    4.5;
+
+  const defCounterBonus =
+    (defender.vanguard * (attacker.raider / atkTotal) +
+      defender.ranger * (attacker.vanguard / atkTotal) +
+      defender.raider * ((attacker.ranger + attacker.arcanist) / atkTotal)) *
+    4.5;
+
+  atkPow += atkCounterBonus;
+  defPow += defCounterBonus;
+
+  // Fortification & Biome bonuses (Arcanists melt forts!)
+  const arcanistSiegeReduction = Math.min(0.6, atkArcanistEff * 0.04);
+  const fortBonus = Math.max(0, defenderKeepLevel * 0.18 * (1 - arcanistSiegeReduction));
+  const biomeDefBonus = defenderBiome === 'peaks' ? 0.2 : 0;
+
+  defPow *= 1 + fortBonus + biomeDefBonus + defenderRelicBonusBps / 10000;
+  atkPow *= 1 + attackerRelicBonusBps / 10000;
+
+  // Offline / Failed-Reveal Anti-Griefing Penalty!
+  if (defenderRouted) {
+    defPow *= 0.35;
+  }
+
+  // Verifiable drand variance (±12%)
+  const rollByte = deterministicByte(drandHex, 3);
+  const critMultiplierBps = 8800 + Math.floor((rollByte / 255) * 2400); // 0.88x .. 1.12x
+  atkPow = Math.round(atkPow * (critMultiplierBps / 10000));
+  defPow = Math.round(defPow);
+
+  const attackerWins = atkPow > defPow;
+  const ratio = attackerWins
+    ? Math.max(0.15, Math.min(0.9, 1 - defPow / Math.max(1, atkPow) * 0.72))
+    : Math.max(0.15, Math.min(0.9, 1 - atkPow / Math.max(1, defPow) * 0.72));
+
+  const scaleSquad = (s: Squad, keep: number): Squad => ({
+    vanguard: Math.floor(s.vanguard * keep),
+    ranger: Math.floor(s.ranger * keep),
+    arcanist: Math.floor(s.arcanist * keep),
+    raider: Math.floor(s.raider * keep),
+  });
+
+  const empty: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
+
+  return {
+    attackerWins,
+    attackerPower: atkPow,
+    defenderPower: defPow,
+    attackerSurvivors: attackerWins ? scaleSquad(attacker, ratio) : empty,
+    defenderSurvivors: attackerWins ? empty : scaleSquad(defender, ratio),
+    trapTriggered,
+    critMultiplierBps,
+  };
+}
+
+export const BIOME_META: Record<
+  Biome,
+  { name: string; bonus: string; fill: string; stroke: string; accent: string }
+> = {
+  meadow: {
+    name: 'Emerald Meadow',
+    bonus: '+25% Gold',
+    fill: '#2f9e5b',
+    stroke: '#1b6b3b',
+    accent: '#86efac',
+  },
+  crags: {
+    name: 'Honey Crags',
+    bonus: '+25% Recruit Speed',
+    fill: '#d98a2b',
+    stroke: '#8a5212',
+    accent: '#fde68a',
+  },
+  peaks: {
+    name: 'Cobalt Peaks',
+    bonus: '+20% Keep Defense',
+    fill: '#4c6ef5',
+    stroke: '#2c42a3',
+    accent: '#a5b4fc',
+  },
+  marsh: {
+    name: 'Mint Marsh',
+    bonus: '+25% Rift Essence',
+    fill: '#14b8a6',
+    stroke: '#0f766e',
+    accent: '#99f6e4',
+  },
+  ashlands: {
+    name: 'Magenta Ashlands',
+    bonus: '2× Rift Spawn Chance',
+    fill: '#a855f7',
+    stroke: '#6b21a8',
+    accent: '#f0abfc',
+  },
+};
+
+export const RIFT_NAMES: Record<RiftTier, string[]> = {
+  1: ['Goblin Giggle-Warren', 'Slime Pantry', 'Cracked Coin-Hole', 'Bouncy Burrow'],
+  2: ['Sunken Jello Crypt', 'Cursed Sock Vault', 'Sparkle-Fang Cavern', 'Wobbly Wizard Pit'],
+  3: ['Abyssal Jelly Citadel', 'Mega-Mimic Sanctum', 'Astral Chaos Maw'],
+};
+
+export const RELIC_CATALOG: Array<{
+  kind: RelicNFT['kind'];
+  name: string;
+  bonusText: string;
+  powerBonusBps: number;
+}> = [
+  { kind: 'cloak_of_fog', name: 'Cloak of Goofy Fog', bonusText: '+12% Keep Defense & Stealth', powerBonusBps: 1200 },
+  { kind: 'rift_dagger', name: 'Sparkly Rift Dagger', bonusText: '+15% Attack Power', powerBonusBps: 1500 },
+  { kind: 'crown_of_shards', name: 'Crown of Shiny Shards', bonusText: '+20% Tile Gold & Essence', powerBonusBps: 1000 },
+  { kind: 'siege_horn', name: 'Honk-o-Matic Siege Horn', bonusText: '+18% Rift Assault Power', powerBonusBps: 1800 },
+];

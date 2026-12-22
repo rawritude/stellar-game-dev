@@ -1,0 +1,11 @@
+node_modules/
+target/
+dist/
+.vite/
+*.zkey
+*.ptau
+!circuits/build/vkeys/*.json
+.env
+.env.local
+.DS_Store
+*.log

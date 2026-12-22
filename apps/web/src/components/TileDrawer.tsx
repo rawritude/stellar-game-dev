@@ -1,0 +1,1288 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  BIOME_META,
+  TRAP_SPECS,
+  UNIT_SPECS,
+  computeThreatTier,
+  hexDistance,
+  totalSquadUnits,
+  type RealmSnapshot,
+  type RiftDungeon,
+  type ScoutQueryType,
+  type ScoutRequest,
+  type Squad,
+  type StealthMarch,
+  type StructureKind,
+  type TileState,
+  type TrapType,
+  type UnitKey,
+} from '@hex-and-dagger/game-core';
+import {
+  AlertTriangle,
+  Castle,
+  CheckCircle2,
+  Coins,
+  Crosshair,
+  Eye,
+  Hammer,
+  Lock,
+  Shield,
+  Sparkles,
+  Swords,
+  Timer,
+  Trophy,
+  X,
+} from 'lucide-react';
+import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
+import { shortAddress } from '../lib/wallet';
+import {
+  BIOME_PROPS,
+  getKeepSprite,
+  getRiftSprite,
+  LOOT_CHEST_SPRITE,
+  RELIC_ICONS,
+  TRAP_ICONS,
+  UNIT_PORTRAITS,
+  UNIT_SPRITES,
+} from '../lib/sprites';
+
+interface TileDrawerProps {
+  snapshot: RealmSnapshot | null;
+  myAddress: string | null;
+  selectedTile: TileState | null;
+  nowMs: number;
+  busy: boolean;
+  targetingFrom: { q: number; r: number } | null;
+  pickedTarget: { q: number; r: number } | null;
+  onStartTargeting: (fromQ: number, fromR: number) => void;
+  onCancelTargeting: () => void;
+  onSelectTile: (q: number, r: number) => void;
+  onQuickTargetTile: (targetQ: number, targetR: number) => void;
+  onClaimStronghold: (q: number, r: number) => Promise<void>;
+  onUpgradeStructure: (q: number, r: number, structure: StructureKind) => Promise<void>;
+  onRecruit: (q: number, r: number, unit: UnitKey, count: number) => Promise<void>;
+  onHarvest: (q: number, r: number) => Promise<void>;
+  onCommitGarrison: (q: number, r: number, squad: Squad, trap: TrapType, maxUnits: number) => Promise<void>;
+  onLaunchStealthMarch: (
+    fromQ: number,
+    fromR: number,
+    targetQ: number,
+    targetR: number,
+    squad: Squad,
+    maxUnits: number,
+  ) => Promise<void>;
+  onRequestScout: (q: number, r: number, queryType: ScoutQueryType, threshold: number) => Promise<void>;
+  onRespondScout: (req: ScoutRequest) => Promise<void>;
+  onRevealMarch: (march: StealthMarch) => Promise<void>;
+  onResolveBattle: (march: StealthMarch, asDefender: boolean) => Promise<void>;
+  onClaimRiftCollapse: (riftId: string) => Promise<void>;
+}
+
+const UNIT_KEYS: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
+
+const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string }> = [
+  { key: 'keep', name: 'Critter Keep', desc: '+18% Def / Lv' },
+  { key: 'barracks', name: 'Monster Barracks', desc: '+Supply & Speed' },
+  { key: 'watchtower', name: 'Peep Watchtower', desc: 'Scout & Stealth Radar' },
+  { key: 'vault', name: 'Shiny Vault', desc: '+Gold & Supply Cap' },
+];
+
+const SCOUT_LABELS: Record<ScoutQueryType, string> = {
+  0: 'Shellbashers ≥',
+  1: 'Peepbows ≥',
+  2: 'Fizzlewizzes ≥',
+  3: 'Stabnibs ≥',
+  4: 'Hidden Trap Armed?',
+};
+
+export const TileDrawer: React.FC<TileDrawerProps> = ({
+  snapshot,
+  myAddress,
+  selectedTile,
+  nowMs,
+  busy,
+  targetingFrom,
+  pickedTarget,
+  onStartTargeting,
+  onCancelTargeting,
+  onSelectTile,
+  onQuickTargetTile,
+  onClaimStronghold,
+  onUpgradeStructure,
+  onRecruit,
+  onHarvest,
+  onCommitGarrison,
+  onLaunchStealthMarch,
+  onRequestScout,
+  onRespondScout,
+  onRevealMarch,
+  onResolveBattle,
+  onClaimRiftCollapse,
+}) => {
+  // Local Garrison Editor state
+  const [garrisonSquad, setGarrisonSquad] = useState<Squad>({
+    vanguard: 3,
+    ranger: 2,
+    arcanist: 1,
+    raider: 2,
+  });
+  const [garrisonTrap, setGarrisonTrap] = useState<TrapType>(0);
+
+  // Local Stealth March Squad state
+  const [marchSquad, setMarchSquad] = useState<Squad>({
+    vanguard: 2,
+    ranger: 2,
+    arcanist: 1,
+    raider: 2,
+  });
+
+  // Rival Scout Query state
+  const [scoutType, setScoutType] = useState<ScoutQueryType>(0);
+  const [scoutThreshold, setScoutThreshold] = useState<number>(4);
+
+  // Sub-section switcher on owned tiles so drawer stays crisp & uncluttered
+  const [ownedSection, setOwnedSection] = useState<'build' | 'garrison' | 'march'>('build');
+
+  // Sync garrison editor from local witness vault whenever selected tile changes
+  useEffect(() => {
+    if (!selectedTile || !myAddress) return;
+    const saved = getGarrisonWitness(myAddress, selectedTile.q, selectedTile.r);
+    if (saved) {
+      setGarrisonSquad({ ...saved.squad });
+      setGarrisonTrap(saved.trap);
+    } else {
+      const cap = Math.max(1, selectedTile.reserveUnits || 8);
+      const v = Math.min(3, cap);
+      const r = Math.min(2, Math.max(0, cap - v));
+      const a = Math.min(1, Math.max(0, cap - v - r));
+      const d = Math.min(2, Math.max(0, cap - v - r - a));
+      setGarrisonSquad({ vanguard: v, ranger: r, arcanist: a, raider: d });
+      setGarrisonTrap(0);
+    }
+  }, [selectedTile?.q, selectedTile?.r, myAddress]);
+
+  // Switch to march tab automatically when a target is picked on the map
+  useEffect(() => {
+    if (pickedTarget && selectedTile && selectedTile.owner === myAddress) {
+      setOwnedSection('march');
+    }
+  }, [pickedTarget, selectedTile, myAddress]);
+
+  const myTiles = useMemo(
+    () => (snapshot && myAddress ? snapshot.tiles.filter((t) => t.owner === myAddress) : []),
+    [snapshot, myAddress],
+  );
+  const hasStronghold = myTiles.length > 0;
+
+  // Urgent pending ZK actions for the current player
+  const pendingIncomingScouts = useMemo(() => {
+    if (!snapshot || !myAddress) return [];
+    return snapshot.scouts.filter((s) => s.defender === myAddress && s.status === 'pending');
+  }, [snapshot, myAddress]);
+
+  const myActiveMarches = useMemo(() => {
+    if (!snapshot || !myAddress) return [];
+    return snapshot.marches.filter(
+      (m) => m.attacker === myAddress && (m.status === 'marching' || m.status === 'awaiting_defender_reveal'),
+    );
+  }, [snapshot, myAddress]);
+
+  const incomingSieges = useMemo(() => {
+    if (!snapshot || !myAddress) return [];
+    return snapshot.marches.filter((m) => {
+      if (m.status !== 'awaiting_defender_reveal') return false;
+      if (m.revealedTargetQ === undefined || m.revealedTargetR === undefined) return false;
+      const targetTile = snapshot.tiles.find(
+        (t) => t.q === m.revealedTargetQ && t.r === m.revealedTargetR,
+      );
+      return targetTile?.owner === myAddress;
+    });
+  }, [snapshot, myAddress]);
+
+  const selectedRift: RiftDungeon | null = useMemo(() => {
+    if (!snapshot || !selectedTile) return null;
+    return (
+      snapshot.rifts.find(
+        (rf) => rf.q === selectedTile.q && rf.r === selectedTile.r && rf.status !== 'collapsed',
+      ) ?? null
+    );
+  }, [snapshot, selectedTile]);
+
+  const tileScoutHistory = useMemo(() => {
+    if (!snapshot || !selectedTile) return [];
+    return snapshot.scouts
+      .filter((s) => s.q === selectedTile.q && s.r === selectedTile.r)
+      .slice(-4)
+      .reverse();
+  }, [snapshot, selectedTile]);
+
+  const isMine = Boolean(selectedTile && myAddress && selectedTile.owner === myAddress);
+  const isRival = Boolean(selectedTile && selectedTile.owner && selectedTile.owner !== myAddress);
+  const ownerLord = selectedTile?.owner && snapshot ? snapshot.lords[selectedTile.owner] : null;
+  const savedWitness =
+    selectedTile && myAddress && isMine
+      ? getGarrisonWitness(myAddress, selectedTile.q, selectedTile.r)
+      : null;
+  const equippedRelic =
+    selectedTile?.equippedRelicId != null && snapshot
+      ? snapshot.relics.find((r) => r.tokenId === selectedTile.equippedRelicId) ?? null
+      : null;
+
+  const adjustUnit = (
+    setter: React.Dispatch<React.SetStateAction<Squad>>,
+    key: UnitKey,
+    delta: number,
+    maxTotal: number,
+  ) => {
+    setter((prev) => {
+      const currentTotal = totalSquadUnits(prev);
+      const nextVal = Math.max(0, prev[key] + delta);
+      if (delta > 0 && currentTotal >= maxTotal) return prev;
+      return { ...prev, [key]: nextVal };
+    });
+  };
+
+  const garrisonTotal = totalSquadUnits(garrisonSquad);
+  const previewThreat = computeThreatTier(garrisonSquad, garrisonTrap);
+  const marchTotal = totalSquadUnits(marchSquad);
+
+  return (
+    <aside className="game-panel right-drawer" style={{ overflow: 'hidden' }}>
+      <div style={{ overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
+        {/* === URGENT ZK ALERTS (Incoming Scouts, Reveal Marches, Incoming Sieges) === */}
+        {pendingIncomingScouts.map((req) => (
+          <div key={req.id} className="alert-card alert-card-scout">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5 }}>
+              <Eye size={15} color="#38bdf8" />
+              <span>Incoming ZK Scout on ({req.q},{req.r})!</span>
+            </div>
+            <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 4 }}>
+              Query: <b>{SCOUT_LABELS[req.queryType]} {req.queryType === 4 ? '' : req.threshold}</b>
+              <span style={{ color: '#94a3b8', marginLeft: 6 }}>
+                ({Math.max(0, Math.ceil((req.deadlineAt - nowMs) / 1000))}s left)
+              </span>
+            </div>
+            <button
+              className="btn-chunky btn-sky btn-sm"
+              style={{ width: '100%', marginTop: 7 }}
+              disabled={busy}
+              onClick={() => onRespondScout(req)}
+            >
+              <Shield size={13} /> Answer Truthfully with Groth16 Proof
+            </button>
+          </div>
+        ))}
+
+        {incomingSieges.map((m) => (
+          <div key={m.id} className="alert-card">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5 }}>
+              <AlertTriangle size={15} color="#fb923c" />
+              <span>SIEGE AT ({m.revealedTargetQ},{m.revealedTargetR})!</span>
+            </div>
+            <div style={{ fontSize: 12, color: '#fde68a', marginTop: 3 }}>
+              {snapshot?.lords[m.attacker]?.callsign || shortAddress(m.attacker)} struck with{' '}
+              <b>{m.squadSize} critters</b>! Reveal your ZK Garrison to defend!
+            </div>
+            <button
+              className="btn-chunky btn-orange btn-sm"
+              style={{ width: '100%', marginTop: 7 }}
+              disabled={busy}
+              onClick={() => onResolveBattle(m, true)}
+            >
+              <Swords size={13} /> Reveal ZK Garrison &amp; Defend!
+            </button>
+          </div>
+        ))}
+
+        {myActiveMarches.map((m) => {
+          const secsToImpact = Math.max(0, Math.ceil((m.etaAt - nowMs) / 1000));
+          const w = myAddress ? getMarchWitness(myAddress, m.id, m.marchCommitment) : null;
+          const canReveal = m.status === 'marching' && secsToImpact === 0;
+          const defenderDeadlineSecs = m.revealDeadlineAt
+            ? Math.max(0, Math.ceil((m.revealDeadlineAt - nowMs) / 1000))
+            : 0;
+          const canForceResolve = m.status === 'awaiting_defender_reveal' && defenderDeadlineSecs === 0;
+
+          return (
+            <div key={m.id} className="alert-card" style={{ borderColor: '#fbbf24' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, fontWeight: 700 }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#fef08a' }}>
+                  <Swords size={14} /> Your Stealth March ({m.squadSize} critters)
+                </span>
+                <span className="mono" style={{ fontSize: 11, color: '#fdba74' }}>
+                  {m.status === 'marching'
+                    ? secsToImpact > 0
+                      ? `ETA ${secsToImpact}s`
+                      : 'READY!'
+                    : `Def ${defenderDeadlineSecs}s`}
+                </span>
+              </div>
+              {w && (
+                <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 2 }}>
+                  Secret Target: ({w.targetQ},{w.targetR}) from ({m.fromQ},{m.fromR})
+                </div>
+              )}
+              {canReveal && (
+                <button
+                  className="btn-chunky btn-gold btn-sm"
+                  style={{ width: '100%', marginTop: 7 }}
+                  disabled={busy}
+                  onClick={() => onRevealMarch(m)}
+                >
+                  <Sparkles size={13} /> Reveal March &amp; Strike Target!
+                </button>
+              )}
+              {canForceResolve && (
+                <button
+                  className="btn-chunky btn-pink btn-sm"
+                  style={{ width: '100%', marginTop: 7 }}
+                  disabled={busy}
+                  onClick={() => onResolveBattle(m, false)}
+                >
+                  <Trophy size={13} /> Resolve Siege (Defender Timed Out!)
+                </button>
+              )}
+            </div>
+          );
+        })}
+
+        {/* === SELECTED TILE INSPECTOR === */}
+        {!selectedTile ? (
+          <div className="game-card" style={{ padding: 20, textAlign: 'center' }}>
+            <img
+              src={getKeepSprite(2)}
+              alt="Keep"
+              className="float-bob pixel-art"
+              style={{ width: 68, height: 68, marginBottom: 8, filter: 'drop-shadow(0 3px 0 #0e0a20)' }}
+            />
+            <div className="font-display" style={{ fontSize: 16, fontWeight: 700, color: '#fef08a' }}>
+              Tap Any Hex on the Atlas!
+            </div>
+            <p style={{ fontSize: 12.5, color: '#b8b0d8', marginTop: 6, lineHeight: 1.45 }}>
+              Click an empty hex to plant your Critter Keep, inspect rival hidden garrisons, or raid swirling Jelly-Void Rifts!
+            </p>
+          </div>
+        ) : (
+          <>
+            {/* Biome & Deed Header Card */}
+            <div
+              className="game-card"
+              style={{
+                padding: 12,
+                borderColor: BIOME_META[selectedTile.biome].fill,
+                background: `linear-gradient(135deg, ${BIOME_META[selectedTile.biome].fill}28 0%, rgba(21,17,44,0.92) 70%)`,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <img
+                      src={BIOME_PROPS[selectedTile.biome]}
+                      alt={selectedTile.biome}
+                      className="pixel-art"
+                      style={{ width: 24, height: 24, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
+                    />
+                    <span
+                      className="font-display"
+                      style={{ fontSize: 17, fontWeight: 700, color: BIOME_META[selectedTile.biome].accent }}
+                    >
+                      {BIOME_META[selectedTile.biome].name}
+                    </span>
+                    <span className="badge" style={{ background: '#140f2b', color: '#c4b5fd' }}>
+                      ({selectedTile.q}, {selectedTile.r})
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 3 }}>
+                    Bonus: <b>{BIOME_META[selectedTile.biome].bonus}</b>
+                  </div>
+                </div>
+                {selectedTile.owner ? (
+                  <img
+                    src={getKeepSprite(selectedTile.structures.keep)}
+                    alt={`Keep Lv${selectedTile.structures.keep}`}
+                    className="pixel-art"
+                    style={{ width: 48, height: 48, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                  />
+                ) : (
+                  <img
+                    src={BIOME_PROPS[selectedTile.biome]}
+                    alt={selectedTile.biome}
+                    className="pixel-art"
+                    style={{ width: 42, height: 42, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                  />
+                )}
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  gap: 6,
+                  marginTop: 8,
+                  paddingTop: 8,
+                  borderTop: '1px solid rgba(255,255,255,0.1)',
+                  fontSize: 11.5,
+                }}
+              >
+                {selectedTile.owner ? (
+                  <>
+                    <span
+                      className="badge"
+                      style={{
+                        background: ownerLord?.color || '#38bdf8',
+                        color: '#120d26',
+                      }}
+                    >
+                      {isMine ? '★ YOUR TERRITORY' : ownerLord?.callsign || shortAddress(selectedTile.owner)}
+                      {ownerLord?.isAgent ? ' 🤖' : ''}
+                    </span>
+                    {selectedTile.deedTokenId !== null && (
+                      <span className="badge" style={{ background: '#2b2554', color: '#5eead4' }}>
+                        SEP-50 Deed #{selectedTile.deedTokenId}
+                      </span>
+                    )}
+                    <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a' }}>
+                      Threat T{selectedTile.threatTier}
+                    </span>
+                    {isMine && savedWitness && savedWitness.trap > 0 && TRAP_ICONS[savedWitness.trap] && (
+                      <span
+                        className="badge"
+                        style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6' }}
+                        title={TRAP_SPECS[savedWitness.trap].desc}
+                      >
+                        <img
+                          src={TRAP_ICONS[savedWitness.trap]}
+                          alt={TRAP_SPECS[savedWitness.trap].name}
+                          className="pixel-art"
+                          style={{ width: 15, height: 15 }}
+                        />
+                        {TRAP_SPECS[savedWitness.trap].name}
+                      </span>
+                    )}
+                    {equippedRelic && (
+                      <span
+                        className="badge"
+                        style={{ background: '#3b1c7a', color: '#fde047', borderColor: '#fbbf24' }}
+                        title={equippedRelic.bonusText}
+                      >
+                        <img
+                          src={RELIC_ICONS[equippedRelic.kind]}
+                          alt={equippedRelic.name}
+                          className="pixel-art"
+                          style={{ width: 15, height: 15 }}
+                        />
+                        {equippedRelic.name}
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="badge" style={{ background: '#262048', color: '#cbd5e1' }}>
+                    Unclaimed Wilds • {totalSquadUnits(selectedTile.neutralGuards)} Neutral Critters
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* === RIFT DUNGEON CARD (if active on this tile) === */}
+            {selectedRift && (
+              <div
+                className="game-card"
+                style={{
+                  padding: 12,
+                  borderColor: selectedRift.status === 'claimed' ? '#2dd4bf' : '#f472b6',
+                  background:
+                    'linear-gradient(135deg, rgba(236,72,153,0.18) 0%, rgba(126,34,206,0.22) 100%)',
+                }}
+              >
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                  <img
+                    src={selectedRift.status === 'claimed' ? LOOT_CHEST_SPRITE : getRiftSprite(selectedRift.tier)}
+                    alt={`Tier ${selectedRift.tier} Rift`}
+                    className="pixel-art float-bob"
+                    style={{
+                      width: 56,
+                      height: 56,
+                      flexShrink: 0,
+                      filter: 'drop-shadow(0 3px 0 #0e0a20)',
+                    }}
+                  />
+                  <div style={{ flex: 1 }}>
+                    <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#fbcfe8' }}>
+                      {selectedRift.name} {'★'.repeat(selectedRift.tier)}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: '#e2e8f0', marginTop: 2 }}>
+                      Status: <b style={{ color: '#fde047' }}>{selectedRift.status.toUpperCase()}</b> •{' '}
+                      Essence Pool: <b style={{ color: '#5eead4' }}>{Math.floor(selectedRift.accumulatedEssence)}</b>
+                    </div>
+                    <div style={{ fontSize: 11, color: '#c4b5fd', marginTop: 2 }}>
+                      <Timer size={11} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3 }} />
+                      {selectedRift.status === 'telegraph'
+                        ? `Opens in ${Math.max(0, Math.ceil((selectedRift.opensAt - nowMs) / 1000))}s (anti-bot telegraph!)`
+                        : `Collapses in ${Math.max(0, Math.ceil((selectedRift.collapsesAt - nowMs) / 1000))}s`}
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 8 }}>
+                  {selectedRift.claimer ? (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <img
+                        src={getRiftSprite(selectedRift.tier)}
+                        alt="Rift"
+                        className="pixel-art"
+                        style={{ width: 20, height: 20 }}
+                      />
+                      <span>
+                        Held by:{' '}
+                        <b style={{ color: snapshot?.lords[selectedRift.claimer]?.color || '#5eead4' }}>
+                          {snapshot?.lords[selectedRift.claimer]?.callsign || shortAddress(selectedRift.claimer)}
+                        </b>
+                      </span>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                      {UNIT_KEYS.map((uk) => (
+                        <span
+                          key={uk}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            background: 'rgba(12,9,28,0.6)',
+                            borderRadius: 99,
+                            padding: '2px 7px 2px 3px',
+                            fontSize: 11,
+                          }}
+                        >
+                          <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 18, height: 18 }} />
+                          <b>{selectedRift.guardians[uk]}</b>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div style={{ display: 'flex', gap: 6, marginTop: 9 }}>
+                  {selectedRift.claimer === myAddress && (
+                    <button
+                      className="btn-chunky btn-gold btn-sm"
+                      style={{ flex: 1 }}
+                      disabled={busy}
+                      onClick={() => onClaimRiftCollapse(selectedRift.id)}
+                    >
+                      <img src={LOOT_CHEST_SPRITE} alt="Loot" className="pixel-art" style={{ width: 18, height: 18 }} />
+                      Extract Loot Chest &amp; Relic!
+                    </button>
+                  )}
+                  {hasStronghold && selectedRift.status !== 'telegraph' && selectedRift.claimer !== myAddress && (
+                    <button
+                      className="btn-chunky btn-pink btn-sm"
+                      style={{ flex: 1 }}
+                      disabled={busy}
+                      onClick={() => onQuickTargetTile(selectedRift.q, selectedRift.r)}
+                    >
+                      <Swords size={13} /> Raid Rift from My Keep
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* === CLAIM STRONGHOLD (Empty Tile & Player Has No Stronghold Yet) === */}
+            {!selectedTile.owner && !hasStronghold && (
+              <div className="game-card" style={{ padding: 14, borderColor: '#2dd4bf' }}>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                  <img
+                    src={getKeepSprite(1)}
+                    alt="Starter Critter Keep"
+                    className="pixel-art float-bob"
+                    style={{
+                      width: 60,
+                      height: 60,
+                      flexShrink: 0,
+                      filter: 'drop-shadow(0 3px 0 #0e0a20)',
+                    }}
+                  />
+                  <div>
+                    <div className="font-display" style={{ fontSize: 15.5, fontWeight: 700, color: '#5eead4' }}>
+                      Plant Your Critter Keep!
+                    </div>
+                    <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
+                      Mints your SEP-50 Land Deed &amp; seals your starter squad behind a real BN254 Groth16 ZK proof!
+                    </div>
+                  </div>
+                </div>
+                <button
+                  className="btn-chunky btn-mint"
+                  style={{ width: '100%', marginTop: 11, padding: '10px 14px', fontSize: 14 }}
+                  disabled={busy}
+                  onClick={() => onClaimStronghold(selectedTile.q, selectedTile.r)}
+                >
+                  <Castle size={16} /> Claim Stronghold at ({selectedTile.q},{selectedTile.r})
+                </button>
+              </div>
+            )}
+
+            {/* === EXPAND INTO EMPTY TILE (Already Own a Stronghold) === */}
+            {!selectedTile.owner && hasStronghold && (
+              <div className="game-card" style={{ padding: 12 }}>
+                <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fde047' }}>
+                  Neutral Borderlands
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  {UNIT_KEYS.map((uk) => (
+                    <span
+                      key={uk}
+                      title={UNIT_SPECS[uk].name}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        background: 'rgba(12,9,28,0.65)',
+                        borderRadius: 99,
+                        padding: '2px 8px 2px 3px',
+                        fontSize: 11.5,
+                      }}
+                    >
+                      <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 20, height: 20 }} />
+                      <b style={{ color: UNIT_SPECS[uk].color }}>{selectedTile.neutralGuards[uk]}</b>
+                    </span>
+                  ))}
+                </div>
+                <button
+                  className="btn-chunky btn-orange btn-sm"
+                  style={{ width: '100%', marginTop: 9 }}
+                  disabled={busy}
+                  onClick={() => onQuickTargetTile(selectedTile.q, selectedTile.r)}
+                >
+                  <Swords size={14} /> Conquer via Stealth March
+                </button>
+              </div>
+            )}
+
+            {/* === RIVAL TILE ACTIONS (ZK Scout + Conquer) === */}
+            {isRival && (
+              <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#7dd3fc' }}>
+                    <Eye size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                    ZK Fog-of-War Scout
+                  </span>
+                  <span className="badge" style={{ background: '#1e1640', color: '#c4b5fd' }}>
+                    Keep Lv{selectedTile.structures.keep}
+                  </span>
+                </div>
+
+                {selectedTile.garrisonCommitment && (
+                  <div className="mono" style={{ fontSize: 10.5, color: '#94a3b8', wordBreak: 'break-all' }}>
+                    Poseidon(6): {selectedTile.garrisonCommitment.slice(0, 26)}…
+                  </div>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 74px', gap: 6 }}>
+                  <select
+                    className="game-select"
+                    value={scoutType}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) as ScoutQueryType;
+                      setScoutType(val);
+                      if (val === 4) setScoutThreshold(1);
+                    }}
+                  >
+                    <option value={0}>Shellbashers ≥</option>
+                    <option value={1}>Peepbows ≥</option>
+                    <option value={2}>Fizzlewizzes ≥</option>
+                    <option value={3}>Stabnibs ≥</option>
+                    <option value={4}>Trap Armed?</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    disabled={scoutType === 4}
+                    className="game-input"
+                    value={scoutType === 4 ? 1 : scoutThreshold}
+                    onChange={(e) => setScoutThreshold(Math.max(0, Number(e.target.value)))}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    className="btn-chunky btn-sky btn-sm"
+                    style={{ flex: 1 }}
+                    disabled={busy || !myAddress}
+                    onClick={() =>
+                      onRequestScout(
+                        selectedTile.q,
+                        selectedTile.r,
+                        scoutType,
+                        scoutType === 4 ? 1 : scoutThreshold,
+                      )
+                    }
+                  >
+                    <Eye size={13} /> Send ZK Scout
+                  </button>
+                  {hasStronghold && (
+                    <button
+                      className="btn-chunky btn-orange btn-sm"
+                      style={{ flex: 1 }}
+                      disabled={busy}
+                      onClick={() => onQuickTargetTile(selectedTile.q, selectedTile.r)}
+                    >
+                      <Swords size={13} /> Siege Tile
+                    </button>
+                  )}
+                </div>
+
+                {tileScoutHistory.length > 0 && (
+                  <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: '#b8b0d8' }}>Recent ZK Scout Intel</div>
+                    {tileScoutHistory.map((sc) => (
+                      <div
+                        key={sc.id}
+                        style={{
+                          fontSize: 11.5,
+                          padding: '6px 8px',
+                          borderRadius: 9,
+                          background: 'rgba(12,9,28,0.7)',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                        }}
+                      >
+                        <span>
+                          {SCOUT_LABELS[sc.queryType]} {sc.queryType === 4 ? '' : sc.threshold}
+                        </span>
+                        <span
+                          className="badge"
+                          style={{
+                            background:
+                              sc.status === 'pending'
+                                ? '#854d0e'
+                                : sc.meetsThreshold
+                                  ? '#0f766e'
+                                  : '#9f1239',
+                            color: '#fff',
+                          }}
+                        >
+                          {sc.status === 'pending'
+                            ? 'PENDING'
+                            : sc.meetsThreshold
+                              ? 'YES ✓ ZK'
+                              : 'NO ✗ ZK'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* === OWNED TILE COMMAND CENTER === */}
+            {isMine && (
+              <>
+                {/* 3 Crisp Sub-Tabs for Owned Tile */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                  <button
+                    className={`btn-chunky btn-sm ${ownedSection === 'build' ? 'btn-gold' : 'btn-slate'}`}
+                    onClick={() => setOwnedSection('build')}
+                  >
+                    <Hammer size={13} /> Keep &amp; Army
+                  </button>
+                  <button
+                    className={`btn-chunky btn-sm ${ownedSection === 'garrison' ? 'btn-purple' : 'btn-slate'}`}
+                    onClick={() => setOwnedSection('garrison')}
+                  >
+                    <Lock size={13} /> ZK Veil
+                  </button>
+                  <button
+                    className={`btn-chunky btn-sm ${ownedSection === 'march' ? 'btn-orange' : 'btn-slate'}`}
+                    onClick={() => setOwnedSection('march')}
+                  >
+                    <Swords size={13} /> March
+                  </button>
+                </div>
+
+                {/* --- SUB-TAB 1: BUILD, HARVEST & RECRUIT --- */}
+                {ownedSection === 'build' && (
+                  <>
+                    {/* Harvest + Supply Bar */}
+                    <div className="game-card" style={{ padding: 10 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <div>
+                          <div style={{ fontSize: 11, color: '#b8b0d8', fontWeight: 600 }}>
+                            Reserve Monster Supply Cap
+                          </div>
+                          <div className="font-display" style={{ fontSize: 17, fontWeight: 700, color: '#5eead4' }}>
+                            {selectedTile.reserveUnits} Critters Ready
+                          </div>
+                        </div>
+                        <button
+                          className="btn-chunky btn-gold btn-sm"
+                          disabled={busy}
+                          onClick={() => onHarvest(selectedTile.q, selectedTile.r)}
+                        >
+                          <Coins size={13} /> Harvest Gold
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Structures Upgrade Grid */}
+                    <div className="game-card" style={{ padding: 10 }}>
+                      <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 7, color: '#fef08a' }}>
+                        Structures (Click to Upgrade)
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                        {STRUCTURE_META.map((st) => {
+                          const lv = selectedTile.structures[st.key];
+                          const maxed = lv >= 3;
+                          const cost = (lv + 1) * 55;
+                          return (
+                            <button
+                              key={st.key}
+                              className="btn-chunky btn-slate btn-sm"
+                              disabled={busy || maxed}
+                              onClick={() => onUpgradeStructure(selectedTile.q, selectedTile.r, st.key)}
+                              style={{
+                                flexDirection: 'column',
+                                alignItems: 'flex-start',
+                                gap: 2,
+                                padding: '7px 9px',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
+                                <span style={{ fontSize: 12 }}>{st.name}</span>
+                                <span style={{ color: '#fde047', fontSize: 11 }}>Lv{lv}</span>
+                              </div>
+                              <div style={{ fontSize: 10, color: '#cbd5e1', fontFamily: 'var(--font-body)' }}>
+                                {maxed ? 'MAX LEVEL ★' : `${st.desc} • ${cost}g`}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Live Recruit Queue Progress Bars */}
+                    {selectedTile.recruitQueue.length > 0 && (
+                      <div className="game-card" style={{ padding: 10 }}>
+                        <div className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: '#86efac', marginBottom: 6 }}>
+                          Training Queue ({selectedTile.recruitQueue.length})
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                          {selectedTile.recruitQueue.map((ord) => {
+                            const spec = UNIT_SPECS[ord.unit];
+                            const total = Math.max(1000, ord.completesAt - ord.startedAt);
+                            const pct = Math.max(0, Math.min(100, ((nowMs - ord.startedAt) / total) * 100));
+                            const secs = Math.max(0, Math.ceil((ord.completesAt - nowMs) / 1000));
+                            return (
+                              <div key={ord.id}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 3 }}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                    <img
+                                      src={UNIT_SPRITES[ord.unit].idle}
+                                      alt={spec.name}
+                                      className="pixel-art"
+                                      style={{ width: 20, height: 20 }}
+                                    />
+                                    +{ord.count} <b style={{ color: spec.color }}>{spec.name}</b>
+                                  </span>
+                                  <span className="mono" style={{ fontSize: 11, color: '#fde047' }}>
+                                    {secs}s
+                                  </span>
+                                </div>
+                                <div className="progress-track">
+                                  <div className="progress-fill" style={{ width: `${pct}%` }} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* 4 Monster Squad Recruit Cards */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                      <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#e9d5ff' }}>
+                        Recruit Monster Squads
+                      </div>
+                      {UNIT_KEYS.map((key) => {
+                        const u = UNIT_SPECS[key];
+                        return (
+                          <div
+                            key={key}
+                            className="game-card"
+                            title={u.tagline}
+                            style={{
+                              padding: 9,
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 9,
+                              borderColor: `${u.color}66`,
+                            }}
+                          >
+                            <img src={UNIT_PORTRAITS[key]} alt={u.name} className="monster-avatar" />
+                            <div style={{ flex: 1, minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                <span className="font-display" style={{ fontWeight: 700, fontSize: 13.5, color: u.color }}>
+                                  {u.name}
+                                </span>
+                                <span style={{ fontSize: 10.5, color: '#b8b0d8' }}>{u.title}</span>
+                              </div>
+                              <div style={{ fontSize: 10.5, color: '#cbd5e1', marginTop: 1 }}>
+                                PWR {u.power} • {u.cost}g • Beats <b>{UNIT_SPECS[u.counters].name}</b>
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', gap: 4 }}>
+                              <button
+                                className="btn-chunky btn-lime btn-sm"
+                                disabled={busy}
+                                onClick={() => onRecruit(selectedTile.q, selectedTile.r, key, 1)}
+                                title={`Recruit 1 ${u.name} (${u.cost}g)`}
+                              >
+                                +1
+                              </button>
+                              <button
+                                className="btn-chunky btn-mint btn-sm"
+                                disabled={busy}
+                                onClick={() => onRecruit(selectedTile.q, selectedTile.r, key, 3)}
+                                title={`Recruit 3 ${u.name} (${u.cost * 3}g)`}
+                              >
+                                +3
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                {/* --- SUB-TAB 2: ZK HIDDEN GARRISON & TRAP EDITOR --- */}
+                {ownedSection === 'garrison' && (
+                  <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#d8b4fe' }}>
+                        <Lock size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                        ZK Hidden Garrison &amp; Trap
+                      </span>
+                      <span
+                        className="badge"
+                        style={{
+                          background: garrisonTotal > selectedTile.reserveUnits ? '#be123c' : '#3b1c7a',
+                          color: '#fff',
+                        }}
+                      >
+                        {garrisonTotal} / {selectedTile.reserveUnits} cap
+                      </span>
+                    </div>
+
+                    <p style={{ fontSize: 11.5, color: '#b8b0d8', lineHeight: 1.4 }}>
+                      Exact counts &amp; trap stay <b>secret in your browser vault</b>. Only your Poseidon(6) hash and public Threat Tier go on-chain via BN254 Groth16!
+                    </p>
+
+                    {UNIT_KEYS.map((key) => {
+                      const u = UNIT_SPECS[key];
+                      return (
+                        <div
+                          key={key}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            background: 'rgba(12,9,28,0.65)',
+                            padding: '6px 9px',
+                            borderRadius: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }} title={u.tagline}>
+                            <img
+                              src={UNIT_PORTRAITS[key]}
+                              alt={u.name}
+                              className="monster-avatar-sm"
+                            />
+                            <span className="font-display" style={{ fontSize: 13, color: u.color }}>
+                              {u.name}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <button
+                              className="btn-chunky btn-slate btn-sm"
+                              style={{ padding: '2px 8px' }}
+                              onClick={() =>
+                                adjustUnit(setGarrisonSquad, key, -1, selectedTile.reserveUnits)
+                              }
+                            >
+                              -
+                            </button>
+                            <span className="mono" style={{ width: 24, textAlign: 'center', fontWeight: 700 }}>
+                              {garrisonSquad[key]}
+                            </span>
+                            <button
+                              className="btn-chunky btn-slate btn-sm"
+                              style={{ padding: '2px 8px' }}
+                              onClick={() =>
+                                adjustUnit(setGarrisonSquad, key, 1, selectedTile.reserveUnits)
+                              }
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* Trap Selector */}
+                    <div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fde047' }}>
+                          Hidden Defense Trap
+                        </span>
+                        {savedWitness && savedWitness.trap > 0 && TRAP_ICONS[savedWitness.trap] && (
+                          <span
+                            className="badge"
+                            style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6', fontSize: 10 }}
+                          >
+                            <img
+                              src={TRAP_ICONS[savedWitness.trap]}
+                              alt={TRAP_SPECS[savedWitness.trap].name}
+                              className="pixel-art"
+                              style={{ width: 13, height: 13 }}
+                            />
+                            Armed
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                        {([0, 1, 2, 3] as TrapType[]).map((tid) => {
+                          const tr = TRAP_SPECS[tid];
+                          const active = garrisonTrap === tid;
+                          const icon = TRAP_ICONS[tid];
+                          return (
+                            <button
+                              key={tid}
+                              className={`btn-chunky btn-sm ${active ? 'btn-pink' : 'btn-slate'}`}
+                              style={{ justifyContent: 'flex-start', alignItems: 'center', gap: 6, padding: '6px 8px', textAlign: 'left' }}
+                              onClick={() => setGarrisonTrap(tid)}
+                              title={tr.desc}
+                            >
+                              {icon && (
+                                <img
+                                  src={icon}
+                                  alt={tr.name}
+                                  className="trap-icon"
+                                />
+                              )}
+                              <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                                <span style={{ fontSize: 11.5, lineHeight: 1.15 }}>{tr.name}</span>
+                                <span style={{ fontSize: 9.5, opacity: 0.85, fontFamily: 'var(--font-body)' }}>
+                                  {tr.cost > 0 ? `${tr.cost}g` : 'Free'}
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 5 }}>
+                        {TRAP_SPECS[garrisonTrap].desc}
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        padding: '7px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(168,85,247,0.18)',
+                        border: '1px solid rgba(192,132,252,0.4)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <span>Public Proven Threat Tier:</span>
+                      <span className="font-display" style={{ fontWeight: 700, color: '#fef08a' }}>
+                        Tier {previewThreat} {garrisonTrap === 3 ? '(Bluffed +1!)' : ''}
+                      </span>
+                    </div>
+
+                    <button
+                      className="btn-chunky btn-purple"
+                      style={{ width: '100%' }}
+                      disabled={busy || garrisonTotal > selectedTile.reserveUnits}
+                      onClick={() =>
+                        onCommitGarrison(
+                          selectedTile.q,
+                          selectedTile.r,
+                          garrisonSquad,
+                          garrisonTrap,
+                          selectedTile.reserveUnits,
+                        )
+                      }
+                    >
+                      <Shield size={15} /> Seal ZK Garrison (Groth16)
+                    </button>
+
+                    {savedWitness && (
+                      <div style={{ fontSize: 11, color: '#5eead4', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <CheckCircle2 size={13} /> Local secret witness saved! Ready for auto-scout &amp; defense.
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* --- SUB-TAB 3: LAUNCH STEALTH MARCH (ZK TARGET CONCEALMENT) --- */}
+                {ownedSection === 'march' && (
+                  <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
+                    <div className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#fdba74' }}>
+                      <Swords size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                      Launch ZK Stealth March
+                    </div>
+                    <p style={{ fontSize: 11.5, color: '#b8b0d8', lineHeight: 1.4 }}>
+                      Destination hex stays <b>hidden</b> behind a Poseidon(7) Groth16 proof until impact! Proves range ≤ 4 without leaking your target!
+                    </p>
+
+                    {/* Target Picker Box */}
+                    <div
+                      style={{
+                        padding: 9,
+                        borderRadius: 11,
+                        background: 'rgba(12,9,28,0.75)',
+                        border: pickedTarget ? '1.5px solid #fb923c' : '1.5px dashed rgba(251,146,60,0.45)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 11, color: '#94a3b8' }}>Target Hex (Range ≤ 4)</div>
+                        {pickedTarget ? (
+                          <div className="font-display" style={{ fontSize: 14, color: '#fef08a' }}>
+                            ({pickedTarget.q}, {pickedTarget.r}) •{' '}
+                            {hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r)} hexes
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: 12, color: '#fdba74' }}>None picked yet</div>
+                        )}
+                      </div>
+
+                      {targetingFrom ? (
+                        <button className="btn-chunky btn-slate btn-sm" onClick={onCancelTargeting}>
+                          <X size={13} /> Cancel
+                        </button>
+                      ) : (
+                        <button
+                          className="btn-chunky btn-orange btn-sm"
+                          onClick={() => onStartTargeting(selectedTile.q, selectedTile.r)}
+                        >
+                          <Crosshair size={13} /> Pick on Map
+                        </button>
+                      )}
+                    </div>
+
+                    {/* March Squad Steppers */}
+                    {UNIT_KEYS.map((key) => {
+                      const u = UNIT_SPECS[key];
+                      return (
+                        <div
+                          key={key}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            background: 'rgba(12,9,28,0.65)',
+                            padding: '5px 9px',
+                            borderRadius: 10,
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }} title={u.tagline}>
+                            <img
+                              src={UNIT_PORTRAITS[key]}
+                              alt={u.name}
+                              className="monster-avatar-sm"
+                            />
+                            <span className="font-display" style={{ fontSize: 12.5, color: u.color }}>
+                              {u.name}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <button
+                              className="btn-chunky btn-slate btn-sm"
+                              style={{ padding: '2px 8px' }}
+                              onClick={() =>
+                                adjustUnit(setMarchSquad, key, -1, selectedTile.reserveUnits)
+                              }
+                            >
+                              -
+                            </button>
+                            <span className="mono" style={{ width: 24, textAlign: 'center', fontWeight: 700 }}>
+                              {marchSquad[key]}
+                            </span>
+                            <button
+                              className="btn-chunky btn-slate btn-sm"
+                              style={{ padding: '2px 8px' }}
+                              onClick={() =>
+                                adjustUnit(setMarchSquad, key, 1, selectedTile.reserveUnits)
+                              }
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    <div style={{ fontSize: 11, color: marchTotal > selectedTile.reserveUnits ? '#fb7185' : '#b8b0d8', display: 'flex', justifyContent: 'space-between' }}>
+                      <span>March Size: <b>{marchTotal}</b> / {selectedTile.reserveUnits} reserve</span>
+                      {selectedTile.reserveUnits === 0 && <span>Recruit more critters first!</span>}
+                    </div>
+
+                    <button
+                      className="btn-chunky btn-orange"
+                      style={{ width: '100%' }}
+                      disabled={
+                        busy ||
+                        !pickedTarget ||
+                        marchTotal < 1 ||
+                        marchTotal > selectedTile.reserveUnits ||
+                        hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) < 1 ||
+                        hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) > 4
+                      }
+                      onClick={() => {
+                        if (!pickedTarget) return;
+                        void onLaunchStealthMarch(
+                          selectedTile.q,
+                          selectedTile.r,
+                          pickedTarget.q,
+                          pickedTarget.r,
+                          marchSquad,
+                          selectedTile.reserveUnits,
+                        );
+                      }}
+                    >
+                      <Swords size={15} /> Launch Stealth March ({marchTotal} Critters)
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Quick jump back to one of your tiles if inspecting elsewhere */}
+            {!isMine && myTiles.length > 0 && (
+              <button
+                className="btn-chunky btn-slate btn-sm"
+                style={{ width: '100%' }}
+                onClick={() => onSelectTile(myTiles[0].q, myTiles[0].r)}
+              >
+                <Castle size={13} /> Jump Back to My Keep ({myTiles[0].q},{myTiles[0].r})
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    </aside>
+  );
+};
