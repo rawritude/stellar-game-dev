@@ -19,13 +19,13 @@ import {
 } from '@hex-and-dagger/game-core';
 import {
   AlertTriangle,
+  Bot,
   Castle,
   CheckCircle2,
   Coins,
   Crosshair,
   Eye,
   Hammer,
-  Lock,
   Shield,
   Sparkles,
   Swords,
@@ -36,10 +36,20 @@ import {
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
 import { shortAddress } from '../lib/wallet';
 import {
+  BADGE_OATHBREAKER,
+  BADGE_WARBAND,
   BIOME_PROPS,
+  FX_SWORDS,
+  FX_ZK_SHIELD,
   getKeepSprite,
+  getNeutralMobKind,
+  getNeutralMobSprite,
+  getRiftMobKind,
   getRiftSprite,
+  getStructureSprite,
   LOOT_CHEST_SPRITE,
+  MOB_LABELS,
+  MOB_SPRITES,
   RELIC_ICONS,
   TRAP_ICONS,
   UNIT_PORTRAITS,
@@ -76,6 +86,7 @@ interface TileDrawerProps {
   onRevealMarch: (march: StealthMarch) => Promise<void>;
   onResolveBattle: (march: StealthMarch, asDefender: boolean) => Promise<void>;
   onClaimRiftCollapse: (riftId: string) => Promise<void>;
+  onEquipRelic: (q: number, r: number, tokenId: number) => Promise<void>;
 }
 
 const UNIT_KEYS: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
@@ -118,6 +129,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   onRevealMarch,
   onResolveBattle,
   onClaimRiftCollapse,
+  onEquipRelic,
 }) => {
   // Local Garrison Editor state
   const [garrisonSquad, setGarrisonSquad] = useState<Squad>({
@@ -161,6 +173,24 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     }
   }, [selectedTile?.q, selectedTile?.r, myAddress]);
 
+  // Auto-clamp Stealth March steppers whenever available reserve drops (e.g. right after launching a march)
+  useEffect(() => {
+    const reserve = Math.max(0, selectedTile?.reserveUnits ?? 0);
+    setMarchSquad((prev) => {
+      const total = prev.vanguard + prev.ranger + prev.arcanist + prev.raider;
+      if (total <= reserve) return prev;
+      let excess = total - reserve;
+      const next: Squad = { ...prev };
+      for (const k of ['raider', 'arcanist', 'ranger', 'vanguard'] as UnitKey[]) {
+        if (excess <= 0) break;
+        const cut = Math.min(next[k], excess);
+        next[k] -= cut;
+        excess -= cut;
+      }
+      return next;
+    });
+  }, [selectedTile?.q, selectedTile?.r, selectedTile?.reserveUnits]);
+
   // Switch to march tab automatically when a target is picked on the map
   useEffect(() => {
     if (pickedTarget && selectedTile && selectedTile.owner === myAddress) {
@@ -170,6 +200,10 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
   const myTiles = useMemo(
     () => (snapshot && myAddress ? snapshot.tiles.filter((t) => t.owner === myAddress) : []),
+    [snapshot, myAddress],
+  );
+  const myRelics = useMemo(
+    () => (snapshot && myAddress ? snapshot.relics.filter((r) => r.owner === myAddress) : []),
     [snapshot, myAddress],
   );
   const hasStronghold = myTiles.length > 0;
@@ -214,6 +248,15 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
       .filter((s) => s.q === selectedTile.q && s.r === selectedTile.r)
       .slice(-4)
       .reverse();
+  }, [snapshot, selectedTile]);
+
+  const domainLinks = useMemo(() => {
+    if (!snapshot || !selectedTile?.owner) return 0;
+    return snapshot.tiles.filter(
+      (t) =>
+        t.owner === selectedTile.owner &&
+        hexDistance(selectedTile.q, selectedTile.r, t.q, t.r) === 1,
+    ).length;
   }, [snapshot, selectedTile]);
 
   const isMine = Boolean(selectedTile && myAddress && selectedTile.owner === myAddress);
@@ -434,17 +477,41 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         color: '#120d26',
                       }}
                     >
-                      {isMine ? '★ YOUR TERRITORY' : ownerLord?.callsign || shortAddress(selectedTile.owner)}
-                      {ownerLord?.isAgent ? ' 🤖' : ''}
+                      {isMine ? 'YOUR TERRITORY' : ownerLord?.callsign || shortAddress(selectedTile.owner)}
+                      {ownerLord?.isAgent && <Bot size={11} color="#120d26" />}
                     </span>
+                    {ownerLord?.warbandId && (
+                      <span className="badge" style={{ background: '#1e1640', color: '#fde047' }} title="Warband Member">
+                        <img src={BADGE_WARBAND} alt="Warband" className="badge-sprite" />
+                        Warband
+                      </span>
+                    )}
+                    {ownerLord?.oathbreaker && (
+                      <span className="badge" style={{ background: '#4c0519', color: '#fda4af', borderColor: '#fb7185' }} title="Broke a staked treaty!">
+                        <img src={BADGE_OATHBREAKER} alt="Oathbreaker" className="badge-sprite" />
+                        Oathbreaker
+                      </span>
+                    )}
                     {selectedTile.deedTokenId !== null && (
                       <span className="badge" style={{ background: '#2b2554', color: '#5eead4' }}>
-                        SEP-50 Deed #{selectedTile.deedTokenId}
+                        Deed #{selectedTile.deedTokenId}
                       </span>
                     )}
                     <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a' }}>
+                      {selectedTile.garrisonCommitment && (
+                        <img src={FX_ZK_SHIELD} alt="ZK Sealed" className="badge-sprite" />
+                      )}
                       Threat T{selectedTile.threatTier}
                     </span>
+                    {domainLinks > 0 && (
+                      <span
+                        className="badge"
+                        style={{ background: '#0f766e', color: '#ccfbf1', borderColor: '#2dd4bf' }}
+                        title="Connected Domain bonus from adjacent owned hexes (+10% Gold & +8% Def per link, capped at 3)"
+                      >
+                        {Math.min(3, domainLinks)} Link{domainLinks === 1 ? '' : 's'} +{Math.min(3, domainLinks) * 10}%g
+                      </span>
+                    )}
                     {isMine && savedWitness && savedWitness.trap > 0 && TRAP_ICONS[savedWitness.trap] && (
                       <span
                         className="badge"
@@ -541,24 +608,32 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       </span>
                     </div>
                   ) : (
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                      {UNIT_KEYS.map((uk) => (
-                        <span
-                          key={uk}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 3,
-                            background: 'rgba(12,9,28,0.6)',
-                            borderRadius: 99,
-                            padding: '2px 7px 2px 3px',
-                            fontSize: 11,
-                          }}
-                        >
-                          <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 18, height: 18 }} />
-                          <b>{selectedRift.guardians[uk]}</b>
-                        </span>
-                      ))}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <img
+                        src={MOB_SPRITES[getRiftMobKind(selectedRift.tier)]}
+                        alt={MOB_LABELS[getRiftMobKind(selectedRift.tier)]}
+                        className="pixel-art float-bob"
+                        style={{ width: 32, height: 32, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                      />
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                        {UNIT_KEYS.map((uk) => (
+                          <span
+                            key={uk}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                              background: 'rgba(12,9,28,0.6)',
+                              borderRadius: 99,
+                              padding: '2px 7px 2px 3px',
+                              fontSize: 11,
+                            }}
+                          >
+                            <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 18, height: 18 }} />
+                            <b>{selectedRift.guardians[uk]}</b>
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -582,7 +657,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       disabled={busy}
                       onClick={() => onQuickTargetTile(selectedRift.q, selectedRift.r)}
                     >
-                      <Swords size={13} /> Raid Rift from My Keep
+                      <img src={FX_SWORDS} alt="Raid" className="badge-sprite" /> Raid Rift from My Keep
                     </button>
                   )}
                 </div>
@@ -627,10 +702,23 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
             {/* === EXPAND INTO EMPTY TILE (Already Own a Stronghold) === */}
             {!selectedTile.owner && hasStronghold && (
               <div className="game-card" style={{ padding: 12 }}>
-                <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fde047' }}>
-                  Neutral Borderlands
+                <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+                  <img
+                    src={getNeutralMobSprite(selectedTile.q, selectedTile.r)}
+                    alt={MOB_LABELS[getNeutralMobKind(selectedTile.q, selectedTile.r)]}
+                    className="pixel-art float-bob"
+                    style={{ width: 38, height: 38, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                  />
+                  <div>
+                    <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fde047' }}>
+                      Neutral Borderlands
+                    </div>
+                    <div style={{ fontSize: 11, color: '#cbd5e1' }}>
+                      Guarded by <b>{MOB_LABELS[getNeutralMobKind(selectedTile.q, selectedTile.r)]}</b> pack
+                    </div>
+                  </div>
                 </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
                   {UNIT_KEYS.map((uk) => (
                     <span
                       key={uk}
@@ -656,7 +744,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   disabled={busy}
                   onClick={() => onQuickTargetTile(selectedTile.q, selectedTile.r)}
                 >
-                  <Swords size={14} /> Conquer via Stealth March
+                  <img src={FX_SWORDS} alt="Conquer" className="badge-sprite" /> Conquer via Stealth March
                 </button>
               </div>
             )}
@@ -794,7 +882,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     className={`btn-chunky btn-sm ${ownedSection === 'garrison' ? 'btn-purple' : 'btn-slate'}`}
                     onClick={() => setOwnedSection('garrison')}
                   >
-                    <Lock size={13} /> ZK Veil
+                    <img src={FX_ZK_SHIELD} alt="ZK" className="badge-sprite" /> ZK Veil
                   </button>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'march' ? 'btn-orange' : 'btn-slate'}`}
@@ -845,25 +933,105 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               disabled={busy || maxed}
                               onClick={() => onUpgradeStructure(selectedTile.q, selectedTile.r, st.key)}
                               style={{
-                                flexDirection: 'column',
-                                alignItems: 'flex-start',
-                                gap: 2,
-                                padding: '7px 9px',
+                                alignItems: 'center',
+                                justifyContent: 'flex-start',
+                                gap: 7,
+                                padding: '7px 8px',
                                 textAlign: 'left',
                               }}
                             >
-                              <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
-                                <span style={{ fontSize: 12 }}>{st.name}</span>
-                                <span style={{ color: '#fde047', fontSize: 11 }}>Lv{lv}</span>
-                              </div>
-                              <div style={{ fontSize: 10, color: '#cbd5e1', fontFamily: 'var(--font-body)' }}>
-                                {maxed ? 'MAX LEVEL ★' : `${st.desc} • ${cost}g`}
+                              <img
+                                src={getStructureSprite(st.key, lv)}
+                                alt={st.name}
+                                className="pixel-art"
+                                style={{ width: 28, height: 28, flexShrink: 0, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
+                              />
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
+                                  <span style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {st.name.replace('Monster ', '').replace('Peep ', '').replace('Shiny ', '').replace('Critter ', '')}
+                                  </span>
+                                  <span style={{ color: '#fde047', fontSize: 10.5, flexShrink: 0 }}>Lv{lv}</span>
+                                </div>
+                                <div style={{ fontSize: 9.5, color: '#cbd5e1', fontFamily: 'var(--font-body)' }}>
+                                  {maxed ? 'MAX ★' : `${st.desc} • ${cost}g`}
+                                </div>
                               </div>
                             </button>
                           );
                         })}
                       </div>
                     </div>
+
+                    {/* Equip SEP-50 Relic Selector (when player owns any Relics!) */}
+                    {myRelics.length > 0 && (
+                      <div
+                        className="game-card"
+                        style={{
+                          padding: 10,
+                          borderColor: equippedRelic ? '#fbbf24' : 'rgba(192, 132, 252, 0.45)',
+                          background: 'linear-gradient(135deg, rgba(168,85,247,0.16) 0%, rgba(21,17,44,0.92) 80%)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                          <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <img src={LOOT_CHEST_SPRITE} alt="Relics" className="pixel-art" style={{ width: 20, height: 20 }} />
+                            Equip SEP-50 Relic
+                          </span>
+                          <span style={{ fontSize: 10, color: '#d8b4fe' }}>
+                            {equippedRelic ? `Equipped #${equippedRelic.tokenId}` : 'None equipped'}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                          {myRelics.map((rel) => {
+                            const isHere = selectedTile.equippedRelicId === rel.tokenId;
+                            const otherTile = snapshot?.tiles.find(
+                              (t) =>
+                                t.equippedRelicId === rel.tokenId &&
+                                (t.q !== selectedTile.q || t.r !== selectedTile.r),
+                            );
+                            return (
+                              <button
+                                key={rel.tokenId}
+                                className={`btn-chunky btn-sm ${isHere ? 'btn-gold' : 'btn-slate'}`}
+                                disabled={busy || isHere}
+                                onClick={() => onEquipRelic(selectedTile.q, selectedTile.r, rel.tokenId)}
+                                style={{
+                                  width: '100%',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  padding: '6px 9px',
+                                  textAlign: 'left',
+                                }}
+                              >
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                                  <img src={RELIC_ICONS[rel.kind]} alt={rel.name} className="relic-icon" style={{ width: 22, height: 22 }} />
+                                  <span style={{ minWidth: 0 }}>
+                                    <span style={{ display: 'block', fontSize: 11.5, lineHeight: 1.15 }}>
+                                      #{rel.tokenId} {rel.name}
+                                    </span>
+                                    <span
+                                      style={{
+                                        display: 'block',
+                                        fontSize: 9.5,
+                                        opacity: 0.85,
+                                        fontFamily: 'var(--font-body)',
+                                      }}
+                                    >
+                                      {rel.bonusText}
+                                      {otherTile ? ` · on (${otherTile.q},${otherTile.r})` : ''}
+                                    </span>
+                                  </span>
+                                </span>
+                                <span style={{ fontSize: 10, fontWeight: 700, flexShrink: 0 }}>
+                                  {isHere ? 'ACTIVE' : 'EQUIP'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Live Recruit Queue Progress Bars */}
                     {selectedTile.recruitQueue.length > 0 && (
@@ -964,8 +1132,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 {ownedSection === 'garrison' && (
                   <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#d8b4fe' }}>
-                        <Lock size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                      <span className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#d8b4fe', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <img src={FX_ZK_SHIELD} alt="ZK Shield" className="pixel-art" style={{ width: 22, height: 22 }} />
                         ZK Hidden Garrison &amp; Trap
                       </span>
                       <span

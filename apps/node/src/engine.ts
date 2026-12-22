@@ -9,8 +9,10 @@ import {
   deterministicByte,
   generateBiome,
   hexDistance,
+  hexNeighbors,
   resolveCombat,
   totalSquadUnits,
+  type BattleReport,
   type Bounty,
   type CataclysmEvent,
   type CombatResult,
@@ -352,10 +354,38 @@ export class WorldEngine {
     return this.rifts.find((rf) => rf.q === q && rf.r === r && rf.status !== 'collapsed');
   }
 
-  private getLordRelicBonusBps(address: string, mode: 'attack' | 'defense' | 'rift_attack'): number {
+  private countDomainLinks(tile: TileState): number {
+    if (!tile.owner) return 0;
+    return hexNeighbors(tile.q, tile.r, GRID_SIZE).filter((n) => {
+      const neighbor = this.tiles[n.r * GRID_SIZE + n.q];
+      return Boolean(neighbor && neighbor.owner === tile.owner);
+    }).length;
+  }
+
+  private getTileEquippedRelic(tile: TileState | null | undefined): RelicNFT | null {
+    if (!tile || tile.equippedRelicId === null || !tile.owner) return null;
+    const relic = this.relics.find((r) => r.tokenId === tile.equippedRelicId);
+    if (!relic || relic.owner !== tile.owner) return null;
+    return relic;
+  }
+
+  private getLordRelicBonusBps(
+    address: string,
+    mode: 'attack' | 'defense' | 'rift_attack',
+    tile?: TileState | null,
+  ): number {
     let bps = 0;
+    const counted = new Set<number>();
+
+    // Equipped relic on the active launch/defend tile ALWAYS applies its full powerBonusBps!
+    const equipped = tile && tile.owner === address ? this.getTileEquippedRelic(tile) : null;
+    if (equipped) {
+      bps += equipped.powerBonusBps;
+      counted.add(equipped.tokenId);
+    }
+
     for (const relic of this.relics) {
-      if (relic.owner !== address) continue;
+      if (relic.owner !== address || counted.has(relic.tokenId)) continue;
       if (mode === 'defense' && relic.kind === 'cloak_of_fog') {
         bps += relic.powerBonusBps;
       } else if (mode === 'attack' && relic.kind === 'rift_dagger') {
@@ -369,7 +399,8 @@ export class WorldEngine {
     return Math.min(3500, bps);
   }
 
-  private hasCrownOfShards(address: string): boolean {
+  private hasCrownOfShards(address: string, tile?: TileState | null): boolean {
+    if (this.getTileEquippedRelic(tile)?.kind === 'crown_of_shards') return true;
     return this.relics.some((r) => r.owner === address && r.kind === 'crown_of_shards');
   }
 
@@ -473,32 +504,63 @@ export class WorldEngine {
         if (this.activeCataclysm?.kind === 'rift_tempest') essenceGain = Math.round(essenceGain * 1.3);
         rift.accumulatedEssence += essenceGain;
 
-        // Periodic mechanical Rift Guardian Surge testing the claimer!
+        // Periodic mechanical Rift Guardian Surge testing the claimer's stationed defense!
         if (now >= rift.nextSurgeAt && now < rift.collapsesAt) {
           rift.surgeCount += 1;
           rift.nextSurgeAt = now + 35_000;
-          const surgeLosses = Math.min(tile.reserveUnits, rift.tier);
-          if (tile.owner === rift.claimer && tile.reserveUnits > 1) {
-            tile.reserveUnits = Math.max(1, tile.reserveUnits - surgeLosses);
-          }
           const claimerLord = this.lords[rift.claimer];
-          const surgeEssenceBonus = 6 * rift.tier;
-          if (claimerLord) {
-            claimerLord.essence += surgeEssenceBonus;
+          const requiredReserve = rift.tier * 3;
+          const defended =
+            (tile.owner === rift.claimer && tile.reserveUnits >= requiredReserve) ||
+            rift.claimerThreatTier >= rift.tier;
+
+          if (defended) {
+            const rewardGold = 15 * rift.tier;
+            const rewardEssence = 12 * rift.tier;
+            if (claimerLord) {
+              claimerLord.gold += rewardGold;
+              claimerLord.essence += rewardEssence;
+            }
+            this.emit(
+              'rift_surge',
+              `Rift Surge #${rift.surgeCount} repelled at "${rift.name}" (${rift.q},${rift.r})! ${claimerLord?.callsign ?? rift.claimer.slice(0, 6)} earned +${rewardGold} Gold & +${rewardEssence} Essence.`,
+              {
+                riftId: rift.id,
+                q: rift.q,
+                r: rift.r,
+                claimer: rift.claimer,
+                tier: rift.tier,
+                surgeCount: rift.surgeCount,
+                repelled: true,
+                rewardGold,
+                rewardEssence,
+                essencePenalty: 0,
+                reserveUnits: tile.reserveUnits,
+                claimerThreatTier: rift.claimerThreatTier,
+              },
+            );
+          } else {
+            const essencePenalty = Math.min(10, rift.accumulatedEssence);
+            rift.accumulatedEssence = Math.max(0, rift.accumulatedEssence - 10);
+            this.emit(
+              'rift_surge',
+              `Warning: Rift Surge #${rift.surgeCount} breached undefended "${rift.name}" at (${rift.q},${rift.r})! -${essencePenalty} accumulated Essence (need ${requiredReserve}+ reserve or Threat Tier ${rift.tier}+).`,
+              {
+                riftId: rift.id,
+                q: rift.q,
+                r: rift.r,
+                claimer: rift.claimer,
+                tier: rift.tier,
+                surgeCount: rift.surgeCount,
+                repelled: false,
+                rewardGold: 0,
+                rewardEssence: 0,
+                essencePenalty,
+                reserveUnits: tile.reserveUnits,
+                claimerThreatTier: rift.claimerThreatTier,
+              },
+            );
           }
-          this.emit(
-            'rift_guardian_surge',
-            `Rift Guardian Surge #${rift.surgeCount} hit "${rift.name}" at (${rift.q},${rift.r})! Claimer held the breach (+${surgeEssenceBonus} Essence, -${surgeLosses} reserve).`,
-            {
-              riftId: rift.id,
-              q: rift.q,
-              r: rift.r,
-              claimer: rift.claimer,
-              surgeCount: rift.surgeCount,
-              surgeLosses,
-              surgeEssenceBonus,
-            },
-          );
         }
 
         // Flag collapse readiness when collapsesAt is reached
@@ -623,25 +685,40 @@ export class WorldEngine {
     tierOverride?: RiftTier;
     immediateOpen?: boolean;
     telegraphMs?: number;
-  }): RiftDungeon {
+  }): RiftDungeon | null {
     const now = Date.now();
     const seedCounter = this.nextRiftSeedCounter++;
     const occupied = new Set(
       this.rifts.filter((rf) => rf.status !== 'collapsed').map((rf) => `${rf.q},${rf.r}`),
     );
 
-    // Weighted candidate list: unowned tiles (no stronghold), ashlands get 2x weight
+    // STRICTLY unowned/neutral hexes without an active Rift (NEVER on Strongholds or owned tiles!)
+    const neutralFree = this.tiles.filter(
+      (tile) => tile.owner === null && !tile.isStronghold && !occupied.has(`${tile.q},${tile.r}`),
+    );
+    if (neutralFree.length === 0) {
+      return null;
+    }
+
+    // Strongly prefer ashlands (4x weight), then borderland neutral hexes adjacent to owned tiles (2x weight)
     const candidates: TileState[] = [];
-    for (const tile of this.tiles) {
-      if (tile.isStronghold) continue;
-      if (occupied.has(`${tile.q},${tile.r}`)) continue;
-      candidates.push(tile);
+    for (const tile of neutralFree) {
       if (tile.biome === 'ashlands') {
-        candidates.push(tile); // 2x Ashlands Rift spawn weight
+        candidates.push(tile, tile, tile, tile);
+      } else {
+        const isBorderland = hexNeighbors(tile.q, tile.r, GRID_SIZE).some((n) => {
+          const neighbor = this.tiles[n.r * GRID_SIZE + n.q];
+          return Boolean(neighbor && neighbor.owner !== null);
+        });
+        if (isBorderland) {
+          candidates.push(tile, tile);
+        } else {
+          candidates.push(tile);
+        }
       }
     }
 
-    const pool = candidates.length > 0 ? candidates : this.tiles.filter((t) => !t.isStronghold);
+    const pool = candidates.length > 0 ? candidates : neutralFree;
     const b1 = deterministicByte(opts.pulse.randomness, seedCounter * 5);
     const b2 = deterministicByte(opts.pulse.randomness, seedCounter * 5 + 1);
     const chosenTile = pool[(b1 * 257 + b2 + seedCounter * 17) % pool.length];
@@ -1048,13 +1125,17 @@ export class WorldEngine {
 
     const now = Date.now();
     const elapsedSec = Math.max(1, (now - tile.lastHarvestAt) / 1000);
+    const domainLinks = ownsTile ? this.countDomainLinks(tile) : 0;
+    const effectiveDomainLinks = Math.min(3, domainLinks);
+    const hasCrown = this.hasCrownOfShards(lord.address, tile);
 
     let harvestedGold = 0;
     if (ownsTile) {
       let goldPerMin = 24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0);
       if (tile.biome === 'meadow') goldPerMin *= 1.25;
       if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
-      if (this.hasCrownOfShards(lord.address)) goldPerMin *= 1.2;
+      if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
+      if (hasCrown) goldPerMin *= 1.2;
 
       const upkeepPerMin = tile.reserveUnits * 0.15;
       const netPerMin = Math.max(6, goldPerMin - upkeepPerMin);
@@ -1066,21 +1147,68 @@ export class WorldEngine {
     let harvestedEssence = 0;
     if (holdsRift && rift) {
       harvestedEssence = Math.floor(rift.accumulatedEssence);
-      if (this.hasCrownOfShards(lord.address)) {
+      if (hasCrown) {
         harvestedEssence = Math.round(harvestedEssence * 1.2);
       }
       rift.accumulatedEssence = 0;
       lord.essence += harvestedEssence;
     }
 
+    const domainSuffix = effectiveDomainLinks > 0 ? ` [${effectiveDomainLinks * 10}% domain synergy]` : '';
     this.emit(
       'tile_harvested',
-      `${lord.callsign} harvested (${tile.q},${tile.r}): +${harvestedGold} Gold${harvestedEssence > 0 ? `, +${harvestedEssence} Essence` : ''}.`,
-      { address: lord.address, q: tile.q, r: tile.r, harvestedGold, harvestedEssence },
+      `${lord.callsign} harvested (${tile.q},${tile.r}): +${harvestedGold} Gold${harvestedEssence > 0 ? `, +${harvestedEssence} Essence` : ''}${domainSuffix}.`,
+      { address: lord.address, q: tile.q, r: tile.r, harvestedGold, harvestedEssence, domainLinks },
     );
     this.notify();
 
-    return { ok: true, harvestedGold, harvestedEssence, lord, snapshot: this.getSnapshot() };
+    return { ok: true, harvestedGold, harvestedEssence, domainLinks, lord, snapshot: this.getSnapshot() };
+  }
+
+  equipRelic(body: { address: string; q: number; r: number; tokenId: number }) {
+    const lord = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+    if (tile.owner !== lord.address) {
+      throw new ActionError('You do not own this tile', 403);
+    }
+
+    const tokenId = Number(body.tokenId);
+    if (!Number.isInteger(tokenId) || tokenId <= 0) {
+      throw new ActionError('Invalid SEP-50 relic tokenId');
+    }
+
+    const relic = this.relics.find((item) => item.tokenId === tokenId);
+    if (!relic) {
+      throw new ActionError(`SEP-50 Relic #${tokenId} not found`, 404);
+    }
+    if (relic.owner !== lord.address) {
+      throw new ActionError(`You do not own SEP-50 Relic #${tokenId}`, 403);
+    }
+
+    // Unequip this relic from any prior tile
+    for (const t of this.tiles) {
+      if (t.equippedRelicId === tokenId) {
+        t.equippedRelicId = null;
+      }
+    }
+
+    tile.equippedRelicId = tokenId;
+
+    this.emit(
+      'relic_equipped',
+      `${lord.callsign} equipped SEP-50 Relic "${relic.name}" (#${relic.tokenId}) on (${tile.q},${tile.r}) [${relic.bonusText}].`,
+      {
+        address: lord.address,
+        q: tile.q,
+        r: tile.r,
+        tokenId: relic.tokenId,
+        relicKind: relic.kind,
+        powerBonusBps: relic.powerBonusBps,
+      },
+    );
+    this.notify();
+
+    return { ok: true, tile, relic, snapshot: this.getSnapshot() };
   }
 
   async commitGarrison(body: {
@@ -1473,21 +1601,24 @@ export class WorldEngine {
 
     // Case 1: Target has an OPEN unclaimed Rift Dungeon -> resolve immediately vs Rift guardians!
     if (rift && rift.status === 'open') {
+      const originTile = this.tiles[march.fromR * GRID_SIZE + march.fromQ] ?? null;
+      const defenderSquadSnapshot: Squad = { ...rift.guardians };
       const combat = resolveCombat({
         attacker: squad,
-        defender: rift.guardians,
+        defender: defenderSquadSnapshot,
         defenderTrap: 0,
         defenderKeepLevel: 0,
         defenderBiome: targetTile.biome,
         defenderRouted: false,
         drandHex: this.latestDrand.randomness,
         activeCataclysm: this.activeCataclysm,
-        attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'rift_attack'),
+        attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'rift_attack', originTile),
       });
 
       march.status = 'resolved';
       let claimBonusGold = 0;
       let claimBonusEssence = 0;
+      let deedTransferred: number | null = null;
 
       if (combat.attackerWins) {
         rift.status = 'claimed';
@@ -1507,6 +1638,7 @@ export class WorldEngine {
         if (targetTile.owner === null) {
           targetTile.owner = attacker.address;
           targetTile.deedTokenId = this.nextDeedTokenId++;
+          deedTransferred = targetTile.deedTokenId;
           targetTile.neutralGuards = { ...ZERO_SQUAD };
           targetTile.reserveUnits = survivorsCount;
           targetTile.lastHarvestAt = now;
@@ -1522,22 +1654,49 @@ export class WorldEngine {
         march.outcomeSummary = `Repelled by Rift "${rift.name}" guardians (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
       }
 
-      this.emit('rift_battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, {
+      const battleReport: BattleReport = {
+        attackerName: attacker.callsign,
+        defenderName: `${rift.name} Guardians`,
+        targetQ: targetTile.q,
+        targetR: targetTile.r,
+        isRift: true,
+        riftName: rift.name,
+        attackerSquad: { ...squad },
+        defenderSquad: defenderSquadSnapshot,
+        attackerPower: combat.attackerPower,
+        defenderPower: combat.defenderPower,
+        attackerWins: combat.attackerWins,
+        trapTriggered: combat.trapTriggered,
+        defenderRouted: false,
+        critMultiplierBps: combat.critMultiplierBps,
+        drandRound: this.latestDrand.round,
+        deedTransferred,
+        riftClaimed: combat.attackerWins,
+        rewardGold: claimBonusGold,
+        rewardEssence: claimBonusEssence,
+      };
+
+      const eventPayload = {
         marchId: march.id,
         riftId: rift.id,
         q: targetTile.q,
         r: targetTile.r,
+        attacker: attacker.address,
         combat,
         claimBonusGold,
         claimBonusEssence,
         drandRound: this.latestDrand.round,
-      });
+        battleReport,
+      };
+      this.emit('rift_battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, eventPayload);
+      this.emit('battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, eventPayload);
       this.notify();
 
       return {
         ok: true,
         march,
         combat,
+        battleReport,
         rift,
         tile: targetTile,
         claimBonusGold,
@@ -1630,29 +1789,35 @@ export class WorldEngine {
     }
 
     // Case 4: Unowned neutral tile -> resolve immediately against neutralGuards!
+    const originTile = this.tiles[march.fromR * GRID_SIZE + march.fromQ] ?? null;
+    const defenderSquadSnapshot: Squad = { ...targetTile.neutralGuards };
     const combat = resolveCombat({
       attacker: squad,
-      defender: targetTile.neutralGuards,
+      defender: defenderSquadSnapshot,
       defenderTrap: 0,
       defenderKeepLevel: 0,
       defenderBiome: targetTile.biome,
       defenderRouted: false,
       drandHex: this.latestDrand.randomness,
       activeCataclysm: this.activeCataclysm,
-      attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'attack'),
+      attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'attack', originTile),
     });
 
     march.status = 'resolved';
+    let rewardGold = 0;
+    let deedTransferred: number | null = null;
     if (combat.attackerWins) {
       targetTile.owner = attacker.address;
       targetTile.deedTokenId = this.nextDeedTokenId++;
+      deedTransferred = targetTile.deedTokenId;
       targetTile.neutralGuards = { ...ZERO_SQUAD };
       targetTile.reserveUnits = Math.max(1, totalSquadUnits(combat.attackerSurvivors));
       targetTile.garrisonCommitment = null;
       targetTile.threatTier = 0;
       targetTile.lastHarvestAt = now;
       attacker.victories += 1;
-      attacker.gold += 15;
+      rewardGold = 15;
+      attacker.gold += rewardGold;
       march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r}) [SEP-50 Deed #${targetTile.deedTokenId}]`;
       this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
     } else {
@@ -1660,17 +1825,42 @@ export class WorldEngine {
       march.outcomeSummary = `Repelled by borderland guards at (${targetTile.q},${targetTile.r}) (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
     }
 
-    this.emit('neutral_battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, {
+    const battleReport: BattleReport = {
+      attackerName: attacker.callsign,
+      defenderName: `${BIOME_META[targetTile.biome].name} Guards`,
+      targetQ: targetTile.q,
+      targetR: targetTile.r,
+      isRift: false,
+      attackerSquad: { ...squad },
+      defenderSquad: defenderSquadSnapshot,
+      attackerPower: combat.attackerPower,
+      defenderPower: combat.defenderPower,
+      attackerWins: combat.attackerWins,
+      trapTriggered: combat.trapTriggered,
+      defenderRouted: false,
+      critMultiplierBps: combat.critMultiplierBps,
+      drandRound: this.latestDrand.round,
+      deedTransferred,
+      riftClaimed: false,
+      rewardGold,
+      rewardEssence: 0,
+    };
+
+    const eventPayload = {
       marchId: march.id,
       q: targetTile.q,
       r: targetTile.r,
+      attacker: attacker.address,
       combat,
       deedTokenId: targetTile.deedTokenId,
       drandRound: this.latestDrand.round,
-    });
+      battleReport,
+    };
+    this.emit('neutral_battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, eventPayload);
+    this.emit('battle_resolved', `${attacker.callsign}: ${march.outcomeSummary}`, eventPayload);
     this.notify();
 
-    return { ok: true, march, combat, tile: targetTile, snapshot: this.getSnapshot() };
+    return { ok: true, march, combat, battleReport, tile: targetTile, snapshot: this.getSnapshot() };
   }
 
   async resolveBattle(body: {
@@ -1769,6 +1959,8 @@ export class WorldEngine {
 
     const attackerLord = this.lords[march.attacker];
     const defenderLord = this.lords[defenderAddress];
+    const originTile = this.tiles[march.fromR * GRID_SIZE + march.fromQ] ?? null;
+    const defenderDomainLinks = targetTile.owner === defenderAddress ? this.countDomainLinks(targetTile) : 0;
 
     const combat: CombatResult = resolveCombat({
       attacker: march.revealedSquad,
@@ -1782,18 +1974,24 @@ export class WorldEngine {
       attackerRelicBonusBps: this.getLordRelicBonusBps(
         march.attacker,
         rift ? 'rift_attack' : 'attack',
+        originTile,
       ),
-      defenderRelicBonusBps: this.getLordRelicBonusBps(defenderAddress, 'defense'),
+      defenderRelicBonusBps: this.getLordRelicBonusBps(defenderAddress, 'defense', targetTile),
+      defenderDomainLinks,
     });
 
     march.status = 'resolved';
     let plunderGold = 0;
+    let deedTransferred: number | null = null;
+    let riftClaimed = false;
 
     if (combat.attackerWins) {
       targetTile.owner = march.attacker;
+      targetTile.equippedRelicId = null;
       if (!targetTile.deedTokenId) {
         targetTile.deedTokenId = this.nextDeedTokenId++;
       }
+      deedTransferred = targetTile.deedTokenId;
       if (targetTile.isStronghold) {
         targetTile.isStronghold = false;
         if (defenderLord && attackerLord) {
@@ -1811,6 +2009,7 @@ export class WorldEngine {
         rift.claimer = march.attacker;
         rift.claimerCommitment = null;
         rift.claimerThreatTier = computeThreatTier(combat.attackerSurvivors, 0);
+        riftClaimed = true;
         if (attackerLord) attackerLord.riftsClaimed += 1;
         this.autoClaimMatchingBounties(march.attacker, 'break_rift', targetTile.q, targetTile.r);
       }
@@ -1833,7 +2032,29 @@ export class WorldEngine {
       march.outcomeSummary = `${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} defended (${targetTile.q},${targetTile.r}) (${combat.defenderPower} vs ${combat.attackerPower} PWR)${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
     }
 
-    this.emit('pvp_battle_resolved', march.outcomeSummary, {
+    const battleReport: BattleReport = {
+      attackerName: attackerLord?.callsign ?? march.attacker.slice(0, 6),
+      defenderName: defenderLord?.callsign ?? defenderAddress.slice(0, 6),
+      targetQ: targetTile.q,
+      targetR: targetTile.r,
+      isRift: Boolean(rift),
+      riftName: rift?.name,
+      attackerSquad: { ...march.revealedSquad },
+      defenderSquad: { ...defenderSquad },
+      attackerPower: combat.attackerPower,
+      defenderPower: combat.defenderPower,
+      attackerWins: combat.attackerWins,
+      trapTriggered: combat.trapTriggered,
+      defenderRouted,
+      critMultiplierBps: combat.critMultiplierBps,
+      drandRound: this.latestDrand.round,
+      deedTransferred,
+      riftClaimed,
+      rewardGold: plunderGold,
+      rewardEssence: 0,
+    };
+
+    const eventPayload = {
       marchId: march.id,
       q: targetTile.q,
       r: targetTile.r,
@@ -1841,17 +2062,23 @@ export class WorldEngine {
       defender: defenderAddress,
       defenderRouted,
       defenderTrap: TRAP_SPECS[defenderTrap].name,
+      defenderDomainLinks,
       plunderGold,
       combat,
       drandRound: this.latestDrand.round,
-    });
+      battleReport,
+    };
+    this.emit('pvp_battle_resolved', march.outcomeSummary, eventPayload);
+    this.emit('battle_resolved', march.outcomeSummary, eventPayload);
     this.notify();
 
     return {
       ok: true,
       march,
       combat,
+      battleReport,
       defenderRouted,
+      defenderDomainLinks,
       plunderGold,
       tile: targetTile,
       rift: rift ?? null,
@@ -1900,6 +2127,9 @@ export class WorldEngine {
       immediateOpen: openCount < 2,
       telegraphMs: 6_000,
     });
+    if (!rift) {
+      throw new ActionError('No unowned neutral hexes without an active Rift are available', 409);
+    }
     this.lastRiftSpawnAt = Date.now();
     this.notify();
     return { ok: true, rift, snapshot: this.getSnapshot() };

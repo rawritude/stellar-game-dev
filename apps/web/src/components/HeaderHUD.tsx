@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import type { RealmSnapshot } from '@hex-and-dagger/game-core';
 import {
   Coins,
-  Flame,
   KeyRound,
   MapPin,
   Radio,
@@ -14,7 +13,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { hasFreighterExtension, shortAddress, type WalletIdentity } from '../lib/wallet';
-import { EMBLEM_SPRITE } from '../lib/sprites';
+import { CATACLYSM_ICONS, EMBLEM_SPRITE } from '../lib/sprites';
 
 interface HeaderHUDProps {
   snapshot: RealmSnapshot | null;
@@ -121,7 +120,12 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             className="stat-pill cataclysm-pill"
             title={snapshot.activeCataclysm.desc}
           >
-            <Flame size={14} color="#f472b6" />
+            <img
+              src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
+              alt={snapshot.activeCataclysm.name}
+              className="pixel-art"
+              style={{ width: 20, height: 20, flexShrink: 0, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
+            />
             <span style={{ color: '#fbcfe8' }}>{snapshot.activeCataclysm.name}</span>
           </div>
         )}

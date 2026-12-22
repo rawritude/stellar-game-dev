@@ -305,45 +305,217 @@ body,
   animation: floatBob 2.6s ease-in-out infinite;
 }
 
-/* Onboarding Banner */
-.welcome-banner {
+/* Center Map Floating Dock (anchors cleanly between left sidebar & right drawer — ZERO overlap!) */
+.center-top-dock {
   position: fixed;
   top: 76px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 360px;
+  right: 396px;
   z-index: 26;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 10px 18px;
-  max-width: min(720px, calc(100vw - 32px));
-  background: linear-gradient(90deg, rgba(20, 184, 166, 0.94), rgba(139, 92, 246, 0.94));
-  border: 2.5px solid var(--ink-border);
-  border-radius: 16px;
-  box-shadow: 0 5px 0 var(--ink-border), 0 12px 28px rgba(0, 0, 0, 0.45);
-  color: #fff;
-  font-size: 13.5px;
+  gap: 8px;
+  pointer-events: none;
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.center-top-dock.left-collapsed {
+  left: 16px;
+}
+
+.center-top-dock > * {
+  pointer-events: auto;
+}
+
+/* Compact Collapsible 4-Step Quest Strip */
+.quest-strip {
+  width: 100%;
+  max-width: 560px;
+  padding: 7px 10px;
+  border-radius: 15px;
+  background: linear-gradient(180deg, rgba(38, 31, 76, 0.94) 0%, rgba(22, 18, 46, 0.96) 100%);
+  border: 2px solid var(--ink-border);
+  box-shadow: 0 4px 0 var(--ink-border), 0 10px 24px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(8px);
+}
+
+.quest-strip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quest-steps-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.quest-step-pill {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(255, 255, 255, 0.08);
+  background: rgba(12, 9, 28, 0.68);
+  color: var(--text-muted);
+  font-family: var(--font-display);
+  font-size: 10.5px;
   font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 90ms ease, border-color 120ms ease, background 120ms ease;
+  min-width: 0;
+}
+
+.quest-step-pill:hover {
+  border-color: rgba(192, 132, 252, 0.55);
+  transform: translateY(-1px);
+}
+
+.quest-step-pill.active {
+  background: rgba(91, 75, 183, 0.38);
+  border-color: #fde047;
+  color: #fff9f0;
+}
+
+.quest-step-pill.done {
+  background: rgba(15, 118, 110, 0.34);
+  border-color: #2dd4bf;
+  color: #99f6e4;
+}
+
+.quest-step-num {
+  width: 17px;
+  height: 17px;
+  border-radius: 99px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.quest-step-pill.done .quest-step-num {
+  background: #2dd4bf;
+  color: #062825;
+}
+
+.quest-step-pill.active .quest-step-num {
+  background: #fde047;
+  color: #271502;
 }
 
 .targeting-banner {
-  position: fixed;
-  top: 76px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 28;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 18px;
+  gap: 10px;
+  padding: 8px 14px;
+  max-width: 560px;
   background: linear-gradient(90deg, #f97316, #ec4899);
   border: 2.5px solid var(--ink-border);
-  border-radius: 16px;
-  box-shadow: 0 5px 0 var(--ink-border);
+  border-radius: 14px;
+  box-shadow: 0 4px 0 var(--ink-border);
   color: #fff;
   font-family: var(--font-display);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
+}
+
+/* Tactical Battle Report Dock (bottom-center inside map viewport) */
+.battle-report-dock {
+  position: fixed;
+  bottom: 66px;
+  left: 360px;
+  right: 396px;
+  z-index: 34;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.battle-report-dock.left-collapsed {
+  left: 16px;
+}
+
+.battle-report-card {
+  pointer-events: auto;
+  width: 100%;
+  max-width: 470px;
+  padding: 10px 12px;
+  animation: popInUp 190ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+@keyframes popInUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.battle-side-box {
+  background: rgba(12, 9, 28, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.battle-unit-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 5px 1px 2px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 10.5px;
+}
+
+.battle-power-track {
+  display: flex;
+  width: 100%;
+  height: 9px;
+  border-radius: 99px;
+  overflow: hidden;
+  border: 1.5px solid var(--ink-border);
+  background: #0d0920;
+}
+
+.battle-power-atk {
+  background: linear-gradient(90deg, #fb923c, #fde047);
+  transition: width 320ms ease;
+}
+
+.battle-power-def {
+  background: linear-gradient(90deg, #2dd4bf, #38bdf8);
+  transition: width 320ms ease;
+}
+
+/* Code snippet wrapping & overflow safety inside narrow sidebar */
+.agent-code-block {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  background: #0d0920;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(167, 139, 250, 0.2);
+  overflow-x: auto;
+  max-width: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  white-space: pre;
 }
 
 /* Left Sidebar Switcher */
@@ -522,6 +694,16 @@ body,
   flex-shrink: 0;
 }
 
+.badge-sprite {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  filter: drop-shadow(0 1px 0 rgba(14, 10, 32, 0.9));
+  flex-shrink: 0;
+}
+
 /* Alert Callout */
 .alert-card {
   background: linear-gradient(135deg, rgba(251, 146, 60, 0.22), rgba(236, 72, 153, 0.22));
@@ -605,14 +787,33 @@ body,
 }
 
 /* Responsive adjustments */
-@media (max-width: 1120px) {
+@media (max-width: 1180px) {
   .left-dock {
     width: 300px;
   }
   .right-drawer {
     width: 330px;
   }
+  .center-top-dock {
+    left: 318px;
+    right: 350px;
+  }
+  .battle-report-dock {
+    left: 318px;
+    right: 350px;
+  }
+  .quest-steps-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .toast-stack {
     right: 20px;
+  }
+}
+
+@media (max-width: 900px) {
+  .center-top-dock,
+  .battle-report-dock {
+    left: 16px;
+    right: 16px;
   }
 }

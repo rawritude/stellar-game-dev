@@ -128,6 +128,51 @@ export function getMarchWitness(
   );
 }
 
+const circuitBytesCache = new Map<string, Uint8Array>();
+
+async function loadCircuitBytes(filename: string): Promise<Uint8Array> {
+  const cached = circuitBytesCache.get(filename);
+  if (cached) return cached;
+
+  let bytes: Uint8Array | null = null;
+  const { fetchCircuitArtifactViaWs, isRealmSocketOpen } = await import('./api');
+
+  // Prefer live WebSocket tunnel when open (zero HTTP proxy 403 noise), fall back to HTTP fetch
+  if (isRealmSocketOpen()) {
+    try {
+      bytes = await fetchCircuitArtifactViaWs(filename);
+    } catch {
+      // Fall back to HTTP below
+    }
+  }
+
+  if (!bytes) {
+    const res = await fetch(`/circuits/${filename}`);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch circuit artifact ${filename} (${res.status})`);
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    const validWasm =
+      !filename.endsWith('.wasm') ||
+      (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x61 && buf[2] === 0x73 && buf[3] === 0x6d);
+    if (!validWasm || buf.length <= 1024) {
+      throw new Error(`Invalid circuit artifact received for ${filename}`);
+    }
+    bytes = buf;
+  }
+
+  circuitBytesCache.set(filename, bytes);
+  return bytes;
+}
+
+async function loadCircuitPair(circuitName: 'garrison_commit' | 'scout_response' | 'stealth_march') {
+  const [wasm, zkey] = await Promise.all([
+    loadCircuitBytes(`${circuitName}.wasm`),
+    loadCircuitBytes(`${circuitName}_final.zkey`),
+  ]);
+  return { wasm, zkey };
+}
+
 export async function proveGarrisonCommitBrowser(params: {
   squad: Squad;
   trap: TrapType;
@@ -146,11 +191,12 @@ export async function proveGarrisonCommitBrowser(params: {
     maxTotalUnits: String(Math.max(0, Math.floor(params.maxTotalUnits))),
   };
 
+  const { wasm, zkey } = await loadCircuitPair('garrison_commit');
   const t0 = performance.now();
   const { proof, publicSignals } = await snarkjs.groth16.fullProve(
     signals,
-    '/circuits/garrison_commit.wasm',
-    '/circuits/garrison_commit_final.zkey',
+    wasm as unknown as string,
+    zkey as unknown as string,
   );
   const provingMs = Math.max(1, Math.round(performance.now() - t0));
 
@@ -183,11 +229,12 @@ export async function proveScoutResponseBrowser(params: {
     threshold: String(Math.max(0, Math.floor(params.threshold))),
   };
 
+  const { wasm, zkey } = await loadCircuitPair('scout_response');
   const t0 = performance.now();
   const { proof, publicSignals } = await snarkjs.groth16.fullProve(
     signals,
-    '/circuits/scout_response.wasm',
-    '/circuits/scout_response_final.zkey',
+    wasm as unknown as string,
+    zkey as unknown as string,
   );
   const provingMs = Math.max(1, Math.round(performance.now() - t0));
 
@@ -228,11 +275,12 @@ export async function proveStealthMarchBrowser(params: {
     maxSquadUnits: String(Math.max(1, Math.floor(params.maxSquadUnits))),
   };
 
+  const { wasm, zkey } = await loadCircuitPair('stealth_march');
   const t0 = performance.now();
   const { proof, publicSignals } = await snarkjs.groth16.fullProve(
     signals,
-    '/circuits/stealth_march.wasm',
-    '/circuits/stealth_march_final.zkey',
+    wasm as unknown as string,
+    zkey as unknown as string,
   );
   const provingMs = Math.max(1, Math.round(performance.now() - t0));
 

@@ -1863,6 +1863,797 @@ def build_relic_horn() -> Image.Image:
 
 
 # =============================================================================
+# 7b. WAVE 3 EXPANSION SPRITES (structures, mobs, cataclysms, badges, fx)
+# =============================================================================
+
+
+def build_struct_barracks() -> Image.Image:
+    """Cute pixel sword-and-shield training tent/barracks with red banner."""
+    pal = {
+        ".": None,
+        "r": hex_rgba("#ff5e6c"),
+        "R": hex_rgba("#cc2d46"),
+        "d": hex_rgba("#8a1b33"),
+        "c": hex_rgba("#fff3d6"),
+        "C": hex_rgba("#e3cda1"),
+        "w": hex_rgba("#c98a52"),
+        "W": hex_rgba("#8a5429"),
+        "Y": hex_rgba("#ffe44d"),
+        "y": hex_rgba("#d98b1e"),
+        "s": hex_rgba("#e8f4fc"),
+        "S": hex_rgba("#8fa3b8"),
+        "k": hex_rgba("#2b1e36"),
+    }
+    c = create_canvas(24, 24)
+    # Grassy/dirt base pad
+    draw_ellipse(c, 12.0, 18.8, 9.2, 2.5, hex_rgba("#4e9e35"))
+    # Banner pole & flapping red pennant
+    for y in range(3, 8):
+        px(c, 11, y, pal["W"])
+    flag = [
+        "rrR",
+        "rYR",
+        "R..",
+    ]
+    draw_grid(flag, pal, c, ox=12, oy=3)
+    # Striped red & cream peaked barracks tent
+    tent = [
+        "......rRr......",
+        ".....rcRcr.....",
+        "....rrCCcrr....",
+        "...rcRRcRRcr...",
+        "..rrCCrRrCCrr..",
+        ".rRccRRkRRccRr.",
+        ".RcccRkkkRcccR.",
+        "wRCccRkkkRccCRw",
+        "wRCCcRkkkRcCCRw",
+        "wRRRRRkkkRRRRRw",
+    ]
+    draw_grid(tent, pal, c, ox=4, oy=8)
+    # Wooden anchor pegs
+    px(c, 3, 18, pal["W"])
+    px(c, 19, 18, pal["W"])
+    # Little steel sword & brass buckler leaning in front
+    px(c, 6, 13, pal["s"])
+    px(c, 6, 14, pal["s"])
+    px(c, 6, 15, pal["S"])
+    px(c, 5, 16, pal["Y"])
+    px(c, 6, 16, pal["Y"])
+    px(c, 7, 16, pal["Y"])
+    px(c, 6, 17, pal["W"])
+    shield = [
+        ".YY.",
+        "YrRY",
+        "YRRy",
+        ".yy.",
+    ]
+    draw_grid(shield, pal, c, ox=14, oy=15)
+    return upscale(add_outline(c), 4)
+
+
+def build_struct_watchtower() -> Image.Image:
+    """Chunky stone wizard-scout watchtower with glowing emerald eye lantern."""
+    pal = {
+        ".": None,
+        "s": hex_rgba("#cfd9e3"),
+        "S": hex_rgba("#92a2b5"),
+        "d": hex_rgba("#5d6c82"),
+        "w": hex_rgba("#b87c4a"),
+        "W": hex_rgba("#7a4a24"),
+        "b": hex_rgba("#6d5cd6"),
+        "B": hex_rgba("#44359e"),
+        "n": hex_rgba("#291e6b"),
+        "E": hex_rgba("#c8ffde"),
+        "e": hex_rgba("#3bf59f"),
+        "g": hex_rgba("#0fb870"),
+        "Y": hex_rgba("#ffe44d"),
+        "X": hex_rgba("#ffffff"),
+    }
+    c = create_canvas(24, 24)
+    # Cobblestone base
+    draw_ellipse(c, 12.0, 19.6, 6.8, 2.2, pal["d"])
+    # Conical wizard-scout roof with gold tip
+    roof = [
+        "....Y....",
+        "....b....",
+        "...bBb...",
+        "..bBBBn..",
+        ".bBBBBBn.",
+        "bBBBnBBBn",
+    ]
+    draw_grid(roof, pal, c, ox=7, oy=2)
+    # Glowing emerald eye lantern balcony
+    lantern = [
+        "wWWwWWwWw",
+        "WdgEeEgdW",
+        "WdgeXegdW",
+        "WdgEeEgdW",
+        "wWWWWWWWw",
+    ]
+    draw_grid(lantern, pal, c, ox=7, oy=8)
+    # Chunky stone tower shaft with arched wooden door
+    shaft = [
+        ".sSSdS.",
+        ".sSSdS.",
+        ".sSdSS.",
+        ".sSWdS.",
+        ".sSwWS.",
+        ".dSwWd.",
+        "dsSwWSd",
+    ]
+    draw_grid(shaft, pal, c, ox=8, oy=13)
+    # Glowing emerald sparkles beside lantern
+    sparkle(c, 4, 9, pal["X"], pal["e"], big=False)
+    sparkle(c, 19, 8, pal["X"], pal["E"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_struct_vault() -> Image.Image:
+    """Gilded round bank vault door overflowing with gold coin stacks."""
+    pal = {
+        ".": None,
+        "Y": hex_rgba("#fff08a"),
+        "y": hex_rgba("#ffc938"),
+        "a": hex_rgba("#d98b1e"),
+        "A": hex_rgba("#8f510f"),
+        "s": hex_rgba("#cfd9e3"),
+        "S": hex_rgba("#8c9cb0"),
+        "d": hex_rgba("#4c596e"),
+        "c": hex_rgba("#6fffe9"),
+        "W": hex_rgba("#ffffff"),
+    }
+    c = create_canvas(24, 24)
+    # Heavy stone vault housing
+    draw_ellipse(c, 12.0, 12.2, 8.8, 8.4, pal["d"])
+    draw_ellipse(c, 12.0, 12.0, 8.0, 7.6, pal["S"])
+    draw_ellipse(c, 12.0, 11.7, 7.2, 6.8, pal["s"])
+    # Gilded circular vault door
+    draw_ellipse(c, 12.0, 12.0, 6.2, 6.0, pal["A"])
+    draw_ellipse(c, 12.0, 11.8, 5.5, 5.3, pal["y"])
+    draw_ellipse(c, 12.0, 11.6, 4.4, 4.2, pal["Y"])
+    # Vault wheel spokes + jewel hub
+    for dx, dy in ((0, -3), (0, 3), (-3, 0), (3, 0), (-2, -2), (2, -2), (-2, 2), (2, 2)):
+        px(c, 12 + dx, 12 + dy, pal["A"])
+    px(c, 12, 12, pal["c"])
+    px(c, 11, 11, pal["W"])
+    px(c, 13, 12, pal["a"])
+    # Brass rivets around outer ring
+    for rx, ry in ((12, 5), (6, 12), (18, 12), (8, 7), (16, 7)):
+        px(c, rx, ry, pal["Y"])
+    # Overflowing shiny gold coin stacks at bottom!
+    coins = [
+        "..YY....YY..",
+        ".YyYa..YyYa.",
+        "YyYYyYYYyYYa",
+        "aYYYaYYaYYYa",
+    ]
+    draw_grid(coins, pal, c, ox=6, oy=16)
+    sparkle(c, 19, 5, pal["W"], pal["Y"], big=False)
+    sparkle(c, 5, 17, pal["W"], pal["Y"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_mob_slime() -> Image.Image:
+    """Bouncy goofy neon-cyan jelly slime with big cute eyes & crown bubble."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#ffffff"),
+        "C": hex_rgba("#a8ffff"),
+        "c": hex_rgba("#38e8ff"),
+        "q": hex_rgba("#12a8d4"),
+        "d": hex_rgba("#0d6b94"),
+        "p": hex_rgba("#ff8fb8"),
+        "k": hex_rgba("#1b1429"),
+    }
+    c = create_canvas(24, 24)
+    # Floating glossy crown bubble on top!
+    draw_ellipse(c, 12.0, 5.5, 2.2, 2.0, pal["c"])
+    px(c, 11, 4, pal["W"])
+    # Squishy dome body
+    draw_ellipse(c, 12.0, 15.0, 8.2, 5.6, pal["q"])
+    draw_ellipse(c, 12.0, 14.3, 7.6, 5.0, pal["c"])
+    draw_ellipse(c, 10.6, 12.2, 4.8, 2.6, pal["C"])
+    # Flatten bottom slightly into squishy jelly puddle
+    for x in range(5, 20):
+        px(c, x, 19, pal["d"])
+    for x in range(6, 19):
+        px(c, x, 18, pal["q"])
+    # Big specular jelly shine
+    px(c, 8, 11, pal["W"])
+    px(c, 9, 10, pal["W"])
+    px(c, 7, 12, pal["C"])
+    # Goofy big wide eyes + rosy cheeks + tiny smile
+    px(c, 9, 14, pal["k"])
+    px(c, 9, 15, pal["k"])
+    px(c, 9, 14, pal["W"])
+    px(c, 10, 15, pal["k"])
+    px(c, 15, 14, pal["k"])
+    px(c, 15, 15, pal["k"])
+    px(c, 15, 14, pal["W"])
+    px(c, 14, 15, pal["k"])
+    px(c, 7, 16, pal["p"])
+    px(c, 17, 16, pal["p"])
+    px(c, 11, 16, pal["k"])
+    px(c, 12, 17, pal["k"])
+    px(c, 13, 16, pal["k"])
+    # Side mini droplet
+    px(c, 19, 10, pal["c"])
+    px(c, 19, 9, pal["W"])
+    return upscale(add_outline(c), 4)
+
+
+def build_mob_mimic() -> Image.Image:
+    """Grinning wooden chest monster with goofy tongue & shiny gold teeth."""
+    pal = {
+        ".": None,
+        "w": hex_rgba("#c97e42"),
+        "W": hex_rgba("#8f5126"),
+        "u": hex_rgba("#5e3214"),
+        "Y": hex_rgba("#ffe44d"),
+        "y": hex_rgba("#d98b1e"),
+        "m": hex_rgba("#381124"),
+        "p": hex_rgba("#ff6b9d"),
+        "P": hex_rgba("#d93b75"),
+        "t": hex_rgba("#fffdf0"),
+        "k": hex_rgba("#1b1429"),
+    }
+    c = create_canvas(24, 24)
+    # Popped-open top lid
+    lid = [
+        "..yYYYYYYYYYy..",
+        ".YwWWWWWWWWwWY.",
+        "YwwwwwWWwwwwwWY",
+        "YyyyyyyyyyyyyyY",
+    ]
+    draw_grid(lid, pal, c, ox=4, oy=4)
+    # Dark toothy mouth cavern with fierce-cute yellow eyes!
+    mouth = [
+        ".YmmmmmmmmmmmY.",
+        "YmtYtmYmYmtYtmY",
+        "YmmmmmmmmmmmmmY",
+        "YmYtmYmYmYmtYmY",
+    ]
+    draw_grid(mouth, pal, c, ox=4, oy=8)
+    # Glowing eyes peeking inside top of mouth
+    px(c, 8, 9, pal["Y"])
+    px(c, 9, 9, pal["Y"])
+    px(c, 9, 10, pal["k"])
+    px(c, 14, 9, pal["Y"])
+    px(c, 15, 9, pal["Y"])
+    px(c, 14, 10, pal["k"])
+    # Chunky lower wooden chest box
+    box = [
+        "YwwwwWWWWWwwwwY",
+        "YwWWwWWWWWwWWwY",
+        "YwwwwWWWWWwwwwY",
+        ".yYYYYYYYYYYYy.",
+    ]
+    draw_grid(box, pal, c, ox=4, oy=12)
+    # Little stubby wooden legs
+    for lx in (7, 15):
+        px(c, lx, 16, pal["W"])
+        px(c, lx + 1, 16, pal["u"])
+        px(c, lx, 17, pal["u"])
+        px(c, lx + 1, 17, pal["u"])
+    # Big goofy curling pink tongue hanging out the front!
+    tongue = [
+        ".pp.",
+        "ppPp",
+        "pPP.",
+        ".PP.",
+        "..p.",
+    ]
+    draw_grid(tongue, pal, c, ox=10, oy=12)
+    px(c, 11, 13, pal["t"])
+    return upscale(add_outline(c), 4)
+
+
+def build_mob_golem() -> Image.Image:
+    """Chunky purple-grey mossy pebble-golem with glowing amber eyes."""
+    pal = {
+        ".": None,
+        "s": hex_rgba("#aba3c2"),
+        "S": hex_rgba("#7a7096"),
+        "d": hex_rgba("#4c4363"),
+        "g": hex_rgba("#8ef056"),
+        "G": hex_rgba("#48b03c"),
+        "A": hex_rgba("#fff08a"),
+        "a": hex_rgba("#ff9f2e"),
+        "r": hex_rgba("#d95b16"),
+    }
+    c = create_canvas(24, 24)
+    # Chunky pebble feet
+    draw_ellipse(c, 8.8, 19.2, 2.5, 1.8, pal["d"])
+    draw_ellipse(c, 15.2, 19.2, 2.5, 1.8, pal["d"])
+    # Broad mossy boulder torso
+    draw_ellipse(c, 12.0, 12.8, 6.4, 5.8, pal["S"])
+    draw_ellipse(c, 11.4, 11.5, 5.0, 4.0, pal["s"])
+    # Chunky boulder fists on sides
+    draw_ellipse(c, 4.8, 14.2, 2.4, 3.0, pal["S"])
+    draw_ellipse(c, 4.5, 13.3, 1.6, 1.8, pal["s"])
+    draw_ellipse(c, 19.2, 14.2, 2.4, 3.0, pal["S"])
+    draw_ellipse(c, 18.9, 13.3, 1.6, 1.8, pal["s"])
+    # Bright lime moss tufts on head & shoulder
+    moss = [
+        "..ggG..",
+        ".gGgGg.",
+        "G..g..G",
+    ]
+    draw_grid(moss, pal, c, ox=8, oy=5)
+    px(c, 4, 11, pal["g"])
+    px(c, 5, 11, pal["G"])
+    px(c, 18, 11, pal["g"])
+    # Rock rune crack on chest
+    px(c, 12, 14, pal["d"])
+    px(c, 11, 15, pal["a"])
+    px(c, 12, 15, pal["A"])
+    px(c, 13, 15, pal["r"])
+    px(c, 12, 16, pal["d"])
+    # Glowing amber eyes under chunky stone brow
+    for x in (8, 9, 10, 13, 14, 15):
+        px(c, x, 10, pal["d"])
+    px(c, 9, 11, pal["A"])
+    px(c, 10, 11, pal["a"])
+    px(c, 13, 11, pal["a"])
+    px(c, 14, 11, pal["A"])
+    return upscale(add_outline(c), 4)
+
+
+def build_cata_bloodmoon() -> Image.Image:
+    """Mischievous glowing crimson crescent moon with tiny bat sparks."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#fff0f3"),
+        "p": hex_rgba("#ff8fa3"),
+        "r": hex_rgba("#ff3358"),
+        "R": hex_rgba("#c9143e"),
+        "d": hex_rgba("#6e0b2b"),
+        "Y": hex_rgba("#ffe44d"),
+        "k": hex_rgba("#1b1429"),
+    }
+    c = create_canvas(24, 24)
+    # Build glowing crimson crescent via circle minus offset circle
+    for y in range(24):
+        for x in range(24):
+            d_outer = math.hypot(x + 0.5 - 11.2, y + 0.5 - 12.0)
+            d_cut = math.hypot(x + 0.5 - 14.8, y + 0.5 - 10.6)
+            if d_outer <= 7.8 and d_cut >= 5.6:
+                if d_outer < 4.5:
+                    px(c, x, y, pal["p"])
+                elif d_outer < 6.4:
+                    px(c, x, y, pal["r"])
+                else:
+                    px(c, x, y, pal["R"])
+    # Specular crescent edge glow
+    px(c, 6, 8, pal["W"])
+    px(c, 5, 10, pal["p"])
+    px(c, 6, 15, pal["p"])
+    # Mischievous glowing golden slit eye!
+    px(c, 8, 12, pal["Y"])
+    px(c, 9, 12, pal["Y"])
+    px(c, 9, 13, pal["d"])
+    px(c, 8, 13, pal["Y"])
+    # Tiny flying bat silhouette & crimson ember sparks
+    bat = [
+        "R.R.R",
+        ".pRp.",
+    ]
+    draw_grid(bat, pal, c, ox=15, oy=6)
+    sparkle(c, 18, 13, pal["W"], pal["r"], big=False)
+    px(c, 14, 16, pal["Y"])
+    return upscale(add_outline(c), 4)
+
+
+def build_cata_eclipse() -> Image.Image:
+    """Violet-gold ring eclipse with peeking shadowy eyes."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#ffffff"),
+        "Y": hex_rgba("#ffe44d"),
+        "y": hex_rgba("#ff9f2e"),
+        "v": hex_rgba("#d96bff"),
+        "V": hex_rgba("#8a2be2"),
+        "k": hex_rgba("#1b0e2e"),
+        "c": hex_rgba("#6fffe9"),
+    }
+    c = create_canvas(24, 24)
+    # Outer violet corona flares
+    for x, y in ((12, 3), (12, 20), (3, 12), (20, 12), (5, 5), (18, 5), (5, 18), (18, 18)):
+        px(c, x, y, pal["v"])
+    # Golden solar corona ring
+    draw_ellipse(c, 12.0, 12.0, 8.2, 8.2, pal["V"])
+    draw_ellipse(c, 12.0, 12.0, 7.2, 7.2, pal["y"])
+    draw_ellipse(c, 12.0, 12.0, 6.4, 6.4, pal["Y"])
+    # Dark eclipse moon disc inside
+    draw_ellipse(c, 12.0, 12.0, 5.2, 5.2, pal["k"])
+    # Cheeky peeking shadowy glowing eyes!
+    px(c, 9, 11, pal["Y"])
+    px(c, 10, 11, pal["W"])
+    px(c, 10, 12, pal["y"])
+    px(c, 14, 11, pal["W"])
+    px(c, 15, 11, pal["Y"])
+    px(c, 14, 12, pal["y"])
+    # Diamond ring flare on upper-right rim!
+    sparkle(c, 17, 7, pal["W"], pal["c"], big=True)
+    return upscale(add_outline(c), 4)
+
+
+def build_cata_gilded() -> Image.Image:
+    """Sparkling golden sun-coin showering gold droplets."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#ffffff"),
+        "Y": hex_rgba("#fff08a"),
+        "y": hex_rgba("#ffc938"),
+        "a": hex_rgba("#e08b19"),
+        "A": hex_rgba("#9c520d"),
+    }
+    c = create_canvas(24, 24)
+    # Radiant sun rays around coin
+    for rx, ry in ((12, 2), (12, 3), (4, 10), (3, 10), (19, 10), (20, 10), (6, 4), (17, 4)):
+        px(c, rx, ry, pal["Y"])
+    # Plump golden sun-coin medallion
+    draw_ellipse(c, 12.0, 10.6, 6.6, 6.4, pal["A"])
+    draw_ellipse(c, 12.0, 10.4, 5.8, 5.6, pal["a"])
+    draw_ellipse(c, 12.0, 10.2, 4.9, 4.7, pal["y"])
+    draw_ellipse(c, 12.0, 9.8, 3.8, 3.6, pal["Y"])
+    # Raised inner star/diamond emblem
+    px(c, 12, 8, pal["W"])
+    px(c, 11, 10, pal["a"])
+    px(c, 12, 10, pal["W"])
+    px(c, 13, 10, pal["a"])
+    px(c, 12, 12, pal["a"])
+    # Showering gold droplets / mini coins falling down!
+    for dx, dy in ((7, 17), (10, 19), (14, 18), (17, 17), (12, 20)):
+        px(c, dx, dy, pal["y"])
+        px(c, dx, dy - 1, pal["Y"])
+    sparkle(c, 18, 6, pal["W"], pal["Y"], big=False)
+    sparkle(c, 5, 13, pal["W"], pal["Y"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_cata_tempest() -> Image.Image:
+    """Swirling magenta-cyan lightning storm cloud."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#ffffff"),
+        "c": hex_rgba("#5ef2ff"),
+        "C": hex_rgba("#1bb8e0"),
+        "m": hex_rgba("#ff6ef0"),
+        "M": hex_rgba("#b832e0"),
+        "d": hex_rgba("#562285"),
+        "v": hex_rgba("#2f1a5e"),
+        "Y": hex_rgba("#ffe44d"),
+    }
+    c = create_canvas(24, 24)
+    # Fluffy swirling storm cloud puffs
+    draw_ellipse(c, 12.0, 8.6, 5.2, 4.0, pal["M"])
+    draw_ellipse(c, 7.6, 10.6, 3.8, 3.2, pal["d"])
+    draw_ellipse(c, 16.4, 10.6, 3.8, 3.2, pal["d"])
+    draw_ellipse(c, 12.0, 11.4, 6.8, 2.8, pal["v"])
+    # Bright swirl highlight along cloud top
+    draw_ellipse(c, 10.6, 7.4, 3.2, 1.8, pal["m"])
+    px(c, 14, 8, pal["c"])
+    px(c, 15, 9, pal["C"])
+    # Jagged glowing cyan lightning bolt (center)
+    bolt = [
+        "..CW",
+        ".cW.",
+        "cWWc",
+        "..c.",
+        ".cW.",
+        "W...",
+    ]
+    draw_grid(bolt, pal, c, ox=9, oy=13)
+    # Smaller golden-magenta bolt (right)
+    bolt_r = [
+        ".Y",
+        "Ym",
+        "Y.",
+    ]
+    draw_grid(bolt_r, pal, c, ox=16, oy=14)
+    sparkle(c, 5, 6, pal["W"], pal["c"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_fx_fog_cloud() -> Image.Image:
+    """Fluffy cartoon lavender-indigo mystery fog cloud with tiny '?' sparkle."""
+    pal = {
+        ".": None,
+        "l": hex_rgba("#d2c7ff"),
+        "L": hex_rgba("#8e7fd9"),
+        "i": hex_rgba("#604fb0"),
+        "d": hex_rgba("#3b2f78"),
+        "k": hex_rgba("#241952"),
+        "Y": hex_rgba("#ffe44d"),
+        "y": hex_rgba("#f5a623"),
+        "W": hex_rgba("#ffffff"),
+    }
+    c = create_canvas(24, 24)
+    # Puffy cartoon mystery cloud
+    draw_ellipse(c, 12.0, 12.6, 6.2, 4.8, pal["i"])
+    draw_ellipse(c, 7.2, 13.8, 3.8, 3.2, pal["i"])
+    draw_ellipse(c, 16.8, 13.8, 3.8, 3.2, pal["i"])
+    # Inner lavender shading
+    draw_ellipse(c, 12.0, 11.4, 4.8, 3.6, pal["L"])
+    draw_ellipse(c, 8.2, 12.6, 2.8, 2.2, pal["L"])
+    draw_ellipse(c, 15.8, 12.8, 2.6, 2.0, pal["L"])
+    # Top bright cloud highlights
+    draw_ellipse(c, 11.0, 9.6, 3.0, 1.5, pal["l"])
+    px(c, 7, 12, pal["l"])
+    # Crisp bottom shade
+    for x in range(7, 18):
+        px(c, x, 16, pal["d"])
+    # Crisp golden '?' mystery mark with dark shadow for instant readability!
+    qmark = [
+        ".YYY.",
+        "Yk.kY",
+        "...YY",
+        "..YYk",
+        "..yk.",
+        ".....",
+        "..Yk.",
+    ]
+    draw_grid(qmark, pal, c, ox=10, oy=9)
+    sparkle(c, 19, 6, pal["W"], pal["Y"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_fx_zk_shield() -> Image.Image:
+    """Glowing emerald-gold padlock hex shield for ZK-sealed garrisons."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#ffffff"),
+        "E": hex_rgba("#9effcf"),
+        "e": hex_rgba("#2fe694"),
+        "g": hex_rgba("#0fa66a"),
+        "d": hex_rgba("#0a6644"),
+        "Y": hex_rgba("#fff08a"),
+        "y": hex_rgba("#ffc938"),
+        "a": hex_rgba("#b8751d"),
+        "k": hex_rgba("#122620"),
+    }
+    c = create_canvas(24, 24)
+    # Chunky golden-rimmed shield silhouette
+    shield = [
+        "....yyyyyyyy....",
+        "..yyYEEEEEEYyy..",
+        ".yYEEeeeeeeEEYy.",
+        ".yYEeeeeeeeeEYy.",
+        ".yYEeeeeeeeeEYy.",
+        ".yYeeeggggeeEYy.",
+        ".yYeeeggggeeEYy.",
+        "..yYeeggggeEYy..",
+        "..ayeggggggeya..",
+        "...ayeggggeya...",
+        "....aygggdya....",
+        ".....ayddya.....",
+        "......ayya......",
+        ".......aa.......",
+    ]
+    draw_grid(shield, pal, c, ox=4, oy=5)
+    # Crisp golden padlock icon emblazoned in center!
+    lock = [
+        ".YY.",
+        "Y..Y",
+        "YYYY",
+        "YkkY",
+        "Yyky",
+        "aYYa",
+    ]
+    draw_grid(lock, pal, c, ox=10, oy=8)
+    sparkle(c, 6, 6, pal["W"], pal["E"], big=False)
+    sparkle(c, 18, 13, pal["W"], pal["Y"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_badge_oathbreaker() -> Image.Image:
+    """Cheeky cracked golden treaty scroll pierced by a tiny crimson dagger."""
+    pal = {
+        ".": None,
+        "P": hex_rgba("#fff0bd"),
+        "p": hex_rgba("#e6c97a"),
+        "s": hex_rgba("#b58f43"),
+        "r": hex_rgba("#ff4d63"),
+        "R": hex_rgba("#bd1e38"),
+        "W": hex_rgba("#ffffff"),
+        "b": hex_rgba("#dce8f2"),
+        "B": hex_rgba("#8fa3b8"),
+        "Y": hex_rgba("#ffe44d"),
+        "k": hex_rgba("#3a222b"),
+    }
+    c = create_canvas(24, 24)
+    # Rolled parchment treaty scroll with zig-zag crack!
+    scroll = [
+        "ssPPPPPPPPss",
+        ".pPPPPkPPPp.",
+        ".pPPPkPPPPp.",
+        ".pPPkPPrRpp.",
+        ".pPPsPRRRpp.",
+        ".pPPPkPrRpp.",
+        ".pPPPPkPPPp.",
+        ".pPPPkPPPPp.",
+        "ssppppppppss",
+    ]
+    draw_grid(scroll, pal, c, ox=5, oy=7)
+    # Crimson dagger piercing diagonally across the broken wax seal!
+    blade = [
+        "Y..",
+        ".Y.",
+        "..bW",
+        "...bW",
+        "....bW",
+        ".....bW",
+        "......r",
+    ]
+    draw_grid(blade, pal, c, ox=6, oy=6)
+    # Crossguard highlight
+    px(c, 9, 6, pal["Y"])
+    px(c, 6, 9, pal["Y"])
+    px(c, 15, 16, pal["r"])
+    px(c, 16, 17, pal["R"])
+    px(c, 17, 17, pal["r"])
+    sparkle(c, 18, 6, pal["W"], pal["r"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_badge_warband() -> Image.Image:
+    """Crossed gold war-pennant banner crest for Warbands."""
+    pal = {
+        ".": None,
+        "Y": hex_rgba("#fff08a"),
+        "y": hex_rgba("#ffc938"),
+        "a": hex_rgba("#b8751d"),
+        "b": hex_rgba("#4faeff"),
+        "B": hex_rgba("#2468d9"),
+        "r": hex_rgba("#ff4d6d"),
+        "R": hex_rgba("#b82040"),
+        "W": hex_rgba("#ffffff"),
+    }
+    c = create_canvas(24, 24)
+    # Left waving sapphire swallowtail banner
+    ban_l = [
+        "bBBb",
+        "bYBb",
+        ".bBB",
+        "..b.",
+    ]
+    draw_grid(ban_l, pal, c, ox=4, oy=6)
+    # Right waving ruby swallowtail banner
+    ban_r = [
+        "rRRr",
+        "rYRr",
+        "RRr.",
+        ".r..",
+    ]
+    draw_grid(ban_r, pal, c, ox=16, oy=6)
+    # Crossed golden spear poles!
+    for i in range(13):
+        px(c, 6 + i, 17 - i, pal["a"])
+        px(c, 6 + i, 16 - i, pal["y"])
+        px(c, 17 - i, 17 - i, pal["a"])
+        px(c, 17 - i, 16 - i, pal["y"])
+    # Golden spear tips
+    px(c, 18, 4, pal["W"])
+    px(c, 5, 4, pal["W"])
+    # Center gilded diamond war-crest
+    crest = [
+        "..YY..",
+        ".YrrY.",
+        "YrWRrY",
+        "YrrrrY",
+        ".yRRy.",
+        "..aa..",
+    ]
+    draw_grid(crest, pal, c, ox=9, oy=10)
+    sparkle(c, 12, 4, pal["W"], pal["Y"], big=False)
+    return upscale(add_outline(c), 4)
+
+
+def build_fx_swords() -> Image.Image:
+    """Crossed pixel blades with bright clash star for active battles/marches."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#ffffff"),
+        "s": hex_rgba("#dceeff"),
+        "S": hex_rgba("#8ba6c7"),
+        "d": hex_rgba("#4c6180"),
+        "Y": hex_rgba("#ffe44d"),
+        "y": hex_rgba("#d98b1e"),
+        "h": hex_rgba("#7a4424"),
+        "r": hex_rgba("#ff5e6c"),
+    }
+    c = create_canvas(24, 24)
+    # Diagonal steel blade 1 (bottom-left hilt -> top-right tip)
+    for i in range(11):
+        px(c, 6 + i, 17 - i, pal["S"])
+        px(c, 7 + i, 17 - i, pal["s"])
+        px(c, 6 + i, 16 - i, pal["W"] if i > 6 else pal["s"])
+    px(c, 18, 5, pal["W"])
+    px(c, 18, 6, pal["s"])
+    px(c, 17, 5, pal["s"])
+    # Diagonal steel blade 2 (bottom-right hilt -> top-left tip)
+    for i in range(11):
+        px(c, 17 - i, 17 - i, pal["S"])
+        px(c, 16 - i, 17 - i, pal["s"])
+        px(c, 17 - i, 16 - i, pal["W"] if i > 6 else pal["s"])
+    px(c, 5, 5, pal["W"])
+    px(c, 5, 6, pal["s"])
+    px(c, 6, 5, pal["s"])
+    # Golden crossguards & hilts
+    for gx, gy in ((6, 15), (7, 16), (8, 17), (9, 18)):
+        px(c, gx, gy, pal["Y"])
+    px(c, 5, 18, pal["h"])
+    px(c, 4, 19, pal["r"])
+    for gx, gy in ((17, 15), (16, 16), (15, 17), (14, 18)):
+        px(c, gx, gy, pal["Y"])
+    px(c, 18, 18, pal["h"])
+    px(c, 19, 19, pal["r"])
+    # Bright clash star spark right where blades cross!
+    sparkle(c, 12, 11, pal["W"], pal["Y"], big=True)
+    return upscale(add_outline(c), 4)
+
+
+def build_fx_compass() -> Image.Image:
+    """Antique-gold & cyan playful pixel cartographer compass rose (32x32->128x128)."""
+    pal = {
+        ".": None,
+        "W": hex_rgba("#ffffff"),
+        "C": hex_rgba("#99ffff"),
+        "c": hex_rgba("#38e8ff"),
+        "q": hex_rgba("#129ec4"),
+        "Y": hex_rgba("#fff08a"),
+        "y": hex_rgba("#f5be3b"),
+        "a": hex_rgba("#c4801e"),
+        "A": hex_rgba("#7a4a12"),
+        "n": hex_rgba("#273054"),
+        "N": hex_rgba("#191e38"),
+    }
+    c = create_canvas(32, 32)
+    # Subtle antique brass compass ring + dark translucent dial
+    draw_ellipse(c, 16.0, 16.0, 11.4, 11.4, pal["A"])
+    draw_ellipse(c, 16.0, 16.0, 10.6, 10.6, pal["y"])
+    draw_ellipse(c, 16.0, 16.0, 9.2, 9.2, pal["n"])
+    draw_ellipse(c, 16.0, 16.0, 7.6, 7.6, pal["N"])
+
+    # Minor diagonal compass star points (NW, NE, SW, SE)
+    for d in range(1, 7):
+        px(c, 16 - d, 16 - d, pal["a"])
+        px(c, 16 + d, 16 - d, pal["a"])
+        px(c, 16 - d, 16 + d, pal["a"])
+        px(c, 16 + d, 16 + d, pal["a"])
+        if d <= 4:
+            px(c, 15 - d, 16 - d, pal["y"])
+            px(c, 17 + d, 16 - d, pal["y"])
+            px(c, 15 - d, 16 + d, pal["y"])
+            px(c, 17 + d, 16 + d, pal["y"])
+
+    # Cardinal East / West / South gold points
+    for i in range(1, 13):
+        hw = 2 if i <= 4 else (1 if i <= 8 else 0)
+        for dx in range(-hw, hw + 1):
+            px(c, 16 + dx, 16 + i, pal["Y"] if dx < 0 else (pal["y"] if dx == 0 else pal["a"]))
+            px(c, 16 + i, 16 + dx, pal["Y"] if dx < 0 else (pal["y"] if dx == 0 else pal["a"]))
+            px(c, 16 - i, 16 + dx, pal["Y"] if dx < 0 else (pal["y"] if dx == 0 else pal["a"]))
+
+    # Iconic North pointer glowing cyan-white!
+    for i in range(1, 14):
+        hw = 2 if i <= 4 else (1 if i <= 9 else 0)
+        for dx in range(-hw, hw + 1):
+            px(c, 16 + dx, 16 - i, pal["W"] if dx < 0 else (pal["c"] if dx == 0 else pal["q"]))
+
+    # Center jewel pivot pin
+    draw_ellipse(c, 16.0, 16.0, 2.3, 2.3, pal["y"])
+    draw_ellipse(c, 16.0, 16.0, 1.3, 1.3, pal["W"])
+    # Brass tick marks on ring
+    px(c, 16, 1, pal["W"])
+    px(c, 16, 30, pal["Y"])
+    px(c, 1, 16, pal["Y"])
+    px(c, 30, 16, pal["Y"])
+    return upscale(add_outline(c), 4)
+
+
+# =============================================================================
 # 8. VALIDATION & CONTACT SHEET
 # =============================================================================
 
@@ -2096,11 +2887,55 @@ def main() -> None:
     )
     register("loot-chest", "loot", p_chest, "64x64@2x")
 
+    print("7) Building Wave 3 expansion sprites (structures, mobs, cataclysms, badges, ornaments)...")
+    for name, fn in (
+        ("struct-barracks", build_struct_barracks),
+        ("struct-watchtower", build_struct_watchtower),
+        ("struct-vault", build_struct_vault),
+    ):
+        p = OUT_DIR / f"{name}.png"
+        fn().save(p)
+        register(name, "structure", p, "24x24@4x")
+
+    for name, fn in (
+        ("mob-slime", build_mob_slime),
+        ("mob-mimic", build_mob_mimic),
+        ("mob-golem", build_mob_golem),
+    ):
+        p = OUT_DIR / f"{name}.png"
+        fn().save(p)
+        register(name, "mob", p, "24x24@4x")
+
+    for name, fn in (
+        ("cata-bloodmoon", build_cata_bloodmoon),
+        ("cata-eclipse", build_cata_eclipse),
+        ("cata-gilded", build_cata_gilded),
+        ("cata-tempest", build_cata_tempest),
+    ):
+        p = OUT_DIR / f"{name}.png"
+        fn().save(p)
+        register(name, "cataclysm", p, "24x24@4x")
+
+    for name, fn in (
+        ("fx-fog-cloud", build_fx_fog_cloud),
+        ("fx-zk-shield", build_fx_zk_shield),
+        ("badge-oathbreaker", build_badge_oathbreaker),
+        ("badge-warband", build_badge_warband),
+        ("fx-swords", build_fx_swords),
+    ):
+        p = OUT_DIR / f"{name}.png"
+        fn().save(p)
+        register(name, "badge", p, "24x24@4x")
+
+    p_compass = OUT_DIR / "fx-compass.png"
+    build_fx_compass().save(p_compass)
+    register("fx-compass", "ornament", p_compass, "32x32@4x")
+
     manifest_path = OUT_DIR / "manifest.json"
     with manifest_path.open("w", encoding="utf-8") as f:
         json.dump(
             {
-                "version": 1,
+                "version": 2,
                 "count": len(manifest),
                 "sprites": manifest,
             },

@@ -375,6 +375,28 @@ export function generateBiome(seedHex: string, q: number, r: number): Biome {
   return 'ashlands';
 }
 
+export interface BattleReport {
+  attackerName: string;
+  defenderName: string;
+  targetQ: number;
+  targetR: number;
+  isRift: boolean;
+  riftName?: string;
+  attackerSquad: Squad;
+  defenderSquad: Squad;
+  attackerPower: number;
+  defenderPower: number;
+  attackerWins: boolean;
+  trapTriggered: string | null;
+  defenderRouted: boolean;
+  critMultiplierBps: number;
+  drandRound: number;
+  deedTransferred?: number | null;
+  riftClaimed?: boolean;
+  rewardGold?: number;
+  rewardEssence?: number;
+}
+
 export interface CombatResult {
   attackerWins: boolean;
   attackerPower: number;
@@ -396,6 +418,7 @@ export function resolveCombat(params: {
   activeCataclysm: CataclysmEvent | null;
   attackerRelicBonusBps?: number;
   defenderRelicBonusBps?: number;
+  defenderDomainLinks?: number;
 }): CombatResult {
   const {
     attacker,
@@ -408,6 +431,7 @@ export function resolveCombat(params: {
     activeCataclysm,
     attackerRelicBonusBps = 0,
     defenderRelicBonusBps = 0,
+    defenderDomainLinks = 0,
   } = params;
 
   let trapTriggered: string | null = null;
@@ -457,12 +481,13 @@ export function resolveCombat(params: {
   atkPow += atkCounterBonus;
   defPow += defCounterBonus;
 
-  // Fortification & Biome bonuses (Arcanists melt forts!)
+  // Fortification, Biome & Connected Domain bonuses (Arcanists melt forts!)
   const arcanistSiegeReduction = Math.min(0.6, atkArcanistEff * 0.04);
   const fortBonus = Math.max(0, defenderKeepLevel * 0.18 * (1 - arcanistSiegeReduction));
   const biomeDefBonus = defenderBiome === 'peaks' ? 0.2 : 0;
+  const domainDefBonus = Math.min(3, Math.max(0, defenderDomainLinks)) * 0.08;
 
-  defPow *= 1 + fortBonus + biomeDefBonus + defenderRelicBonusBps / 10000;
+  defPow *= 1 + fortBonus + biomeDefBonus + domainDefBonus + defenderRelicBonusBps / 10000;
   atkPow *= 1 + attackerRelicBonusBps / 10000;
 
   // Offline / Failed-Reveal Anti-Griefing Penalty!

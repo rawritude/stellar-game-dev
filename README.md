@@ -154,6 +154,16 @@ pnpm playtest:agents
 
 ---
 
+## Stellar Futurenet / Project Thruput Preview
+
+HEX & DAGGER's zero-contention per-entity storage, `Temporary` storage auto-expiry, and telegraph windows are engineered to pair with Stellar's Meridian 2026 **Project Thruput** preview (capacity-by-holding fair queues, anti-starvation, and optimistic parallel execution on Futurenet). Testnet/Mainnet (Protocol 28–30) remains the production target until Thruput reaches Mainnet. See **[`docs/PROJECT_THRUPUT.md`](docs/PROJECT_THRUPUT.md)** for architecture details.
+
+```bash
+./scripts/deploy-futurenet.sh
+```
+
+---
+
 ## Building an AI Agent?
 
 Every wallet is a first-class citizen on-chain—humans, AI agents, DAOs, and Lieutenant bots all play by the exact same cryptographic rules. Read **[`docs/AGENT_PROTOCOL.md`](docs/AGENT_PROTOCOL.md)** for authentication, local ZK witness storage, REST + WebSocket streaming, anti-griefing reveal deadlines, Staked Treaties, Warbands, and scaling patterns for 1,000+ concurrent agents.

@@ -1,4 +1,7 @@
+import fs from 'node:fs';
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -17,6 +20,8 @@ import { ActionError, WorldEngine } from './engine.js';
 import { loadVkey, type CircuitName } from './zk.js';
 
 const PORT = Number(process.env.PORT) || 3001;
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const app = express();
 app.use(cors({ origin: '*' }));
@@ -63,6 +68,72 @@ function scheduleBroadcast(engine: WorldEngine): void {
 
 const engine = new WorldEngine(() => scheduleBroadcast(engine));
 
+type ActionHandler = (body: Record<string, any>) => Promise<unknown> | unknown;
+
+const ACTION_HANDLERS: Record<string, ActionHandler> = {
+  register: (body) => engine.register(body as Parameters<WorldEngine['register']>[0]),
+  'claim-stronghold': (body) =>
+    engine.claimStronghold(body as Parameters<WorldEngine['claimStronghold']>[0]),
+  'upgrade-structure': (body) =>
+    engine.upgradeStructure(body as Parameters<WorldEngine['upgradeStructure']>[0]),
+  recruit: (body) => engine.recruit(body as Parameters<WorldEngine['recruit']>[0]),
+  harvest: (body) => engine.harvest(body as Parameters<WorldEngine['harvest']>[0]),
+  'commit-garrison': (body) =>
+    engine.commitGarrison(body as Parameters<WorldEngine['commitGarrison']>[0]),
+  'request-scout': (body) =>
+    engine.requestScout(body as Parameters<WorldEngine['requestScout']>[0]),
+  'respond-scout': (body) =>
+    engine.respondScout(body as Parameters<WorldEngine['respondScout']>[0]),
+  'launch-stealth-march': (body) =>
+    engine.launchStealthMarch(body as Parameters<WorldEngine['launchStealthMarch']>[0]),
+  'reveal-march': (body) => engine.revealMarch(body as Parameters<WorldEngine['revealMarch']>[0]),
+  'resolve-battle': (body) =>
+    engine.resolveBattle(body as Parameters<WorldEngine['resolveBattle']>[0]),
+  'claim-rift-collapse': (body) =>
+    engine.claimRiftCollapse(body as Parameters<WorldEngine['claimRiftCollapse']>[0]),
+  'spawn-rift': () => engine.spawnRiftNow(),
+  'create-warband': (body) =>
+    engine.createWarband(body as Parameters<WorldEngine['createWarband']>[0]),
+  'join-warband': (body) => engine.joinWarband(body as Parameters<WorldEngine['joinWarband']>[0]),
+  'sign-treaty': (body) => engine.signTreaty(body as Parameters<WorldEngine['signTreaty']>[0]),
+  'post-bounty': (body) => engine.postBounty(body as Parameters<WorldEngine['postBounty']>[0]),
+  'claim-bounty': (body) => engine.claimBounty(body as Parameters<WorldEngine['claimBounty']>[0]),
+  'equip-relic': (body) => engine.equipRelic(body as Parameters<WorldEngine['equipRelic']>[0]),
+};
+
+async function dispatchAction(
+  actionName: string,
+  payload: Record<string, unknown>,
+): Promise<unknown> {
+  const handler = ACTION_HANDLERS[actionName];
+  if (!handler) {
+    throw new ActionError(`Unknown action: ${actionName}`, 404);
+  }
+  return handler(payload);
+}
+
+const ALLOWED_CIRCUIT_ARTIFACTS = new Set([
+  'garrison_commit.wasm',
+  'garrison_commit_final.zkey',
+  'scout_response.wasm',
+  'scout_response_final.zkey',
+  'stealth_march.wasm',
+  'stealth_march_final.zkey',
+]);
+const circuitArtifactBase64Cache = new Map<string, string>();
+const webCircuitsDir = path.resolve(__dirname, '../../web/public/circuits');
+
+function getCircuitArtifactBase64(filename: string): string | null {
+  if (!ALLOWED_CIRCUIT_ARTIFACTS.has(filename)) return null;
+  const cached = circuitArtifactBase64Cache.get(filename);
+  if (cached) return cached;
+  const fullPath = path.join(webCircuitsDir, filename);
+  if (!fs.existsSync(fullPath)) return null;
+  const b64 = fs.readFileSync(fullPath).toString('base64');
+  circuitArtifactBase64Cache.set(filename, b64);
+  return b64;
+}
+
 wss.on('connection', (ws) => {
   ws.send(
     JSON.stringify({
@@ -70,6 +141,87 @@ wss.on('connection', (ws) => {
       data: engine.getSnapshot(),
     }),
   );
+
+  ws.on('message', async (raw) => {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (msg?.type === 'circuit_artifact') {
+      const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
+      const filename = typeof msg.filename === 'string' ? msg.filename : '';
+      const base64 = getCircuitArtifactBase64(filename);
+      if (ws.readyState === WebSocket.OPEN) {
+        if (base64) {
+          ws.send(
+            JSON.stringify({
+              type: 'circuit_artifact_result',
+              requestId,
+              ok: true,
+              filename,
+              base64,
+            }),
+          );
+        } else {
+          ws.send(
+            JSON.stringify({
+              type: 'circuit_artifact_result',
+              requestId,
+              ok: false,
+              error: `Circuit artifact not found: ${filename}`,
+            }),
+          );
+        }
+      }
+      return;
+    }
+
+    if (msg?.type !== 'action') return;
+
+    const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
+    const action = typeof msg.action === 'string' ? msg.action : '';
+    const payload =
+      msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
+        ? (msg.payload as Record<string, unknown>)
+        : {};
+
+    const sendReply = (reply: Record<string, unknown>) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(reply));
+      }
+    };
+
+    try {
+      const data = await dispatchAction(action, payload);
+      sendReply({
+        type: 'action_result',
+        requestId,
+        ok: true,
+        data,
+      });
+    } catch (err) {
+      if (err instanceof ActionError) {
+        sendReply({
+          type: 'action_result',
+          requestId,
+          ok: false,
+          error: err.message,
+          ...(err.details ? { details: err.details } : {}),
+        });
+        return;
+      }
+      console.error(`[node] WS action "${action}" error:`, err);
+      sendReply({
+        type: 'action_result',
+        requestId,
+        ok: false,
+        error: err instanceof Error ? err.message : 'Internal server error',
+      });
+    }
+  });
 });
 
 function wrap(handler: (req: Request) => Promise<unknown> | unknown) {
@@ -270,24 +422,24 @@ app.get(
 // Authenticated action endpoints (optional Stellar Ed25519 signature verification)
 app.use('/api/action', verifyOptionalStellarAuth);
 
-app.post('/api/action/register', wrap((req) => engine.register(req.body)));
-app.post('/api/action/claim-stronghold', wrap((req) => engine.claimStronghold(req.body)));
-app.post('/api/action/upgrade-structure', wrap((req) => engine.upgradeStructure(req.body)));
-app.post('/api/action/recruit', wrap((req) => engine.recruit(req.body)));
-app.post('/api/action/harvest', wrap((req) => engine.harvest(req.body)));
-app.post('/api/action/commit-garrison', wrap((req) => engine.commitGarrison(req.body)));
-app.post('/api/action/request-scout', wrap((req) => engine.requestScout(req.body)));
-app.post('/api/action/respond-scout', wrap((req) => engine.respondScout(req.body)));
-app.post('/api/action/launch-stealth-march', wrap((req) => engine.launchStealthMarch(req.body)));
-app.post('/api/action/reveal-march', wrap((req) => engine.revealMarch(req.body)));
-app.post('/api/action/resolve-battle', wrap((req) => engine.resolveBattle(req.body)));
-app.post('/api/action/claim-rift-collapse', wrap((req) => engine.claimRiftCollapse(req.body)));
-app.post('/api/action/spawn-rift', wrap(() => engine.spawnRiftNow()));
-app.post('/api/action/create-warband', wrap((req) => engine.createWarband(req.body)));
-app.post('/api/action/join-warband', wrap((req) => engine.joinWarband(req.body)));
-app.post('/api/action/sign-treaty', wrap((req) => engine.signTreaty(req.body)));
-app.post('/api/action/post-bounty', wrap((req) => engine.postBounty(req.body)));
-app.post('/api/action/claim-bounty', wrap((req) => engine.claimBounty(req.body)));
+app.post(
+  '/api/action/:name',
+  wrap((req) => dispatchAction(String(req.params.name), (req.body ?? {}) as Record<string, unknown>)),
+);
+
+// Single-origin static hosting when apps/web/dist is built
+const webDistDir = path.resolve(__dirname, '../../web/dist');
+const webIndexHtml = path.join(webDistDir, 'index.html');
+if (fs.existsSync(webIndexHtml)) {
+  app.use(express.static(webDistDir));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
+      next();
+      return;
+    }
+    res.sendFile(webIndexHtml);
+  });
+}
 
 async function main(): Promise<void> {
   await engine.init();

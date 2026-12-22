@@ -637,6 +637,14 @@ export class HexDaggerAgent {
     return this.postAction('claim-bounty', { bountyId });
   }
 
+  async equipRelic(
+    q: number,
+    r: number,
+    tokenId: number,
+  ): Promise<{ ok: true; tile: TileState; relic: RelicNFT; snapshot: RealmSnapshot }> {
+    return this.postAction('equip-relic', { q, r, tokenId });
+  }
+
   // ==========================================================================
   // Automated Defense Watcher (ZK Scout Proofs + Siege Garrison Reveals)
   // ==========================================================================

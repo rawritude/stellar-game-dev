@@ -1,6 +1,6 @@
 {
-  "version": 1,
-  "count": 36,
+  "version": 2,
+  "count": 52,
   "sprites": {
     "portrait-vanguard": {
       "path": "/sprites/portrait-vanguard.png",
@@ -345,6 +345,150 @@
       "height": 128,
       "coverage": 0.512,
       "avgSaturation": 0.69
+    },
+    "struct-barracks": {
+      "path": "/sprites/struct-barracks.png",
+      "category": "structure",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.392,
+      "avgSaturation": 0.571
+    },
+    "struct-watchtower": {
+      "path": "/sprites/struct-watchtower.png",
+      "category": "structure",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.387,
+      "avgSaturation": 0.472
+    },
+    "struct-vault": {
+      "path": "/sprites/struct-vault.png",
+      "category": "structure",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.521,
+      "avgSaturation": 0.481
+    },
+    "mob-slime": {
+      "path": "/sprites/mob-slime.png",
+      "category": "mob",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.398,
+      "avgSaturation": 0.626
+    },
+    "mob-mimic": {
+      "path": "/sprites/mob-mimic.png",
+      "category": "mob",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.401,
+      "avgSaturation": 0.653
+    },
+    "mob-golem": {
+      "path": "/sprites/mob-golem.png",
+      "category": "mob",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.434,
+      "avgSaturation": 0.334
+    },
+    "cata-bloodmoon": {
+      "path": "/sprites/cata-bloodmoon.png",
+      "category": "cataclysm",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.323,
+      "avgSaturation": 0.668
+    },
+    "cata-eclipse": {
+      "path": "/sprites/cata-eclipse.png",
+      "category": "cataclysm",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.472,
+      "avgSaturation": 0.679
+    },
+    "cata-gilded": {
+      "path": "/sprites/cata-gilded.png",
+      "category": "cataclysm",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.418,
+      "avgSaturation": 0.631
+    },
+    "cata-tempest": {
+      "path": "/sprites/cata-tempest.png",
+      "category": "cataclysm",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.325,
+      "avgSaturation": 0.621
+    },
+    "fx-fog-cloud": {
+      "path": "/sprites/fx-fog-cloud.png",
+      "category": "badge",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.307,
+      "avgSaturation": 0.503
+    },
+    "fx-zk-shield": {
+      "path": "/sprites/fx-zk-shield.png",
+      "category": "badge",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.335,
+      "avgSaturation": 0.63
+    },
+    "badge-oathbreaker": {
+      "path": "/sprites/badge-oathbreaker.png",
+      "category": "badge",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.271,
+      "avgSaturation": 0.438
+    },
+    "badge-warband": {
+      "path": "/sprites/badge-warband.png",
+      "category": "badge",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.266,
+      "avgSaturation": 0.615
+    },
+    "fx-swords": {
+      "path": "/sprites/fx-swords.png",
+      "category": "badge",
+      "grid": "24x24@4x",
+      "width": 96,
+      "height": 96,
+      "coverage": 0.257,
+      "avgSaturation": 0.388
+    },
+    "fx-compass": {
+      "path": "/sprites/fx-compass.png",
+      "category": "ornament",
+      "grid": "32x32@4x",
+      "width": 128,
+      "height": 128,
+      "coverage": 0.486,
+      "avgSaturation": 0.644
     }
   }
 }

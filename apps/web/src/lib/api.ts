@@ -8,17 +8,179 @@ import type {
   UnitKey,
 } from '@hex-and-dagger/game-core';
 
+export interface BattleReportPayload {
+  attackerName: string;
+  defenderName: string;
+  targetQ: number;
+  targetR: number;
+  isRift?: boolean;
+  riftName?: string;
+  attackerSquad: Squad;
+  defenderSquad: Squad;
+  attackerPower: number;
+  defenderPower: number;
+  attackerWins: boolean;
+  trapTriggered?: string | null;
+  defenderRouted?: boolean;
+  critMultiplierBps?: number;
+  drandRound?: number;
+  deedTransferred?: boolean;
+  riftClaimed?: boolean;
+  rewardGold?: number;
+  rewardEssence?: number;
+}
+
 export interface ActionResponse {
   ok?: boolean;
   error?: string;
   message?: string;
   snapshot?: RealmSnapshot;
+  battleReport?: BattleReportPayload;
   march?: { id: string; marchCommitment?: string };
   marchId?: string;
   [key: string]: unknown;
 }
 
+interface PendingWsAction {
+  resolve: (data: ActionResponse) => void;
+  reject: (err: Error) => void;
+  timer: number;
+}
+
+class WsTransportError extends Error {
+  readonly isTransport = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'WsTransportError';
+  }
+}
+
+let activeWs: WebSocket | null = null;
+let wsReqCounter = 1;
+const pendingWsActions = new Map<string, PendingWsAction>();
+
+function rejectAllPendingWs(reason: string): void {
+  for (const [id, entry] of pendingWsActions.entries()) {
+    window.clearTimeout(entry.timer);
+    entry.reject(new WsTransportError(reason));
+    pendingWsActions.delete(id);
+  }
+}
+
+export function isRealmSocketOpen(): boolean {
+  return activeWs !== null && activeWs.readyState === WebSocket.OPEN;
+}
+
+export function sendWsAction(
+  actionName: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 5000,
+): Promise<ActionResponse> {
+  if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
+    return Promise.reject(new WsTransportError('WebSocket is not open'));
+  }
+
+  const requestId = `ws-${Date.now()}-${wsReqCounter++}`;
+
+  return new Promise<ActionResponse>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      pendingWsActions.delete(requestId);
+      reject(new WsTransportError(`WebSocket action "${actionName}" timed out`));
+    }, timeoutMs);
+
+    pendingWsActions.set(requestId, { resolve, reject, timer });
+
+    try {
+      activeWs!.send(
+        JSON.stringify({
+          type: 'action',
+          requestId,
+          action: actionName,
+          payload,
+        }),
+      );
+    } catch (err) {
+      window.clearTimeout(timer);
+      pendingWsActions.delete(requestId);
+      reject(
+        new WsTransportError(
+          err instanceof Error ? err.message : 'Failed to send WebSocket action',
+        ),
+      );
+    }
+  });
+}
+
+export function fetchCircuitArtifactViaWs(
+  filename: string,
+  timeoutMs = 15000,
+): Promise<Uint8Array> {
+  if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
+    return Promise.reject(new WsTransportError('WebSocket is not open'));
+  }
+
+  const requestId = `ws-art-${Date.now()}-${wsReqCounter++}`;
+
+  return new Promise<Uint8Array>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      pendingWsActions.delete(requestId);
+      reject(new WsTransportError(`WebSocket circuit artifact "${filename}" timed out`));
+    }, timeoutMs);
+
+    pendingWsActions.set(requestId, {
+      resolve: (data) => {
+        const b64 = typeof data.base64 === 'string' ? data.base64 : '';
+        if (!b64) {
+          reject(new Error(`Empty circuit artifact payload for ${filename}`));
+          return;
+        }
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        resolve(bytes);
+      },
+      reject,
+      timer,
+    });
+
+    try {
+      activeWs!.send(
+        JSON.stringify({
+          type: 'circuit_artifact',
+          requestId,
+          filename,
+        }),
+      );
+    } catch (err) {
+      window.clearTimeout(timer);
+      pendingWsActions.delete(requestId);
+      reject(
+        new WsTransportError(
+          err instanceof Error ? err.message : 'Failed to request circuit artifact via WebSocket',
+        ),
+      );
+    }
+  });
+}
+
 async function postAction(path: string, body: Record<string, unknown>): Promise<ActionResponse> {
+  const actionName = path.replace(/^\/api\/action\//, '');
+
+  // Prefer live WebSocket action transport when open (sub-10ms, zero HTTP proxy 403s)
+  if (isRealmSocketOpen()) {
+    try {
+      return await sendWsAction(actionName, body);
+    } catch (err) {
+      // If the server explicitly rejected the action (game logic error), surface it immediately.
+      if (!(err instanceof WsTransportError)) {
+        throw err;
+      }
+      // Otherwise fall back cleanly to HTTP POST (e.g. socket dropped or timed out).
+    }
+  }
+
   const res = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -152,6 +314,9 @@ export const realmApi = {
 
   claimBounty: (payload: { address: string; bountyId: string }) =>
     postAction('/api/action/claim-bounty', payload),
+
+  equipRelic: (payload: { address: string; q: number; r: number; tokenId: number }) =>
+    postAction('/api/action/equip-relic', payload),
 };
 
 export function connectRealmSocket(
@@ -168,27 +333,81 @@ export function connectRealmSocket(
     const url = `${proto}//${window.location.host}/ws`;
     try {
       ws = new WebSocket(url);
-      ws.onopen = () => onStatus(true);
+      activeWs = ws;
+
+      ws.onopen = () => {
+        if (activeWs === ws) onStatus(true);
+      };
+
       ws.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(ev.data) as { type?: string; data?: RealmSnapshot };
+          const msg = JSON.parse(ev.data) as {
+            type?: string;
+            requestId?: string;
+            ok?: boolean;
+            data?: RealmSnapshot | ActionResponse;
+            base64?: string;
+            error?: string;
+          };
+
           if (msg.type === 'snapshot' && msg.data) {
-            onSnapshot(msg.data);
+            onSnapshot(msg.data as RealmSnapshot);
+            return;
+          }
+
+          if (msg.type === 'circuit_artifact_result' && msg.requestId) {
+            const pending = pendingWsActions.get(msg.requestId);
+            if (!pending) return;
+            window.clearTimeout(pending.timer);
+            pendingWsActions.delete(msg.requestId);
+
+            if (msg.ok && msg.base64) {
+              pending.resolve({ ok: true, base64: msg.base64 } as ActionResponse);
+            } else {
+              pending.reject(new Error(msg.error || 'Failed to load circuit artifact via WebSocket'));
+            }
+            return;
+          }
+
+          if (msg.type === 'action_result' && msg.requestId) {
+            const pending = pendingWsActions.get(msg.requestId);
+            if (!pending) return;
+            window.clearTimeout(pending.timer);
+            pendingWsActions.delete(msg.requestId);
+
+            if (msg.ok) {
+              pending.resolve((msg.data ?? { ok: true }) as ActionResponse);
+            } else {
+              const errMsg = msg.error || 'WebSocket action failed';
+              // If server doesn't support this action yet, allow HTTP fallback.
+              if (/unknown action/i.test(errMsg)) {
+                pending.reject(new WsTransportError(errMsg));
+              } else {
+                pending.reject(new Error(errMsg));
+              }
+            }
           }
         } catch {
           // ignore malformed messages
         }
       };
+
       ws.onclose = () => {
-        onStatus(false);
+        if (activeWs === ws) {
+          activeWs = null;
+          onStatus(false);
+          rejectAllPendingWs('WebSocket connection closed');
+        }
         if (!closed) {
           reconnectTimer = window.setTimeout(connect, 2200);
         }
       };
+
       ws.onerror = () => {
-        onStatus(false);
+        if (activeWs === ws) onStatus(false);
       };
     } catch {
+      if (activeWs === ws) activeWs = null;
       onStatus(false);
       reconnectTimer = window.setTimeout(connect, 2500);
     }
@@ -199,6 +418,12 @@ export function connectRealmSocket(
   return () => {
     closed = true;
     if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
-    if (ws) ws.close();
+    if (ws) {
+      if (activeWs === ws) {
+        activeWs = null;
+        rejectAllPendingWs('WebSocket client disconnected');
+      }
+      ws.close();
+    }
   };
 }

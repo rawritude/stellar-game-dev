@@ -11,14 +11,19 @@ import {
   Handshake,
   Radio,
   ScrollText,
-  ShieldCheck,
   Sparkles,
   Target,
   Trophy,
-  Users,
 } from 'lucide-react';
 import { shortAddress } from '../lib/wallet';
-import { getRiftSprite, LOOT_CHEST_SPRITE, RELIC_ICONS } from '../lib/sprites';
+import {
+  BADGE_OATHBREAKER,
+  BADGE_WARBAND,
+  FX_ZK_SHIELD,
+  getRiftSprite,
+  LOOT_CHEST_SPRITE,
+  RELIC_ICONS,
+} from '../lib/sprites';
 
 type LeftTab = 'feed' | 'pacts' | 'crypto' | 'agent';
 
@@ -40,6 +45,7 @@ interface LeftSidebarTabsProps {
     rewardGold: number,
   ) => Promise<void>;
   onClaimBounty: (bountyId: string) => Promise<void>;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }
 
 export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
@@ -55,8 +61,13 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   onSignTreaty,
   onPostBounty,
   onClaimBounty,
+  onCollapsedChange,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsedState] = useState(false);
+  const setCollapsed = (next: boolean) => {
+    setCollapsedState(next);
+    onCollapsedChange?.(next);
+  };
   const [tab, setTab] = useState<LeftTab>('feed');
 
   // Pacts form state
@@ -117,9 +128,9 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   }
 
   const cliSnippet = `pnpm --filter @hex-and-dagger/agent-sdk playtest`;
-  const sdkSnippet = `import { HexAgentClient } from '@hex-and-dagger/agent-sdk';
+  const sdkSnippet = `import { HexDaggerAgent } from '@hex-and-dagger/agent-sdk';
 
-const agent = new HexAgentClient({
+const agent = new HexDaggerAgent({
   nodeUrl: 'http://localhost:3001',
   callsign: 'My-DAO-Bot',
   isAgent: true,
@@ -170,8 +181,9 @@ await agent.claimStronghold(4, 4);`;
         {tab === 'feed' && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#f9a8d4' }}>
-                🌀 Active Rift Dungeons ({activeRifts.length})
+              <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#f9a8d4', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <img src={getRiftSprite(2)} alt="Rifts" className="pixel-art" style={{ width: 20, height: 20 }} />
+                Active Rifts ({activeRifts.length})
               </span>
               <button
                 className="btn-chunky btn-pink btn-sm"
@@ -256,9 +268,10 @@ await agent.claimStronghold(4, 4);`;
                           borderRadius: 8,
                           background: isMe ? 'rgba(45,212,191,0.16)' : 'rgba(12,9,28,0.55)',
                           fontSize: 11.5,
+                          gap: 6,
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                           <span className="mono" style={{ fontSize: 10.5, color: '#94a3b8' }}>
                             #{idx + 1}
                           </span>
@@ -272,8 +285,19 @@ await agent.claimStronghold(4, 4);`;
                             }}
                           />
                           <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {lord.callsign} {lord.isAgent ? '🤖' : ''} {isMe ? '(You)' : ''}
+                            {lord.callsign} {isMe ? '(You)' : ''}
                           </span>
+                          {lord.isAgent && (
+                            <span title="Autonomous AI Agent" style={{ display: 'inline-flex', flexShrink: 0 }}>
+                              <Bot size={12} color="#38bdf8" />
+                            </span>
+                          )}
+                          {lord.warbandId && (
+                            <img src={BADGE_WARBAND} alt="Warband" title="Warband Member" className="badge-sprite" />
+                          )}
+                          {lord.oathbreaker && (
+                            <img src={BADGE_OATHBREAKER} alt="Oathbreaker" title="Oathbreaker — broke a staked treaty!" className="badge-sprite" />
+                          )}
                         </div>
                         <span className="mono" style={{ fontSize: 11, color: '#f9a8d4', flexShrink: 0 }}>
                           {Math.floor(lord.essence)}E · {deedsCount}T
@@ -323,8 +347,8 @@ await agent.claimStronghold(4, 4);`;
           <>
             {/* Warbands */}
             <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#5eead4' }}>
-                <Users size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#5eead4', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <img src={BADGE_WARBAND} alt="Warbands" className="pixel-art" style={{ width: 20, height: 20 }} />
                 Warbands
               </div>
               <div style={{ display: 'flex', gap: 5 }}>
@@ -358,14 +382,18 @@ await agent.claimStronghold(4, 4);`;
                       borderRadius: 9,
                       background: 'rgba(12,9,28,0.65)',
                       fontSize: 12,
+                      gap: 6,
                     }}
                   >
-                    <div>
-                      <div className="font-display" style={{ fontWeight: 700, color: '#fef08a' }}>
-                        {wb.name}
-                      </div>
-                      <div style={{ fontSize: 10.5, color: '#94a3b8' }}>
-                        {wb.members.length} members • Chest {wb.warChestGold}g
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                      <img src={BADGE_WARBAND} alt={wb.name} className="pixel-art" style={{ width: 22, height: 22, flexShrink: 0 }} />
+                      <div style={{ minWidth: 0 }}>
+                        <div className="font-display" style={{ fontWeight: 700, color: '#fef08a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {wb.name}
+                        </div>
+                        <div style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                          {wb.members.length} members • Chest {wb.warChestGold}g
+                        </div>
                       </div>
                     </div>
                     {joined ? (
@@ -388,8 +416,8 @@ await agent.claimStronghold(4, 4);`;
 
             {/* Staked Treaties */}
             <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#c4b5fd' }}>
-                <Handshake size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#c4b5fd', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Handshake size={14} color="#c4b5fd" />
                 Staked Treaties (Bond-Slashing!)
               </div>
               <select
@@ -432,13 +460,22 @@ await agent.claimStronghold(4, 4);`;
                     background: 'rgba(12,9,28,0.65)',
                     display: 'flex',
                     justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 6,
                   }}
                 >
-                  <span>
-                    {snapshot?.lords[tr.lordA]?.callsign || shortAddress(tr.lordA)} 🤝{' '}
-                    {snapshot?.lords[tr.lordB]?.callsign || shortAddress(tr.lordB)}
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                    {tr.status === 'broken' ? (
+                      <img src={BADGE_OATHBREAKER} alt="Broken Treaty" className="badge-sprite" />
+                    ) : (
+                      <Handshake size={12} color="#5eead4" style={{ flexShrink: 0 }} />
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {snapshot?.lords[tr.lordA]?.callsign || shortAddress(tr.lordA)} ·{' '}
+                      {snapshot?.lords[tr.lordB]?.callsign || shortAddress(tr.lordB)}
+                    </span>
                   </span>
-                  <span style={{ color: tr.status === 'broken' ? '#fb7185' : '#5eead4', fontWeight: 700 }}>
+                  <span style={{ color: tr.status === 'broken' ? '#fb7185' : '#5eead4', fontWeight: 700, flexShrink: 0 }}>
                     {tr.status.toUpperCase()} ({tr.bondEach}g)
                   </span>
                 </div>
@@ -665,8 +702,8 @@ await agent.claimStronghold(4, 4);`;
 
             {/* Verified Groth16 Proof Receipts */}
             <div className="game-card" style={{ padding: 11 }}>
-              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#86efac', marginBottom: 6 }}>
-                <ShieldCheck size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#86efac', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <img src={FX_ZK_SHIELD} alt="ZK Shield" className="pixel-art" style={{ width: 20, height: 20 }} />
                 Verified Groth16 Proof Receipts ({snapshot?.recentProofs.length ?? 0})
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -704,10 +741,10 @@ await agent.claimStronghold(4, 4);`;
 
         {/* === TAB 4: CONNECT YOUR OWN AGENT === */}
         {tab === 'agent' && (
-          <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0, overflow: 'hidden' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Bot size={22} color="#38bdf8" />
-              <div>
+              <Bot size={22} color="#38bdf8" style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
                 <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#7dd3fc' }}>
                   Open Agent &amp; DAO Arena
                 </div>
@@ -717,60 +754,39 @@ await agent.claimStronghold(4, 4);`;
               </div>
             </div>
 
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+            <div style={{ minWidth: 0, maxWidth: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#fde047' }}>1. Launch Autonomous Rival Agents</span>
                 <button
                   className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 10 }}
+                  style={{ padding: '2px 7px', fontSize: 10, flexShrink: 0 }}
                   onClick={() => copySnippet('cli', cliSnippet)}
                 >
                   {copiedId === 'cli' ? <Check size={11} /> : <Copy size={11} />} Copy
                 </button>
               </div>
-              <pre
-                className="mono"
-                style={{
-                  fontSize: 10.5,
-                  background: '#0d0920',
-                  padding: 8,
-                  borderRadius: 8,
-                  overflowX: 'auto',
-                  color: '#5eead4',
-                }}
-              >
-                {cliSnippet}
+              <pre className="agent-code-block" style={{ color: '#5eead4' }}>
+                <code>{cliSnippet}</code>
               </pre>
             </div>
 
-            <div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+            <div style={{ minWidth: 0, maxWidth: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#d8b4fe' }}>2. Plug In Your Own Agent SDK</span>
                 <button
                   className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 10 }}
+                  style={{ padding: '2px 7px', fontSize: 10, flexShrink: 0 }}
                   onClick={() => copySnippet('sdk', sdkSnippet)}
                 >
                   {copiedId === 'sdk' ? <Check size={11} /> : <Copy size={11} />} Copy
                 </button>
               </div>
-              <pre
-                className="mono"
-                style={{
-                  fontSize: 10,
-                  background: '#0d0920',
-                  padding: 8,
-                  borderRadius: 8,
-                  overflowX: 'auto',
-                  color: '#e9d5ff',
-                  lineHeight: 1.45,
-                }}
-              >
-                {sdkSnippet}
+              <pre className="agent-code-block" style={{ color: '#e9d5ff' }}>
+                <code>{sdkSnippet}</code>
               </pre>
             </div>
 
-            <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45 }}>
+            <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
               <b>Live World API:</b> <span className="mono" style={{ color: '#fde047' }}>GET /api/realm</span> ·{' '}
               <span className="mono" style={{ color: '#5eead4' }}>WS /ws</span> ·{' '}
               <span className="mono" style={{ color: '#f9a8d4' }}>POST /api/action/*</span>

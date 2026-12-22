@@ -15,17 +15,27 @@ import { shortAddress } from '../lib/wallet';
 import { sound } from '../lib/sound';
 import {
   ALL_SPRITE_URLS,
+  BADGE_OATHBREAKER,
+  BADGE_WARBAND,
   BIOME_PROPS,
+  FX_COMPASS,
+  FX_FOG_CLOUD,
+  FX_SWORDS,
+  FX_ZK_SHIELD,
   getDominantUnit,
   getKeepSprite,
+  getNeutralMobSprite,
+  getRiftMobKind,
   getRiftSprite,
   hashToUnitKey,
   LOOT_CHEST_SPRITE,
+  MOB_SPRITES,
   RELIC_ICONS,
   TRAP_ICONS,
   UNIT_PORTRAITS,
   UNIT_SPRITES,
 } from '../lib/sprites';
+import type { BattleReportPayload } from '../lib/api';
 import { Compass, Crosshair, Minus, Plus, RotateCcw } from 'lucide-react';
 
 interface HexAtlasCanvasProps {
@@ -37,16 +47,46 @@ interface HexAtlasCanvasProps {
   targetingMaxRange?: number;
   onPickTarget?: (q: number, r: number) => void;
   focusRequest: { q: number; r: number; nonce: number } | null;
+  onBattleReport?: (report: BattleReportPayload) => void;
 }
 
 const HEX_SIZE = 48;
 const SQRT3 = Math.sqrt(3);
 
+/**
+ * Balanced odd-r offset projection so the 10x10 logical grid (q,r in [0..9]x[0..9])
+ * renders as a crisp, centered rectangular hex island archipelago.
+ */
 function axialToPixel(q: number, r: number): { x: number; y: number } {
   return {
-    x: HEX_SIZE * SQRT3 * (q + r / 2),
+    x: HEX_SIZE * SQRT3 * (q + (r % 2 === 1 ? 0.5 : 0)),
     y: HEX_SIZE * 1.5 * r,
   };
+}
+
+/** Visual odd-r hex neighbors (used for connected domain road links so lines never cross faces). */
+function oddRNeighbors(q: number, r: number, gridSize = 10): Array<{ q: number; r: number }> {
+  const dirs =
+    r % 2 === 1
+      ? [
+          [1, 0],
+          [-1, 0],
+          [1, -1],
+          [0, -1],
+          [1, 1],
+          [0, 1],
+        ]
+      : [
+          [1, 0],
+          [-1, 0],
+          [0, -1],
+          [-1, -1],
+          [0, 1],
+          [-1, 1],
+        ];
+  return dirs
+    .map(([dq, dr]) => ({ q: q + dq, r: r + dr }))
+    .filter((c) => c.q >= 0 && c.q < gridSize && c.r >= 0 && c.r < gridSize);
 }
 
 function hexCorners(cx: number, cy: number, size: number): Array<{ x: number; y: number }> {
@@ -92,10 +132,11 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-// Compute geometric center of the 10x10 axial grid
+// Compute exact geometric center of the 10x10 odd-r offset rectangular grid
 function getBoardCenter(gridSize = 10) {
-  const mid = (gridSize - 1) / 2;
-  return axialToPixel(mid, mid);
+  const maxX = HEX_SIZE * SQRT3 * (gridSize - 0.5);
+  const maxY = HEX_SIZE * 1.5 * (gridSize - 1);
+  return { x: maxX / 2, y: maxY / 2 };
 }
 
 export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
@@ -107,6 +148,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   targetingMaxRange = 4,
   onPickTarget,
   focusRequest,
+  onBattleReport,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -266,10 +308,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           juice.spawnPopup(wx, wy - 24, 'REINFORCED!', '#5eead4', { size: 10 });
           sound.playRecruit();
           break;
+        case 'battle_resolved':
         case 'pvp_battle_resolved':
         case 'neutral_battle_resolved':
         case 'rift_battle_resolved': {
-          const combat = (p.combat ?? null) as {
+          const report = (p.battleReport ?? null) as BattleReportPayload | null;
+          if (report && onBattleReport) {
+            onBattleReport(report);
+          }
+          const combat = (p.combat ?? report ?? null) as {
             attackerWins?: boolean;
             trapTriggered?: string | null;
             critMultiplierBps?: number;
@@ -293,7 +340,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           const isMineDefender = Boolean(myAddress && p.defender === myAddress);
           const wonForSound = isMineDefender ? !attackerWon : attackerWon;
           const label =
-            ev.type === 'rift_battle_resolved' && attackerWon
+            (ev.type === 'rift_battle_resolved' || report?.isRift) && attackerWon
               ? 'RIFT CLAIMED!'
               : attackerWon
                 ? 'VICTORY!'
@@ -314,10 +361,26 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           sound.playRiftSpawn();
           break;
         case 'rift_guardian_surge':
-          juice.spawnBurst(wx, wy, 'clash', 14);
-          juice.spawnPopup(wx, wy - 26, 'SURGE!', '#fb7185', { size: 10 });
-          juice.triggerShake(3.5, 200);
-          sound.playTrapSpring();
+        case 'rift_surge': {
+          const repelled = p.repelled === true;
+          if (ev.type === 'rift_surge' && repelled) {
+            const g = typeof p.rewardGold === 'number' ? Math.round(p.rewardGold) : 0;
+            juice.spawnBurst(wx, wy, 'coins', 14);
+            juice.spawnPopup(wx, wy - 28, g > 0 ? `SURGE HELD! +${g}g` : 'SURGE HELD!', '#5eead4', { size: 10 });
+            sound.playLootBurst();
+          } else {
+            juice.spawnBurst(wx, wy, 'clash', 14);
+            juice.spawnPopup(wx, wy - 26, ev.type === 'rift_surge' ? 'SURGE HIT!' : 'SURGE!', '#fb7185', { size: 10 });
+            juice.triggerShake(3.5, 200);
+            sound.playTrapSpring();
+          }
+          break;
+        }
+        case 'relic_equipped':
+          juice.spawnBurst(wx, wy, 'zk', 14);
+          juice.spawnBurst(wx, wy, 'coins', 10);
+          juice.spawnPopup(wx, wy - 30, 'RELIC EQUIPPED!', '#fde047', { size: 10.5 });
+          sound.playUpgrade();
           break;
         case 'rift_collapse_ready':
           juice.spawnBurst(wx, wy, 'coins', 14);
@@ -350,7 +413,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           break;
       }
     }
-  }, [snapshot, myAddress]);
+  }, [snapshot, myAddress, onBattleReport]);
 
   // Keep latest props accessible inside animation loop
   const stateRef = useRef({
@@ -374,13 +437,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const rect = canvas.getBoundingClientRect();
     const gridSize = stateRef.current.snapshot?.gridSize ?? 10;
     const center = getBoardCenter(gridSize);
-    const fitZoom = Math.min(
-      1.05,
-      Math.max(0.55, Math.min((rect.width - 280) / 1180, (rect.height - 150) / 860)),
-    );
+    // Odd-r 10x10 island bounds are ~880px wide x ~740px tall; fit cleanly between sidebars when desktop-sized
+    const sideReserve = rect.width >= 1180 ? 740 : rect.width >= 900 ? 640 : 80;
+    const availW = Math.max(360, rect.width - sideReserve);
+    const availH = Math.max(320, rect.height - 190);
+    const fitZoom = Math.min(1.08, Math.max(0.46, Math.min(availW / 910, availH / 760)));
     camRef.current = {
-      x: rect.width / 2 - center.x * fitZoom,
-      y: rect.height / 2 - center.y * fitZoom + 18,
+      x: rect.width / 2 - center.x * fitZoom + (rect.width >= 1180 ? -16 : 0),
+      y: rect.height / 2 - center.y * fitZoom + 14,
       zoom: fitZoom,
       initialized: true,
     };
@@ -499,31 +563,123 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       ctx.restore();
     };
 
-    const drawCartoonCloudFog = (cx: number, cy: number, t: number, seed: number) => {
-      const drift = Math.sin(t * 1.8 + seed) * 3.5;
+    const drawFogCloud = (cx: number, cy: number, t: number, seed: number) => {
+      const driftX = Math.sin(t * 1.45 + seed) * 4.5;
+      const driftY = Math.cos(t * 1.1 + seed * 0.7) * 1.8;
+      const fogImg = getImg(FX_FOG_CLOUD);
       ctx.save();
-      ctx.fillStyle = 'rgba(232, 222, 255, 0.85)';
-      ctx.strokeStyle = '#1b1438';
-      ctx.lineWidth = 2;
-      const puffs = [
-        { x: cx - 14 + drift, y: cy + 13, r: 9 },
-        { x: cx - 3 + drift * 0.8, y: cy + 16, r: 10 },
-        { x: cx + 10 + drift, y: cy + 13, r: 9 },
-        { x: cx + 18 - drift * 0.6, y: cy + 6, r: 7 },
-      ];
-      for (const p of puffs) {
+      ctx.imageSmoothingEnabled = false;
+      if (fogImg) {
+        ctx.globalAlpha = 0.92;
+        ctx.drawImage(fogImg, cx - 22 + driftX, cy - 10 + driftY, 44, 44);
+      } else {
+        ctx.fillStyle = 'rgba(232, 222, 255, 0.85)';
+        ctx.strokeStyle = '#1b1438';
+        ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.arc(cx + driftX, cy + 12 + driftY, 12, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
-      // Little sparkling ZK lock dot
-      ctx.fillStyle = '#a855f7';
-      ctx.beginPath();
-      ctx.arc(cx + drift * 0.5, cy + 14, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(cx + drift * 0.5 - 1.5, cy + 12.5, 3, 3);
+      ctx.restore();
+    };
+
+    const drawOceanWaves = (w: number, h: number, t: number) => {
+      // Deep twilight sea gradient
+      const grad = ctx.createRadialGradient(w * 0.5, h * 0.48, 80, w * 0.5, h * 0.5, Math.max(w, h) * 0.7);
+      grad.addColorStop(0, '#1e355b');
+      grad.addColorStop(0.55, '#171d40');
+      grad.addColorStop(1, '#0d0a1f');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Animated pixel sea wave crests drifting gently
+      ctx.save();
+      const rowStep = 46;
+      const colStep = 92;
+      for (let ry = 18; ry < h + rowStep; ry += rowStep) {
+        const rowShift = ((ry / rowStep) % 2) * (colStep * 0.5);
+        for (let rx = -colStep; rx < w + colStep; rx += colStep) {
+          const phase = rx * 0.02 + ry * 0.04;
+          const wx = rx + rowShift + Math.sin(t * 0.8 + phase) * 14;
+          const wy = ry + Math.cos(t * 1.15 + phase) * 2.5;
+          const shimmer = 0.14 + 0.14 * Math.sin(t * 1.8 + phase * 1.7);
+          ctx.fillStyle = `rgba(94, 234, 212, ${shimmer})`;
+          // Crisp 3-step pixel wave crest
+          ctx.fillRect(Math.round(wx), Math.round(wy), 12, 2);
+          ctx.fillRect(Math.round(wx + 12), Math.round(wy - 2), 8, 2);
+          ctx.fillRect(Math.round(wx + 20), Math.round(wy), 10, 2);
+        }
+      }
+
+      // Twinkling distant sea stars
+      for (let i = 0; i < 32; i++) {
+        const sx = (((i * 197 + 43) % 1000) / 1000) * w;
+        const sy = (((i * 311 + 89) % 1000) / 1000) * h;
+        const twinkle = 0.16 + 0.44 * (0.5 + 0.5 * Math.sin(t * 1.9 + i * 1.3));
+        ctx.fillStyle = i % 3 === 0 ? `rgba(251, 191, 36, ${twinkle})` : `rgba(196, 181, 253, ${twinkle})`;
+        const sz = i % 4 === 0 ? 3 : 2;
+        ctx.fillRect(Math.round(sx), Math.round(sy), sz, sz);
+      }
+      ctx.restore();
+    };
+
+    const drawCataclysmAtmosphere = (
+      kind: NonNullable<RealmSnapshot['activeCataclysm']>['kind'],
+      w: number,
+      h: number,
+      t: number,
+    ) => {
+      ctx.save();
+      if (kind === 'eclipse_veil') {
+        // Gentle violet veil wash + drifting shadow motes
+        ctx.fillStyle = 'rgba(88, 28, 135, 0.12)';
+        ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 28; i++) {
+          const px = (((i * 173 + t * 18) % (w + 40)) + (w + 40)) % (w + 40) - 20;
+          const py = ((i * 251 + Math.sin(t + i) * 35) % h + h) % h;
+          const a = 0.25 + 0.35 * Math.sin(t * 2 + i);
+          ctx.fillStyle = `rgba(216, 180, 254, ${a})`;
+          const sz = i % 3 === 0 ? 4 : 3;
+          ctx.fillRect(Math.round(px), Math.round(py), sz, sz);
+        }
+      } else if (kind === 'gilded_tide') {
+        // Sparkling rising gold dust
+        ctx.fillStyle = 'rgba(251, 191, 36, 0.06)';
+        ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 30; i++) {
+          const px = ((i * 199 + Math.sin(t * 1.2 + i) * 22) % w + w) % w;
+          const py = ((i * 277 - t * (16 + (i % 4) * 5)) % h + h) % h;
+          const glint = 0.3 + 0.6 * Math.abs(Math.sin(t * 3.1 + i));
+          ctx.fillStyle = i % 2 === 0 ? `rgba(254, 240, 138, ${glint})` : `rgba(251, 191, 36, ${glint})`;
+          ctx.fillRect(Math.round(px), Math.round(py), 3, 3);
+        }
+      } else if (kind === 'blood_moon') {
+        // Crimson moon ember flecks
+        ctx.fillStyle = 'rgba(190, 18, 60, 0.1)';
+        ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 30; i++) {
+          const px = ((i * 163 + t * 14) % w + w) % w;
+          const py = ((i * 239 - t * (20 + (i % 5) * 4)) % h + h) % h;
+          const glow = 0.3 + 0.55 * Math.sin(t * 3.6 + i);
+          ctx.fillStyle = i % 3 === 0 ? `rgba(251, 146, 60, ${glow})` : `rgba(251, 113, 133, ${glow})`;
+          ctx.fillRect(Math.round(px), Math.round(py), 3, 3);
+        }
+      } else if (kind === 'rift_tempest') {
+        // Crackling cyan-magenta sparks
+        ctx.fillStyle = 'rgba(14, 116, 144, 0.08)';
+        ctx.fillRect(0, 0, w, h);
+        for (let i = 0; i < 24; i++) {
+          const px = ((i * 227 + t * 28) % w + w) % w;
+          const py = ((i * 181 + Math.sin(t * 4 + i) * 30) % h + h) % h;
+          const flash = Math.sin(t * 9 + i * 2.1);
+          if (flash > 0.35) {
+            ctx.fillStyle = i % 2 === 0 ? 'rgba(103, 232, 249, 0.78)' : 'rgba(244, 114, 182, 0.78)';
+            ctx.fillRect(Math.round(px), Math.round(py), 4, 2);
+            ctx.fillRect(Math.round(px + 2), Math.round(py - 2), 2, 4);
+          }
+        }
+      }
       ctx.restore();
     };
 
@@ -538,17 +694,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       const rect = canvas.getBoundingClientRect();
       ctx.clearRect(0, 0, rect.width, rect.height);
 
-      // Playful starry twilight ocean backdrop
-      ctx.save();
-      for (let i = 0; i < 38; i++) {
-        const sx = ((i * 197 + 43) % 1000) / 1000 * rect.width;
-        const sy = ((i * 311 + 89) % 1000) / 1000 * rect.height;
-        const twinkle = 0.2 + 0.5 * (0.5 + 0.5 * Math.sin(t * 1.9 + i * 1.3));
-        ctx.fillStyle = i % 3 === 0 ? `rgba(251, 191, 36, ${twinkle})` : `rgba(196, 181, 253, ${twinkle})`;
-        const sz = i % 4 === 0 ? 3 : 2;
-        ctx.fillRect(sx, sy, sz, sz);
-      }
-      ctx.restore();
+      // Playful animated twilight ocean waves
+      drawOceanWaves(rect.width, rect.height, t);
 
       const {
         snapshot: snap,
@@ -579,9 +726,28 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           riftByCoord.set(`${rf.q},${rf.r}`, rf);
         }
       }
+      const tileByCoord = new Map<string, TileState>();
+      for (const tile of snap.tiles) {
+        tileByCoord.set(`${tile.q},${tile.r}`, tile);
+      }
 
       // Sort tiles top-to-bottom so 3D cliff bevels layer cleanly
       const sortedTiles = [...snap.tiles].sort((a, b) => a.r - b.r || a.q - b.q);
+
+      // 0) Coastal shallow-water hex shoreline bevel & animated lapping pixel foam under the island
+      const foamPulse = 3 + Math.sin(t * 2.2) * 2.2;
+      for (const tile of sortedTiles) {
+        const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        traceHex(ctx, cx, cy + 9, HEX_SIZE + 11 + foamPulse);
+        ctx.fillStyle = 'rgba(45, 212, 191, 0.14)';
+        ctx.fill();
+      }
+      for (const tile of sortedTiles) {
+        const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        traceHex(ctx, cx, cy + 8, HEX_SIZE + 4.5);
+        ctx.fillStyle = 'rgba(103, 232, 249, 0.24)';
+        ctx.fill();
+      }
 
       // 1) Draw all hex tiles + biome decorations + ownership borders
       for (const tile of sortedTiles) {
@@ -674,7 +840,44 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
-      // 2) Draw Structures, Rifts, Relics, Animated Defenders, Fog-of-War, and Badges on top
+      // 1.5) Connected Domain Road Links between visually adjacent tiles owned by the same Lord!
+      const drawnEdges = new Set<string>();
+      for (const tile of sortedTiles) {
+        if (!tile.owner) continue;
+        const owner = snap.lords[tile.owner];
+        if (!owner) continue;
+        const p1 = axialToPixel(tile.q, tile.r);
+        for (const n of oddRNeighbors(tile.q, tile.r, snap.gridSize)) {
+          const neighbor = tileByCoord.get(`${n.q},${n.r}`);
+          if (!neighbor || neighbor.owner !== tile.owner) continue;
+          const kA = `${tile.q},${tile.r}`;
+          const kB = `${n.q},${n.r}`;
+          const edgeKey = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+          if (drawnEdges.has(edgeKey)) continue;
+          drawnEdges.add(edgeKey);
+          const p2 = axialToPixel(n.q, n.r);
+
+          ctx.save();
+          ctx.beginPath();
+          ctx.moveTo(p1.x, p1.y);
+          ctx.lineTo(p2.x, p2.y);
+          ctx.strokeStyle = 'rgba(14, 10, 32, 0.72)';
+          ctx.lineWidth = 7.5;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+
+          ctx.setLineDash([7, 5]);
+          ctx.lineDashOffset = -t * 14;
+          ctx.strokeStyle = owner.color;
+          ctx.lineWidth = 3.4;
+          ctx.shadowColor = owner.color;
+          ctx.shadowBlur = 7;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+
+      // 2) Draw Structures, Rifts, Relics, Animated Defenders, Neutral Mobs, Fog-of-War, and Badges on top
       const relicById = new Map(snap.relics.map((rl) => [rl.tokenId, rl]));
       ctx.imageSmoothingEnabled = false;
 
@@ -785,9 +988,42 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             }
           }
 
-          // Rival cartoon fog-of-war puffs over hidden garrison!
+          // Rival ZK fog-of-war drifting cloud sprite over hidden garrison!
           if (!isMine && tile.garrisonCommitment) {
-            drawCartoonCloudFog(cx, cy, t, tile.q * 7 + tile.r);
+            drawFogCloud(cx, cy, t, tile.q * 7 + tile.r);
+          }
+
+          // Crisp ZK-sealed shield badge on fortified tiles
+          if (tile.garrisonCommitment) {
+            const zkImg = getImg(FX_ZK_SHIELD);
+            if (zkImg) {
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(zkImg, cx - 28, cy - 18, 17, 17);
+              ctx.restore();
+            }
+          }
+
+          // Warband pennant badge beside Warband Keeps
+          if (owner.warbandId) {
+            const wbImg = getImg(BADGE_WARBAND);
+            if (wbImg) {
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(wbImg, cx - 28, cy - 35, 16, 16);
+              ctx.restore();
+            }
+          }
+
+          // Oathbreaker cracked-scroll badge beside Oathbreaker Keeps
+          if (owner.oathbreaker) {
+            const obImg = getImg(BADGE_OATHBREAKER);
+            if (obImg) {
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(obImg, cx + 15, cy - 35, 16, 16);
+              ctx.restore();
+            }
           }
 
           // Keep Lv pill (bottom-left) + Threat Tier shield pill (bottom-right)
@@ -824,15 +1060,29 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           // Owner mini label on Strongholds
           if (tile.isStronghold) {
             const shortName = owner.callsign.length > 10 ? owner.callsign.slice(0, 9) + '…' : owner.callsign;
-            drawRoundedRect(ctx, cx - 32, cy - 35, 64, 15, 7);
-            ctx.fillStyle = 'rgba(16, 12, 34, 0.9)';
+            drawRoundedRect(ctx, cx - 32, cy - 36, 64, 15, 7);
+            ctx.fillStyle = 'rgba(16, 12, 34, 0.92)';
             ctx.fill();
             ctx.lineWidth = 1.6;
             ctx.strokeStyle = owner.color;
             ctx.stroke();
-            ctx.fillStyle = '#fff9f0';
+            ctx.fillStyle = isMine ? '#5eead4' : '#fff9f0';
             ctx.font = '700 9px Fredoka, sans-serif';
-            ctx.fillText(isMine ? '★ YOU' : shortName, cx, cy - 24.5);
+            ctx.fillText(isMine ? 'YOU' : shortName, cx, cy - 25.5);
+          }
+        } else if (!rift && totalSquadUnits(tile.neutralGuards) > 0) {
+          // Gently bouncing deterministic neutral mob sprite on guarded borderland hexes!
+          const mobImg = getImg(getNeutralMobSprite(tile.q, tile.r));
+          if (mobImg) {
+            const hop = idleBounce(nowMs, tilePhase + 0.5) * 2.8;
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.fillStyle = 'rgba(12, 8, 28, 0.34)';
+            ctx.beginPath();
+            ctx.ellipse(cx + 12, cy + 19, 9, 3.5, 0, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.drawImage(mobImg, cx + 1, cy - 4 - hop, 24, 24);
+            ctx.restore();
           }
         }
 
@@ -898,20 +1148,33 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           }
           ctx.restore();
 
-          // Tiny animated pixel defender / guardian peeking beside the Rift!
-          const riftUnit = rift.claimer
-            ? hashToUnitKey(`${rift.claimer}:${rift.id}`)
-            : getDominantUnit(rift.guardians, 'arcanist');
-          drawAnimatedMonster(
-            riftUnit,
-            cx - 21,
-            cy + 5,
-            23,
-            tilePhase + 1.1,
-            rift.status === 'open' ? 4.8 : 3.6,
-            2.8,
-            false,
-          );
+          // Bouncing Rift Guardian Mob (Slime T1, Mimic T2, Golem T3) when unclaimed, or claimer monster sprite!
+          if (!rift.claimer) {
+            const riftMobImg = getImg(MOB_SPRITES[getRiftMobKind(rift.tier)]);
+            if (riftMobImg) {
+              const hop = idleBounce(nowMs, tilePhase + 1.1) * 3.2;
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.fillStyle = 'rgba(12, 8, 28, 0.36)';
+              ctx.beginPath();
+              ctx.ellipse(cx - 21, cy + 16, 9, 3.5, 0, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.drawImage(riftMobImg, cx - 34, cy - 8 - hop, 26, 26);
+              ctx.restore();
+            }
+          } else {
+            const claimerUnit = hashToUnitKey(`${rift.claimer}:${rift.id}`);
+            drawAnimatedMonster(
+              claimerUnit,
+              cx - 21,
+              cy + 5,
+              23,
+              tilePhase + 1.1,
+              3.8,
+              2.8,
+              false,
+            );
+          }
 
           // Gleaming Loot Chest beside claimed Rifts ready for extraction!
           if (rift.status === 'claimed') {
@@ -925,7 +1188,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             }
           }
 
-          // Tier Stars pill on top
+          // Tier Stars pill on top (zero Unicode crown emoji!)
           const stars = '★'.repeat(rift.tier);
           drawRoundedRect(ctx, cx - 26, cy - 39, 52, 14, 7);
           ctx.fillStyle = '#160f30';
@@ -937,7 +1200,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.font = '700 9.5px Fredoka, sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText(
-            rift.status === 'claimed' ? `👑 ${stars}` : `${stars} T${rift.tier}`,
+            rift.status === 'claimed' ? `HELD ${stars}` : `${stars} T${rift.tier}`,
             cx,
             cy - 29,
           );
@@ -978,6 +1241,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
       // 3) Draw Animated Stealth Marches along dashed trails with 2-frame bouncing monster sprites!
       const nowClient = Date.now();
+      const swordsImg = getImg(FX_SWORDS);
       for (const march of snap.marches) {
         if (march.status !== 'marching' && march.status !== 'awaiting_defender_reveal') continue;
         const fromPt = axialToPixel(march.fromQ, march.fromR);
@@ -1057,17 +1321,28 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             ctx.stroke();
           }
 
-          // Squad size pill below feet
-          drawRoundedRect(ctx, mx - 18, my + 12, 36, 13, 6);
+          // Squad size pill below feet with crisp fx-swords sprite!
+          drawRoundedRect(ctx, mx - 20, my + 12, 40, 14, 6);
           ctx.fillStyle = marchColor;
           ctx.fill();
           ctx.lineWidth = 1.6;
           ctx.strokeStyle = '#120d26';
           ctx.stroke();
-          ctx.fillStyle = '#120d26';
-          ctx.font = '700 8.5px Fredoka, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(`⚔${march.squadSize}`, mx, my + 21.5);
+          if (swordsImg) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(swordsImg, mx - 16, my + 13, 12, 12);
+            ctx.restore();
+            ctx.fillStyle = '#120d26';
+            ctx.font = '700 8.5px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${march.squadSize}`, mx + 6, my + 22);
+          } else {
+            ctx.fillStyle = '#120d26';
+            ctx.font = '700 8.5px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${march.squadSize}`, mx, my + 22);
+          }
 
           // Timer chip above squad
           const label =
@@ -1099,16 +1374,27 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           const oy = fromPt.y - 26;
           drawAnimatedMonster(marchUnit, ox - 20, oy - 2, 22, t * 0.2, 6.0, 3.0, false);
 
-          drawRoundedRect(ctx, ox - 10, oy - 9, 54, 18, 9);
+          drawRoundedRect(ctx, ox - 10, oy - 9, 58, 18, 9);
           ctx.fillStyle = '#be185d';
           ctx.fill();
           ctx.lineWidth = 2;
           ctx.strokeStyle = '#120d26';
           ctx.stroke();
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '700 9px Fredoka, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(`? ⚔${march.squadSize} ${secsLeft}s`, ox + 17, oy + 3);
+          if (swordsImg) {
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(swordsImg, ox - 4, oy - 6, 12, 12);
+            ctx.restore();
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 9px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`? ${march.squadSize} · ${secsLeft}s`, ox + 26, oy + 3);
+          } else {
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '700 9px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`? ${march.squadSize} ${secsLeft}s`, ox + 19, oy + 3);
+          }
         }
       }
 
@@ -1116,6 +1402,25 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       juice.render(ctx);
 
       ctx.restore();
+
+      // 5) Screen-space Cataclysm Atmospheric Weather Overlay
+      if (snap.activeCataclysm) {
+        drawCataclysmAtmosphere(snap.activeCataclysm.kind, rect.width, rect.height, t);
+      }
+
+      // 6) Playful pixel cartographer compass rose in bottom-left sea corner
+      const compassImg = getImg(FX_COMPASS);
+      if (compassImg) {
+        const compBob = Math.sin(t * 1.4) * 3;
+        const compX = rect.width >= 1180 ? 366 : 18;
+        const compY = rect.height - 96 + compBob;
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.globalAlpha = 0.88;
+        ctx.drawImage(compassImg, compX, compY, 68, 68);
+        ctx.restore();
+      }
+
       rafId = requestAnimationFrame(render);
     };
 

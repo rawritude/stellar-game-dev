@@ -15,9 +15,17 @@ import { HexAtlasCanvas } from './components/HexAtlasCanvas';
 import { HeaderHUD } from './components/HeaderHUD';
 import { LeftSidebarTabs } from './components/LeftSidebarTabs';
 import { TileDrawer } from './components/TileDrawer';
+import { BattleReportCard } from './components/BattleReportCard';
 import { ZkProvingToast, type ToastItem } from './components/ZkProvingToast';
-import { connectRealmSocket, fetchRealmSnapshot, realmApi } from './lib/api';
+import {
+  connectRealmSocket,
+  fetchRealmSnapshot,
+  isRealmSocketOpen,
+  realmApi,
+  type BattleReportPayload,
+} from './lib/api';
 import { sound } from './lib/sound';
+import { FX_SWORDS, FX_ZK_SHIELD, LOOT_CHEST_SPRITE } from './lib/sprites';
 import {
   connectFreighterWallet,
   createQuickPlayWallet,
@@ -33,7 +41,7 @@ import {
   saveGarrisonWitness,
   saveMarchWitness,
 } from './lib/zkClient';
-import { Crosshair, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Crosshair, Sparkles, X } from 'lucide-react';
 
 export function App() {
   const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
@@ -41,6 +49,14 @@ export function App() {
   const [wallet, setWallet] = useState<WalletIdentity | null>(() => loadSavedWallet());
   const [selectedCoord, setSelectedCoord] = useState<{ q: number; r: number } | null>({ q: 4, r: 4 });
   const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number } | null>(null);
+
+  // Panel layout & onboarding Quest Strip state
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [questCollapsed, setQuestCollapsed] = useState(false);
+  const [questDismissed, setQuestDismissed] = useState(false);
+
+  // Active tactical Battle Report card
+  const [activeBattleReport, setActiveBattleReport] = useState<BattleReportPayload | null>(null);
 
   // Stealth march targeting state
   const [targetingFrom, setTargetingFrom] = useState<{ q: number; r: number } | null>(null);
@@ -54,6 +70,7 @@ export function App() {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const toastIdRef = useRef(1);
   const registeredAddrRef = useRef<string | null>(null);
+  const wsHydratedRef = useRef(false);
 
   const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
     const id = toastIdRef.current++;
@@ -69,7 +86,7 @@ export function App() {
     return () => window.clearInterval(timer);
   }, []);
 
-  // Initial fetch + live WebSocket + fallback polling
+  // Initial live WebSocket hydration + delayed HTTP fallback (avoids noisy 403s when WS connects immediately)
   const refreshRealm = useCallback(async () => {
     try {
       const snap = await fetchRealmSnapshot();
@@ -80,16 +97,26 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    void refreshRealm();
     const cleanup = connectRealmSocket(
-      (snap) => setSnapshot(snap),
+      (snap) => {
+        wsHydratedRef.current = true;
+        setSnapshot(snap);
+      },
       (connected) => setWsConnected(connected),
     );
+    const initialFallbackTimer = window.setTimeout(() => {
+      if (!wsHydratedRef.current) {
+        void refreshRealm();
+      }
+    }, 1500);
     const poll = window.setInterval(() => {
-      void refreshRealm();
+      if (!isRealmSocketOpen()) {
+        void refreshRealm();
+      }
     }, 5000);
     return () => {
       cleanup();
+      window.clearTimeout(initialFallbackTimer);
       window.clearInterval(poll);
     };
   }, [refreshRealm]);
@@ -584,11 +611,29 @@ export function App() {
       const res = await realmApi.resolveBattle(payload);
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
+      if (res.battleReport) setActiveBattleReport(res.battleReport);
       sound.play('loot');
       pushToast('success', 'Battle resolved with verifiable drand randomness!');
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Resolve Battle failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEquipRelic = async (q: number, r: number, tokenId: number) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.equipRelic({ address: activeWallet.address, q, r, tokenId });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('upgrade');
+      pushToast('success', `SEP-50 Relic #${tokenId} equipped at (${q},${r})!`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Equip Relic failed');
     } finally {
       setBusy(false);
     }
@@ -732,14 +777,96 @@ export function App() {
     return snapshot.tiles.find((t) => t.q === selectedCoord.q && t.r === selectedCoord.r) ?? null;
   }, [snapshot, selectedCoord]);
 
-  const hasStronghold = useMemo(() => {
-    if (!snapshot || !wallet) return false;
-    return snapshot.tiles.some((t) => t.owner === wallet.address);
+  const myTiles = useMemo(() => {
+    if (!snapshot || !wallet) return [];
+    return snapshot.tiles.filter((t) => t.owner === wallet.address);
   }, [snapshot, wallet]);
+
+  const hasStronghold = myTiles.length > 0;
+
+  // Auto-checked 4-step purposeful onboarding Quest Strip
+  const questSteps = useMemo(() => {
+    const addr = wallet?.address ?? null;
+    const step1Done = hasStronghold;
+    const step2Done = Boolean(
+      addr &&
+        (myTiles.some((t) => {
+          const w = getGarrisonWitness(addr, t.q, t.r);
+          return Boolean(w && w.trap > 0);
+        }) ||
+          (snapshot?.recentProofs.filter((p) => p.prover === addr && p.circuit === 'garrison_commit').length ?? 0) >= 2),
+    );
+    const step3Done = Boolean(
+      addr &&
+        snapshot &&
+        (snapshot.marches.some((m) => m.attacker === addr) ||
+          snapshot.scouts.some((s) => s.attacker === addr)),
+    );
+    const myRelics = addr && snapshot ? snapshot.relics.filter((r) => r.owner === addr) : [];
+    const hasEquippedRelic = myTiles.some((t) => t.equippedRelicId !== null);
+    const myLord = addr && snapshot ? snapshot.lords[addr] : null;
+    const step4Done = Boolean(hasEquippedRelic || (myRelics.length > 0 && (myLord?.riftsClaimed ?? 0) > 0));
+
+    return [
+      {
+        num: 1,
+        label: 'Claim Keep',
+        tag: 'ZK',
+        done: step1Done,
+        onClick: () => {
+          const openTile = snapshot?.tiles.find((t) => !t.owner) ?? { q: 4, r: 4 };
+          handleFocusTile(openTile.q, openTile.r);
+        },
+      },
+      {
+        num: 2,
+        label: 'Seal Trap',
+        tag: 'ZK',
+        done: step2Done,
+        onClick: () => {
+          if (myTiles[0]) handleFocusTile(myTiles[0].q, myTiles[0].r);
+          pushToast('info', 'Open the "ZK Veil" tab on your Keep, pick a Trap, and seal your garrison!');
+        },
+      },
+      {
+        num: 3,
+        label: 'March / Scout',
+        tag: 'Fog',
+        done: step3Done,
+        onClick: () => {
+          const rival = snapshot?.tiles.find((t) => t.owner && t.owner !== addr);
+          if (rival) handleFocusTile(rival.q, rival.r);
+          else if (myTiles[0]) handleFocusTile(myTiles[0].q, myTiles[0].r);
+          pushToast('info', 'Launch a Stealth March (hidden target) or send a ZK Scout to a rival Keep!');
+        },
+      },
+      {
+        num: 4,
+        label: 'Rift & Relic',
+        tag: 'NFT',
+        done: step4Done,
+        onClick: () => {
+          const rift = snapshot?.rifts.find((r) => r.status !== 'collapsed');
+          if (rift) handleFocusTile(rift.q, rift.r);
+          else pushToast('info', 'Click "+ drand Rift" in the Rifts panel to spawn a Rift & earn SEP-50 Relics!');
+        },
+      },
+    ];
+  }, [snapshot, wallet, hasStronghold, myTiles, pushToast]);
+
+  const completedQuestCount = questSteps.filter((s) => s.done).length;
+  const activeQuestNum = questSteps.find((s) => !s.done)?.num ?? 4;
+
+  const handleBattleReport = useCallback(
+    (report: BattleReportPayload) => {
+      setActiveBattleReport(report);
+    },
+    [],
+  );
 
   return (
     <div className="app-shell">
-      {/* Full-Viewport Interactive 10x10 Pixel-Art Hex Atlas */}
+      {/* Full-Viewport Interactive 10x10 Pixel-Art Hex Archipelago */}
       <HexAtlasCanvas
         snapshot={snapshot}
         myAddress={wallet?.address ?? null}
@@ -754,6 +881,7 @@ export function App() {
           pushToast('info', `Stealth target locked: (${q},${r})!`);
         }}
         focusRequest={focusRequest}
+        onBattleReport={handleBattleReport}
       />
 
       {/* Top Playful Game HUD */}
@@ -768,31 +896,88 @@ export function App() {
         busy={busy}
       />
 
-      {/* Quick-Spawn Welcome Banner (when player doesn't own a Stronghold yet) */}
-      {!hasStronghold && !targetingFrom && (
-        <div className="welcome-banner">
-          <Sparkles size={18} color="#fef08a" style={{ flexShrink: 0 }} />
-          <span>
-            Pick any empty hex &amp; click <b>Claim Stronghold</b> to drop your Critter Keep (generates your first real BN254 Groth16 ZK garrison proof!)
-          </span>
-        </div>
-      )}
+      {/* Center Top Viewport Dock (ZERO overlap with left/right panels!) */}
+      <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''}`}>
+        {targetingFrom && (
+          <div className="targeting-banner">
+            <Crosshair size={17} style={{ flexShrink: 0 }} />
+            <span>
+              Click any glowing hex within range 4 of ({targetingFrom.q},{targetingFrom.r}) to hide your Stealth March!
+            </span>
+            <button
+              className="btn-chunky btn-slate btn-sm"
+              onClick={() => setTargetingFrom(null)}
+            >
+              <X size={13} /> Cancel
+            </button>
+          </div>
+        )}
 
-      {/* Stealth March Targeting Banner */}
-      {targetingFrom && (
-        <div className="targeting-banner">
-          <Crosshair size={18} />
-          <span>
-            Click any glowing hex within range 4 of ({targetingFrom.q},{targetingFrom.r}) to hide your Stealth March target!
-          </span>
-          <button
-            className="btn-chunky btn-slate btn-sm"
-            onClick={() => setTargetingFrom(null)}
-          >
-            <X size={13} /> Cancel
-          </button>
-        </div>
-      )}
+        {!questDismissed && !targetingFrom && completedQuestCount < 4 && (
+          <div className="quest-strip" aria-label="Realm Quest Strip">
+            <div className="quest-strip-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                <Sparkles size={14} color="#fde047" style={{ flexShrink: 0 }} />
+                <span className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fef08a' }}>
+                  Realm Quest ({completedQuestCount}/4)
+                </span>
+                <span style={{ fontSize: 10.5, color: '#99f6e4', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  Next: {questSteps.find((s) => !s.done)?.label}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                <button
+                  className="btn-chunky btn-slate btn-sm"
+                  style={{ padding: '2px 5px' }}
+                  onClick={() => setQuestCollapsed((v) => !v)}
+                  title={questCollapsed ? 'Expand Quest Steps' : 'Collapse Quest Steps'}
+                >
+                  {questCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+                </button>
+                <button
+                  className="btn-chunky btn-slate btn-sm"
+                  style={{ padding: '2px 5px' }}
+                  onClick={() => setQuestDismissed(true)}
+                  title="Dismiss Quest Strip"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+
+            {!questCollapsed && (
+              <div className="quest-steps-row">
+                {questSteps.map((step) => {
+                  const isActive = !step.done && step.num === activeQuestNum;
+                  const icon =
+                    step.num === 2 ? FX_ZK_SHIELD : step.num === 3 ? FX_SWORDS : step.num === 4 ? LOOT_CHEST_SPRITE : null;
+                  return (
+                    <button
+                      key={step.num}
+                      className={`quest-step-pill ${step.done ? 'done' : isActive ? 'active' : ''}`}
+                      onClick={step.onClick}
+                      title={`${step.num}. ${step.label} (${step.tag})`}
+                    >
+                      <span className="quest-step-num">
+                        {step.done ? <Check size={10} strokeWidth={3} /> : step.num}
+                      </span>
+                      <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, lineHeight: 1.1 }}>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {step.label}
+                        </span>
+                        <span style={{ fontSize: 9, opacity: 0.78, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          {icon && <img src={icon} alt="" className="pixel-art" style={{ width: 10, height: 10 }} />}
+                          {step.tag}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Left Compact Switcher Tabs */}
       <LeftSidebarTabs
@@ -808,6 +993,7 @@ export function App() {
         onSignTreaty={handleSignTreaty}
         onPostBounty={handlePostBounty}
         onClaimBounty={handleClaimBounty}
+        onCollapsedChange={setLeftCollapsed}
       />
 
       {/* Right Contextual Action Drawer */}
@@ -837,7 +1023,18 @@ export function App() {
         onRevealMarch={handleRevealMarch}
         onResolveBattle={handleResolveBattle}
         onClaimRiftCollapse={handleClaimRiftCollapse}
+        onEquipRelic={handleEquipRelic}
       />
+
+      {/* Dismissible Tactical Battle Report Card */}
+      {activeBattleReport && (
+        <BattleReportCard
+          report={activeBattleReport}
+          leftCollapsed={leftCollapsed}
+          onClose={() => setActiveBattleReport(null)}
+          onFocusTile={handleFocusTile}
+        />
+      )}
 
       {/* Live ZK Proving Banner & Toast Notifications */}
       <ZkProvingToast provingLabel={provingLabel} toasts={toasts} />
