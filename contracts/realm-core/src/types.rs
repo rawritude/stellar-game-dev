@@ -1,6 +1,9 @@
 use soroban_sdk::{contracterror, contractevent, contracttype, Address, BytesN, Symbol};
 
-pub const GRID_SIZE: u32 = 16;
+pub const DEFAULT_GRID_SIZE: u32 = 16;
+pub const MAX_GRID_SIZE: u32 = 32;
+pub const GRID_SIZE: u32 = DEFAULT_GRID_SIZE;
+pub const MAX_ACTIVE_TREATIES: u32 = 16;
 
 /// Structure kinds for `upgrade_structure`.
 pub const STRUCT_KEEP: u32 = 0;
@@ -102,6 +105,8 @@ pub enum RealmCoreError {
     DelveNotReady = 45,
     TreatyNotPending = 46,
     SeasonAlreadyCrowned = 47,
+    TooManyTreaties = 48,
+    InvalidGridSize = 49,
 }
 
 /// Zero-contention per-entity storage keys. No global maps or shared write locks.
@@ -180,6 +185,7 @@ impl Squad {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RealmConfig {
     pub realm_id: u32,
+    pub grid_size: u32,
     /// Speed multiplier in basis points (10_000 = 1x, 60_000 = 6x Blitz).
     pub speed_bps: u32,
     pub seed: BytesN<32>,

@@ -2328,6 +2328,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "grid_size"
+                    },
+                    "val": {
+                      "u32": 16
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "realm_id"
                     },
                     "val": {

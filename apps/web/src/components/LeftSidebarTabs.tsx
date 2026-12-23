@@ -1,19 +1,22 @@
-import React, { useMemo, useState } from 'react';
-import { RELIC_CATALOG, type Bounty, type RealmSnapshot } from '@hex-and-dagger/game-core';
+import React, { useEffect, useMemo, useState } from 'react';
+import { RELIC_CATALOG, type Bounty, type RealmSnapshot, type TileState } from '@hex-and-dagger/game-core';
 import {
   Bot,
   Check,
   ChevronLeft,
+  ChevronRight,
   Copy,
   Cpu,
   Crosshair,
   Crown,
   ExternalLink,
   Flame,
+  Globe,
   Handshake,
   Loader2,
   Radio,
   ScrollText,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -26,12 +29,17 @@ import {
 import { shortAddress } from '../lib/wallet';
 import { verifyProofLiveBrowser } from '../lib/zkClient';
 import {
+  fetchGrandLadder,
+  fetchShardLords,
   realmApi,
   type ArenaDemoAgentInfo,
   type BattleReportPayload,
   type ChronicleEntry,
   type CrownWinnerInfo,
+  type GrandLadderEntry,
   type OnChainTxReceipt,
+  type ScaledRealmSnapshot,
+  type ShardLordEntry,
 } from '../lib/api';
 import {
   BADGE_OATHBREAKER,
@@ -73,7 +81,7 @@ type RpcVerifyState = {
   ms?: number;
   error?: string;
 };
-type ExtendedRealmSnapshot = RealmSnapshot & {
+type ExtendedRealmSnapshot = ScaledRealmSnapshot & {
   crownTargetEssence?: number;
   crownWinner?: CrownWinnerInfo | null;
   seasonNumber?: number;
@@ -205,9 +213,24 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   // Pacts form state
   const [warbandName, setWarbandName] = useState('');
   const [treatyPartner, setTreatyPartner] = useState('');
+  const [treatyPartnerLabel, setTreatyPartnerLabel] = useState('');
+  const [partnerSearch, setPartnerSearch] = useState('');
+  const [partnerDropdownOpen, setPartnerDropdownOpen] = useState(false);
+  const [remotePartnerLords, setRemotePartnerLords] = useState<ShardLordEntry[] | null>(null);
+  const [partnerLoading, setPartnerLoading] = useState(false);
   const [treatyBond, setTreatyBond] = useState(50);
   const [bountyKind, setBountyKind] = useState<Bounty['kind']>('break_rift');
   const [bountyReward, setBountyReward] = useState(60);
+
+  // Rankings / Galaxy Ladder state
+  const [ladderMode, setLadderMode] = useState<'shard' | 'galaxy'>('shard');
+  const [ladderEntries, setLadderEntries] = useState<GrandLadderEntry[]>([]);
+  const [ladderTotal, setLadderTotal] = useState(0);
+  const [ladderOffset, setLadderOffset] = useState(0);
+  const [ladderSearch, setLadderSearch] = useState('');
+  const [ladderLoading, setLadderLoading] = useState(false);
+  const [ladderError, setLadderError] = useState<string | null>(null);
+  const LADDER_PAGE_SIZE = 10;
 
   // Copy feedback for Agent SDK snippets
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -218,6 +241,61 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   const [rpcVerifyStates, setRpcVerifyStates] = useState<Record<string, RpcVerifyState>>({});
   // Live deployed contracts network switcher (Testnet / Futurenet)
   const [contractNet, setContractNet] = useState<'testnet' | 'futurenet'>('testnet');
+
+  // Fetch cross-shard Galaxy Ladder when toggled on or search/page changes
+  useEffect(() => {
+    if (tab !== 'feed' || ladderMode !== 'galaxy' || collapsed) return;
+    let cancelled = false;
+    setLadderLoading(true);
+    setLadderError(null);
+    const timer = window.setTimeout(() => {
+      void fetchGrandLadder(LADDER_PAGE_SIZE, ladderOffset, ladderSearch)
+        .then((res) => {
+          if (cancelled) return;
+          setLadderEntries(res.entries);
+          setLadderTotal(res.total);
+        })
+        .catch((err) => {
+          if (cancelled) return;
+          setLadderError(err instanceof Error ? err.message : 'Galaxy Ladder unavailable');
+          setLadderEntries([]);
+          setLadderTotal(0);
+        })
+        .finally(() => {
+          if (!cancelled) setLadderLoading(false);
+        });
+    }, ladderSearch ? 220 : 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, ladderMode, collapsed, ladderOffset, ladderSearch]);
+
+  // Search paginated shard lords for the Treaties partner combobox (top 15 matches max)
+  useEffect(() => {
+    if (tab !== 'pacts' || !partnerDropdownOpen || collapsed) return;
+    const realmId = snapshot?.realmId ?? 1;
+    let cancelled = false;
+    setPartnerLoading(true);
+    const timer = window.setTimeout(() => {
+      void fetchShardLords(realmId, partnerSearch, 15, 0)
+        .then((res) => {
+          if (cancelled) return;
+          setRemotePartnerLords(res.lords.filter((l) => l.address !== myAddress).slice(0, 15));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setRemotePartnerLords(null);
+        })
+        .finally(() => {
+          if (!cancelled) setPartnerLoading(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [tab, partnerDropdownOpen, collapsed, partnerSearch, snapshot?.realmId, myAddress]);
 
   const handleVerifyProof = async (
     id: string,
@@ -276,6 +354,23 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     [snapshot],
   );
 
+  // Pre-index owned tile counts and primary Keep per lord once per snapshot (O(T) instead of O(L×T)!)
+  const { ownedCountByLord, primaryKeepByLord } = useMemo(() => {
+    const counts = new Map<string, number>();
+    const keeps = new Map<string, TileState>();
+    if (snapshot) {
+      for (const tile of snapshot.tiles) {
+        if (!tile.owner) continue;
+        counts.set(tile.owner, (counts.get(tile.owner) ?? 0) + 1);
+        const existing = keeps.get(tile.owner);
+        if (!existing || (tile.isStronghold && !existing.isStronghold)) {
+          keeps.set(tile.owner, tile);
+        }
+      }
+    }
+    return { ownedCountByLord: counts, primaryKeepByLord: keeps };
+  }, [snapshot]);
+
   const sortedLords = useMemo(() => {
     if (!snapshot) return [];
     const extSnap = snapshot as ExtendedRealmSnapshot;
@@ -289,10 +384,38 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     });
   }, [snapshot]);
 
+  const totalLordCount = useMemo(() => {
+    const ext = snapshot as ExtendedRealmSnapshot | null;
+    return Math.max(sortedLords.length, ext?.totalLordCount ?? sortedLords.length);
+  }, [snapshot, sortedLords.length]);
+
   const otherLords = useMemo(
     () => sortedLords.filter((l) => l.address !== myAddress),
     [sortedLords, myAddress],
   );
+
+  // Instant local fallback filter (capped at 15 results) merged smoothly with remote /api/lords search
+  const filteredPartnerOptions = useMemo(() => {
+    if (remotePartnerLords && remotePartnerLords.length > 0) {
+      return remotePartnerLords;
+    }
+    const q = partnerSearch.trim().toLowerCase();
+    const matches = q
+      ? otherLords.filter(
+          (l) =>
+            l.callsign.toLowerCase().includes(q) ||
+            l.address.toLowerCase().includes(q),
+        )
+      : otherLords;
+    return matches.slice(0, 15).map((l) => ({
+      address: l.address,
+      callsign: l.callsign,
+      color: l.color,
+      isAgent: l.isAgent,
+      essence: l.essence,
+      victories: l.victories,
+    }));
+  }, [remotePartnerLords, otherLords, partnerSearch]);
 
   const myDeeds = useMemo(
     () => (snapshot && myAddress ? snapshot.tiles.filter((t) => t.owner === myAddress) : []),
@@ -538,11 +661,44 @@ await agent.claimStronghold(4, 4);`;
               </div>
             )}
 
-            {/* Leaderboard */}
+            {/* Leaderboard & Galaxy Ladder */}
             <div className="game-card" style={{ padding: 10 }}>
-              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', marginBottom: 6 }}>
-                <Trophy size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
-                Realm Lords &amp; AI Agents ({sortedLords.length})
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6, flexWrap: 'wrap' }}>
+                <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Trophy size={13} />
+                  <span>Rankings</span>
+                </div>
+                <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a', fontSize: 9.5, padding: '1px 6px' }}>
+                  {ladderMode === 'shard'
+                    ? `Top ${Math.min(20, sortedLords.length)} of ${totalLordCount.toLocaleString()} Lords`
+                    : `${ladderTotal.toLocaleString()} Galactic`}
+                </span>
+              </div>
+
+              <div className="ladder-toggle" role="tablist" aria-label="Leaderboard Scope">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ladderMode === 'shard'}
+                  className={`ladder-toggle-btn ${ladderMode === 'shard' ? 'active' : ''}`}
+                  onClick={() => setLadderMode('shard')}
+                >
+                  <Trophy size={11} />
+                  <span>This Shard</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={ladderMode === 'galaxy'}
+                  className={`ladder-toggle-btn ${ladderMode === 'galaxy' ? 'active' : ''}`}
+                  onClick={() => {
+                    setLadderMode('galaxy');
+                    setLadderOffset(0);
+                  }}
+                >
+                  <Globe size={11} />
+                  <span>Galaxy Ladder</span>
+                </button>
               </div>
 
               {(() => {
@@ -597,103 +753,204 @@ await agent.claimStronghold(4, 4);`;
                 );
               })()}
 
-              {sortedLords.length === 0 ? (
-                <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Waiting for first Lord to enter…</div>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                  {sortedLords.slice(0, 7).map((lord, idx) => {
-                    const isMe = lord.address === myAddress;
-                    const extSnap = snapshot as ExtendedRealmSnapshot | null;
-                    const isCrownWinner = Boolean(extSnap?.crownWinner?.address === lord.address);
-                    const ownedTiles = snapshot?.tiles.filter((t) => t.owner === lord.address) ?? [];
-                    const deedsCount = ownedTiles.length;
-                    const primaryTile = ownedTiles.find((t) => t.isStronghold) ?? ownedTiles[0] ?? null;
-                    return (
-                      <button
-                        type="button"
-                        key={lord.address}
-                        className={`leaderboard-row ${isMe ? 'is-me' : ''}`}
-                        style={
-                          isCrownWinner
-                            ? {
-                                borderColor: 'rgba(250, 204, 21, 0.75)',
-                                background: 'linear-gradient(90deg, rgba(250,204,21,0.18) 0%, rgba(21,17,44,0.85) 100%)',
-                              }
-                            : undefined
-                        }
-                        title={
-                          primaryTile
-                            ? `Focus ${lord.callsign}'s Keep at (${primaryTile.q},${primaryTile.r})`
-                            : `${lord.callsign} has no Keep yet`
-                        }
-                        onClick={() => {
-                          if (onFocusLord) {
-                            onFocusLord(lord.address);
-                          } else if (primaryTile) {
-                            onFocusTile(primaryTile.q, primaryTile.r);
+              {ladderMode === 'shard' ? (
+                sortedLords.length === 0 ? (
+                  <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Waiting for first Lord to enter…</div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    {sortedLords.slice(0, 20).map((lord, idx) => {
+                      const isMe = lord.address === myAddress;
+                      const extSnap = snapshot as ExtendedRealmSnapshot | null;
+                      const isCrownWinner = Boolean(extSnap?.crownWinner?.address === lord.address);
+                      const deedsCount = ownedCountByLord.get(lord.address) ?? 0;
+                      const primaryTile = primaryKeepByLord.get(lord.address) ?? null;
+                      return (
+                        <button
+                          type="button"
+                          key={lord.address}
+                          className={`leaderboard-row ${isMe ? 'is-me' : ''}`}
+                          style={
+                            isCrownWinner
+                              ? {
+                                  borderColor: 'rgba(250, 204, 21, 0.75)',
+                                  background: 'linear-gradient(90deg, rgba(250,204,21,0.18) 0%, rgba(21,17,44,0.85) 100%)',
+                                }
+                              : undefined
                           }
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                          <span
-                            className="mono"
-                            style={{
-                              fontSize: 10.5,
-                              color: isCrownWinner ? '#fde047' : '#94a3b8',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 2,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {isCrownWinner && (
-                              <Crown
-                                size={12}
-                                color="#facc15"
-                                fill="#facc15"
-                                aria-label="Crown Winner"
-                                style={{ flexShrink: 0 }}
-                              />
+                          title={
+                            primaryTile
+                              ? `Focus ${lord.callsign}'s Keep at (${primaryTile.q},${primaryTile.r})`
+                              : `${lord.callsign} has no visible Keep`
+                          }
+                          onClick={() => {
+                            if (onFocusLord) {
+                              onFocusLord(lord.address);
+                            } else if (primaryTile) {
+                              onFocusTile(primaryTile.q, primaryTile.r);
+                            }
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <span
+                              className="mono"
+                              style={{
+                                fontSize: 10.5,
+                                color: isCrownWinner ? '#fde047' : '#94a3b8',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                flexShrink: 0,
+                              }}
+                            >
+                              {isCrownWinner && (
+                                <Crown
+                                  size={12}
+                                  color="#facc15"
+                                  fill="#facc15"
+                                  aria-label="Crown Winner"
+                                  style={{ flexShrink: 0 }}
+                                />
+                              )}
+                              #{idx + 1}
+                            </span>
+                            <span
+                              style={{
+                                width: 9,
+                                height: 9,
+                                borderRadius: 99,
+                                background: lord.color,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {lord.callsign} {isMe ? '(You)' : ''}
+                            </span>
+                            {lord.isAgent && (
+                              <span title="Autonomous AI Agent" style={{ display: 'inline-flex', flexShrink: 0 }}>
+                                <Bot size={12} color="#38bdf8" />
+                              </span>
                             )}
-                            #{idx + 1}
-                          </span>
-                          <span
-                            style={{
-                              width: 9,
-                              height: 9,
-                              borderRadius: 99,
-                              background: lord.color,
-                              flexShrink: 0,
-                            }}
-                          />
-                          <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {lord.callsign} {isMe ? '(You)' : ''}
-                          </span>
-                          {lord.isAgent && (
-                            <span title="Autonomous AI Agent" style={{ display: 'inline-flex', flexShrink: 0 }}>
-                              <Bot size={12} color="#38bdf8" />
+                            {lord.warbandId && (
+                              <img src={BADGE_WARBAND} alt="Warband" title="Warband Member" className="badge-sprite" />
+                            )}
+                            {lord.oathbreaker && (
+                              <img src={BADGE_OATHBREAKER} alt="Oathbreaker" title="Oathbreaker — broke a staked treaty!" className="badge-sprite" />
+                            )}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                            {primaryTile && (
+                              <span className="leaderboard-focus-hint">
+                                <Crosshair size={10} /> Focus
+                              </span>
+                            )}
+                            <span className="mono" style={{ fontSize: 11, color: '#f9a8d4' }}>
+                              {Math.floor(lord.essence)}E · {deedsCount}T
                             </span>
-                          )}
-                          {lord.warbandId && (
-                            <img src={BADGE_WARBAND} alt="Warband" title="Warband Member" className="badge-sprite" />
-                          )}
-                          {lord.oathbreaker && (
-                            <img src={BADGE_OATHBREAKER} alt="Oathbreaker" title="Oathbreaker — broke a staked treaty!" className="badge-sprite" />
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
-                          {primaryTile && (
-                            <span className="leaderboard-focus-hint">
-                              <Crosshair size={10} /> Focus
-                            </span>
-                          )}
-                          <span className="mono" style={{ fontSize: 11, color: '#f9a8d4' }}>
-                            {Math.floor(lord.essence)}E · {deedsCount}T
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div className="partner-search-wrap">
+                    <Search size={12} color="#94a3b8" className="partner-search-icon" />
+                    <input
+                      className="game-input partner-search-input"
+                      placeholder="Search all shards by callsign…"
+                      value={ladderSearch}
+                      onChange={(e) => {
+                        setLadderSearch(e.target.value);
+                        setLadderOffset(0);
+                      }}
+                    />
+                  </div>
+                  {ladderLoading ? (
+                    <div style={{ fontSize: 11.5, color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: 6, padding: '8px 4px' }}>
+                      <Loader2 size={13} className="spin-slow" color="#5eead4" />
+                      <span>Loading Galaxy Ladder…</span>
+                    </div>
+                  ) : ladderError ? (
+                    <div style={{ fontSize: 11, color: '#fda4af', padding: '6px 4px' }}>
+                      {ladderError}
+                    </div>
+                  ) : ladderEntries.length === 0 ? (
+                    <div style={{ fontSize: 11.5, color: '#94a3b8', padding: '6px 4px' }}>
+                      No matching Lords across active shards.
+                    </div>
+                  ) : (
+                    <>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        {ladderEntries.map((entry, idx) => {
+                          const isMe = entry.address === myAddress;
+                          const displayRank = entry.rank ?? ladderOffset + idx + 1;
+                          return (
+                            <div
+                              key={`${entry.address}-${entry.realmId ?? 0}`}
+                              className={`leaderboard-row ${isMe ? 'is-me' : ''}`}
+                              style={{ cursor: 'default' }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                                <span className="mono" style={{ fontSize: 10.5, color: displayRank <= 3 ? '#fde047' : '#94a3b8', flexShrink: 0 }}>
+                                  #{displayRank}
+                                </span>
+                                <span
+                                  style={{
+                                    width: 9,
+                                    height: 9,
+                                    borderRadius: 99,
+                                    background: entry.color || '#38bdf8',
+                                    flexShrink: 0,
+                                  }}
+                                />
+                                <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', lineHeight: 1.15 }}>
+                                  <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                                    <span>{entry.callsign}{isMe ? ' (You)' : ''}</span>
+                                    {entry.isAgent && <Bot size={11} color="#38bdf8" style={{ flexShrink: 0 }} />}
+                                    {Boolean(entry.crownWins && entry.crownWins > 0) && (
+                                      <Crown size={11} color="#facc15" fill="#facc15" style={{ flexShrink: 0 }} />
+                                    )}
+                                  </span>
+                                  <span style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                                    {entry.shardName || entry.realmName || (entry.realmId ? `Shard ${entry.realmId}` : 'Galaxy')}
+                                  </span>
+                                </div>
+                              </div>
+                              <span className="mono" style={{ fontSize: 10.5, color: '#f9a8d4', flexShrink: 0 }}>
+                                {Math.floor(entry.essence)}E · {entry.tiles ?? entry.deeds ?? 0}T
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                      {ladderTotal > LADDER_PAGE_SIZE && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
+                          <button
+                            type="button"
+                            className="btn-chunky btn-slate btn-sm"
+                            style={{ padding: '3px 7px', fontSize: 10 }}
+                            disabled={ladderOffset <= 0}
+                            onClick={() => setLadderOffset((prev) => Math.max(0, prev - LADDER_PAGE_SIZE))}
+                          >
+                            <ChevronLeft size={12} /> Prev
+                          </button>
+                          <span className="mono" style={{ fontSize: 10, color: '#cbd5e1' }}>
+                            {ladderOffset + 1}–{Math.min(ladderTotal, ladderOffset + ladderEntries.length)} / {ladderTotal}
                           </span>
+                          <button
+                            type="button"
+                            className="btn-chunky btn-slate btn-sm"
+                            style={{ padding: '3px 7px', fontSize: 10 }}
+                            disabled={ladderOffset + LADDER_PAGE_SIZE >= ladderTotal}
+                            onClick={() => setLadderOffset((prev) => prev + LADDER_PAGE_SIZE)}
+                          >
+                            Next <ChevronRight size={12} />
+                          </button>
                         </div>
-                      </button>
-                    );
-                  })}
+                      )}
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -885,18 +1142,98 @@ await agent.claimStronghold(4, 4);`;
                 <Handshake size={14} color="#c4b5fd" />
                 Staked Treaties (Bond-Slashing!)
               </div>
-              <select
-                className="game-select"
-                value={treatyPartner}
-                onChange={(e) => setTreatyPartner(e.target.value)}
-              >
-                <option value="">Select partner Lord…</option>
-                {otherLords.map((l) => (
-                  <option key={l.address} value={l.address}>
-                    {l.callsign} ({shortAddress(l.address)})
-                  </option>
-                ))}
-              </select>
+              <div className="partner-combobox">
+                <div className="partner-search-wrap">
+                  <Search size={12} color="#94a3b8" className="partner-search-icon" />
+                  <input
+                    className="game-input partner-search-input"
+                    placeholder="Search partner Lord by callsign or G…"
+                    value={partnerDropdownOpen ? partnerSearch : treatyPartnerLabel || partnerSearch}
+                    onFocus={() => {
+                      setPartnerDropdownOpen(true);
+                    }}
+                    onChange={(e) => {
+                      setPartnerSearch(e.target.value);
+                      setPartnerDropdownOpen(true);
+                      if (!e.target.value.trim()) {
+                        setTreatyPartner('');
+                        setTreatyPartnerLabel('');
+                      }
+                    }}
+                    onBlur={() => {
+                      window.setTimeout(() => setPartnerDropdownOpen(false), 160);
+                    }}
+                    aria-label="Search treaty partner Lord"
+                  />
+                  {(treatyPartner || partnerSearch) && (
+                    <button
+                      type="button"
+                      className="partner-clear-btn"
+                      aria-label="Clear selected partner"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setTreatyPartner('');
+                        setTreatyPartnerLabel('');
+                        setPartnerSearch('');
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+
+                {partnerDropdownOpen && (
+                  <div className="partner-dropdown" role="listbox" aria-label="Matching Lords">
+                    {partnerLoading && filteredPartnerOptions.length === 0 ? (
+                      <div className="partner-empty">
+                        <Loader2 size={12} className="spin-slow" /> Searching Lords…
+                      </div>
+                    ) : filteredPartnerOptions.length === 0 ? (
+                      <div className="partner-empty">No matching rival Lords</div>
+                    ) : (
+                      filteredPartnerOptions.slice(0, 15).map((l) => {
+                        const selected = treatyPartner === l.address;
+                        return (
+                          <button
+                            key={l.address}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            className={`partner-option ${selected ? 'active' : ''}`}
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => {
+                              setTreatyPartner(l.address);
+                              const label = `${l.callsign} (${shortAddress(l.address)})`;
+                              setTreatyPartnerLabel(label);
+                              setPartnerSearch(label);
+                              setPartnerDropdownOpen(false);
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                              <span
+                                style={{
+                                  width: 8,
+                                  height: 8,
+                                  borderRadius: 99,
+                                  background: l.color || '#38bdf8',
+                                  flexShrink: 0,
+                                }}
+                              />
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 700 }}>
+                                {l.callsign}
+                              </span>
+                              {l.isAgent && <Bot size={11} color="#38bdf8" style={{ flexShrink: 0 }} />}
+                            </span>
+                            <span className="mono" style={{ fontSize: 10, color: '#94a3b8', flexShrink: 0 }}>
+                              {shortAddress(l.address)}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+              </div>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <input
                   type="number"

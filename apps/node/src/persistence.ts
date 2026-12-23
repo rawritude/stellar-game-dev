@@ -86,6 +86,94 @@ export function saveRealmsStateAtomic(
   fs.renameSync(tmpPath, filePath);
 }
 
+interface AsyncWriteWaiter {
+  resolve: () => void;
+  reject: (err: unknown) => void;
+}
+
+interface AsyncWriteState {
+  running: boolean;
+  pendingPayload: string | null;
+  pendingWaiters: AsyncWriteWaiter[];
+}
+
+const asyncWriteStates = new Map<string, AsyncWriteState>();
+
+async function writeAtomicAsync(filePath: string, serialized: string): Promise<void> {
+  const dir = path.dirname(filePath);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmpPath = `${filePath}.tmp`;
+  try {
+    await fs.promises.writeFile(tmpPath, serialized, 'utf8');
+    await fs.promises.rename(tmpPath, filePath);
+  } catch (err) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * Non-blocking atomic persistence with single-flight coalescing per `filePath`.
+ * If a write is already in flight, intermediate payloads are replaced by the latest
+ * payload and flushed once right after the active write completes.
+ */
+export function saveRealmsStateAsync(
+  filePath: string,
+  payload: PersistedWorldFile | string,
+): Promise<void> {
+  const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  let state = asyncWriteStates.get(filePath);
+
+  if (state && state.running) {
+    state.pendingPayload = serialized;
+    return new Promise<void>((resolve, reject) => {
+      state!.pendingWaiters.push({ resolve, reject });
+    });
+  }
+
+  state = {
+    running: true,
+    pendingPayload: null,
+    pendingWaiters: [],
+  };
+  asyncWriteStates.set(filePath, state);
+
+  return new Promise<void>((resolveFirst, rejectFirst) => {
+    void (async () => {
+      let currentPayload: string | null = serialized;
+      let currentWaiters: AsyncWriteWaiter[] = [{ resolve: resolveFirst, reject: rejectFirst }];
+
+      try {
+        while (currentPayload !== null) {
+          const payloadToWrite = currentPayload;
+          const waitersToSettle = currentWaiters;
+          currentPayload = null;
+          currentWaiters = [];
+
+          try {
+            await writeAtomicAsync(filePath, payloadToWrite);
+            for (const waiter of waitersToSettle) waiter.resolve();
+          } catch (err) {
+            for (const waiter of waitersToSettle) waiter.reject(err);
+          }
+
+          if (state!.pendingPayload !== null) {
+            currentPayload = state!.pendingPayload;
+            currentWaiters = state!.pendingWaiters;
+            state!.pendingPayload = null;
+            state!.pendingWaiters = [];
+          }
+        }
+      } finally {
+        state!.running = false;
+        if (state!.pendingPayload === null && asyncWriteStates.get(filePath) === state) {
+          asyncWriteStates.delete(filePath);
+        }
+      }
+    })();
+  });
+}
+
 export function loadPersistedRealms(
   filePath: string = DEFAULT_PERSISTENCE_PATH,
 ): PersistedWorldFile | null {

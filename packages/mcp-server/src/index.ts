@@ -742,7 +742,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 // ============================================================================
-// MCP Server & 15 Tactical & On-Chain Tools
+// MCP Server & 17 Tactical & On-Chain Tools
 // ============================================================================
 
 const server = new McpServer({
@@ -772,20 +772,28 @@ server.tool(
 // 2. list_shards
 server.tool(
   'list_shards',
-  'List all live 16×16 HEX & DAGGER Realm Shards with lord counts, tile occupancy, active Rifts, and speed/stakes settings.',
+  'List all live HEX & DAGGER Realm Shards with recommendedRealmId, capacity (lordCount / softCap), tile occupancy, active Rifts, and speed/stakes settings.',
   {},
   async () => {
     try {
       const me = await ensureReady();
-      const realms = await me.listRealms();
+      const { recommendedRealmId, realms } = await me.findRecommendedShard();
       return okResult({
         ok: true,
         activeRealmId: me.realmId,
+        recommendedRealmId,
         shardCount: realms.length,
-        shards: realms.map((r) => ({
-          ...r,
-          availableTiles: Math.max(0, r.totalTiles - r.ownedTileCount),
-        })),
+        shards: realms.map((r) => {
+          const softCap = r.softCap ?? 24;
+          const isCrowded = r.isCrowded ?? r.lordCount >= softCap;
+          return {
+            ...r,
+            softCap,
+            isCrowded,
+            capacity: `${r.lordCount}/${softCap}`,
+            availableTiles: Math.max(0, r.totalTiles - r.ownedTileCount),
+          };
+        }),
       });
     } catch (err) {
       return errResult(err);
@@ -1692,10 +1700,10 @@ server.tool(
 // 16. explore_fog
 server.tool(
   'explore_fog',
-  'Scan and uncover an unexplored Dark Forest fog hex adjacent to your explored frontier (or within 4 hexes of an owned tile). Awards +3g discovery bonus (+6g for hidden Rift Dungeons).',
+  'Scan and uncover an unexplored Dark Forest fog hex adjacent to your explored frontier (or within 4 hexes of an owned tile). Awards +3g discovery bonus (+6g for hidden Rift Dungeons), reports scanEnergy / maxScanEnergy, and returns any nearby Rift echo directional hint.',
   {
-    q: z.number().int().min(0).max(15).describe('Hex axial q coordinate (0..15) to scan and uncover.'),
-    r: z.number().int().min(0).max(15).describe('Hex axial r coordinate (0..15) to scan and uncover.'),
+    q: z.number().int().min(0).max(31).describe('Hex axial q coordinate (0..31) to scan and uncover.'),
+    r: z.number().int().min(0).max(31).describe('Hex axial r coordinate (0..31) to scan and uncover.'),
     fogView: z
       .boolean()
       .optional()
@@ -1705,6 +1713,10 @@ server.tool(
     try {
       const me = await ensureReady();
       const res = await me.exploreTile(q, r, { fogView: fogView ?? false });
+      const riftEcho = res.riftEcho ?? null;
+      const riftEchoHint = riftEcho
+        ? `${riftEcho.intensity.charAt(0).toUpperCase()}${riftEcho.intensity.slice(1)} Rift hum ${riftEcho.distance} ${riftEcho.distance === 1 ? 'hex' : 'hexes'} ${riftEcho.direction}`
+        : null;
       return okResult({
         ok: true,
         q: res.q,
@@ -1712,7 +1724,57 @@ server.tool(
         newlyExplored: Boolean(res.newlyExplored),
         alreadyExplored: Boolean(res.alreadyExplored),
         bonusGold: res.bonusGold ?? 0,
+        scanEnergy: res.scanEnergy ?? null,
+        maxScanEnergy: res.maxScanEnergy ?? null,
+        ...(res.scanEnergy !== undefined && res.maxScanEnergy !== undefined
+          ? { scanEnergyDisplay: `${res.scanEnergy}/${res.maxScanEnergy}` }
+          : {}),
+        riftEcho,
+        riftEchoHint,
         discovered: res.discovered ?? null,
+      });
+    } catch (err) {
+      return errResult(err);
+    }
+  },
+);
+
+// 17. get_grand_ladder
+server.tool(
+  'get_grand_ladder',
+  'Query the cross-shard Grand Ladder (GET /api/ladder) across all active shards to inspect top rankings, Essence, Deeds, Relics, Victories, and Crown Wins across 1,000+ players and agents.',
+  {
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .optional()
+      .describe('Maximum number of ranked entries to return (default 25).'),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe('Pagination offset (default 0).'),
+    search: z
+      .string()
+      .trim()
+      .max(64)
+      .optional()
+      .describe('Optional callsign or Stellar address search filter.'),
+  },
+  async ({ limit, offset, search }) => {
+    try {
+      const me = await ensureReady();
+      const ladder = await me.getGrandLadder({
+        limit: limit ?? 25,
+        offset: offset ?? 0,
+        ...(search ? { search } : {}),
+      });
+      return okResult({
+        ok: true,
+        ...ladder,
       });
     } catch (err) {
       return errResult(err);
@@ -1738,7 +1800,7 @@ async function main(): Promise<void> {
 
   await server.connect(transport);
   logStderr(
-    `Started stdio MCP server (16 tools) | callsign="${CALLSIGN}" | wallet=${agent.address} | shard=${agent.realmId} | node=${NODE_URL}`,
+    `Started stdio MCP server (17 tools) | callsign="${CALLSIGN}" | wallet=${agent.address} | shard=${agent.realmId} | node=${NODE_URL}`,
   );
 }
 

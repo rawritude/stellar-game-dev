@@ -85,9 +85,10 @@ interface HeaderHUDProps {
   onHarvestAll: () => void;
   onOpenWalletMenu?: () => void;
   realms: RealmSummary[];
+  recommendedRealmId?: number;
   activeRealmId: number;
   onSwitchRealm: (realmId: number) => void;
-  onSpawnRealm: (name?: string, highStakes?: boolean) => Promise<void>;
+  onSpawnRealm: (name?: string, highStakes?: boolean, gridSize?: 16 | 24) => Promise<void>;
   autoReveal: boolean;
   onToggleAutoReveal: () => void;
   onChainMode: boolean;
@@ -134,6 +135,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   onImportSecret,
   onHarvestAll,
   realms,
+  recommendedRealmId,
   activeRealmId,
   onSwitchRealm,
   onSpawnRealm,
@@ -161,6 +163,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   const [showUpkeepHover, setShowUpkeepHover] = useState(false);
   const [showUpkeepPinned, setShowUpkeepPinned] = useState(false);
   const [spawnHighStakes, setSpawnHighStakes] = useState(false);
+  const [spawnGridSize, setSpawnGridSize] = useState<16 | 24>(16);
   const [spawningShard, setSpawningShard] = useState(false);
 
   // Backup / Import S... key UI state
@@ -346,7 +349,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   const handleSpawnClick = async () => {
     setSpawningShard(true);
     try {
-      await onSpawnRealm(undefined, spawnHighStakes);
+      await onSpawnRealm(undefined, spawnHighStakes, spawnGridSize);
       setShowShardPop(false);
     } finally {
       setSpawningShard(false);
@@ -401,6 +404,10 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 260, overflowY: 'auto' }}>
                 {displayedRealms.map((r) => {
                   const isActive = r.realmId === activeRealmId;
+                  const softCap = r.softCap ?? 24;
+                  const isCrowded = Boolean(r.isCrowded || r.lordCount >= softCap);
+                  const isRecommended =
+                    recommendedRealmId !== undefined && r.realmId === recommendedRealmId;
                   return (
                     <button
                       key={r.realmId}
@@ -411,10 +418,24 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                        <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: isActive ? '#5eead4' : '#f3e8ff' }}>
+                        <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: isActive ? '#5eead4' : '#f3e8ff', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {r.name}
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          {isRecommended && (
+                            <span
+                              className="badge"
+                              style={{
+                                fontSize: 9,
+                                padding: '1px 5px',
+                                background: '#0f766e',
+                                color: '#ccfbf1',
+                                borderColor: '#2dd4bf',
+                              }}
+                            >
+                              Recommended
+                            </span>
+                          )}
                           {(r.isCrowned || r.crownWinner) && (
                             <span
                               className="badge"
@@ -451,8 +472,18 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                           color: '#cbd5e1',
                         }}
                       >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                          <Users size={11} color="#7dd3fc" /> {r.lordCount}
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            color: isCrowded ? '#fda4af' : '#e0f2fe',
+                            fontWeight: isCrowded ? 700 : 500,
+                          }}
+                          title={`Shard capacity: ${r.lordCount} of ${softCap} soft cap`}
+                        >
+                          <Users size={11} color={isCrowded ? '#fb7185' : '#7dd3fc'} />
+                          {r.lordCount}/{softCap}
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
                           <Sparkles size={11} color="#f472b6" /> {r.activeRiftCount} Rifts
@@ -480,6 +511,25 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               >
                 <div style={{ display: 'flex', gap: 5 }}>
                   <button
+                    type="button"
+                    className={`btn-chunky btn-sm ${spawnGridSize === 16 ? 'btn-sky' : 'btn-slate'}`}
+                    style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
+                    onClick={() => setSpawnGridSize(16)}
+                  >
+                    16×16 Blitz
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn-chunky btn-sm ${spawnGridSize === 24 ? 'btn-sky' : 'btn-slate'}`}
+                    style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
+                    onClick={() => setSpawnGridSize(24)}
+                  >
+                    24×24 Frontier
+                  </button>
+                </div>
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <button
+                    type="button"
                     className={`btn-chunky btn-sm ${!spawnHighStakes ? 'btn-mint' : 'btn-slate'}`}
                     style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
                     onClick={() => setSpawnHighStakes(false)}
@@ -487,6 +537,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     Standard 2×
                   </button>
                   <button
+                    type="button"
                     className={`btn-chunky btn-sm ${spawnHighStakes ? 'btn-pink' : 'btn-slate'}`}
                     style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
                     onClick={() => setSpawnHighStakes(true)}
@@ -497,15 +548,15 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 <button
                   className="btn-chunky btn-purple btn-sm"
                   style={{ width: '100%' }}
-                  disabled={spawningShard || busy || displayedRealms.length >= 8}
+                  disabled={spawningShard || busy || displayedRealms.length >= 64}
                   onClick={handleSpawnClick}
                 >
                   <Plus size={13} />
                   {spawningShard
-                    ? 'Spawning 16×16 Shard…'
-                    : displayedRealms.length >= 8
-                      ? 'Max 8 Shards Active'
-                      : 'Spawn Frontier Shard'}
+                    ? `Spawning ${spawnGridSize}×${spawnGridSize} Shard…`
+                    : displayedRealms.length >= 64
+                      ? 'Max 64 Shards Active'
+                      : `Spawn ${spawnGridSize === 24 ? '24×24 Frontier' : '16×16 Blitz'} Shard`}
                 </button>
               </div>
             </div>

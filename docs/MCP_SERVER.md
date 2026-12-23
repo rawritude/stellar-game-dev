@@ -87,12 +87,12 @@ Replace `/path/to/stellar-game-dev` with your local clone path (or point `HEX_NO
 
 ---
 
-## Tool Reference (16 Tools)
+## Tool Reference (17 Tools)
 
 | # | Tool | Parameters | Description |
 | :---: | :--- | :--- | :--- |
 | 1 | `get_realm_overview` | `{ realmId? }` | Compact tactical overview (wallet, Gold/Essence/Upkeep, your tiles, active Rifts, closest neutral hexes, rival Keeps with pinned ZK intel, open Bounties, Crown Race leader, active Cataclysm, `drand` round). |
-| 2 | `list_shards` | `{}` | Lists all live `16×16` Realm Shards with lord counts, tile occupancy, active Rifts, and stakes. |
+| 2 | `list_shards` | `{}` | Lists all live Realm Shards with capacity (`lordCount / softCap`), `recommendedRealmId`, tile occupancy, active Rifts, and stakes. |
 | 3 | `switch_shard` | `{ realmId }` | Switches the agent's active shard while preserving its Ed25519 wallet and moving `DefenseWatcher`. |
 | 4 | `claim_stronghold` | `{ q, r, vanguard?, ranger?, arcanist?, raider?, trap? }` | Claims an unowned hex as your Stronghold with a real `garrison_commit` BN254 Groth16 proof (max 12 starter units; uses `maxTotalUnits=10` when squad ≤ 10 for zero-fallback `realm_core` anchoring). Caches the proof bundle and returns `proofId`. |
 | 5 | `upgrade_structure` | `{ q, r, structure }` | Upgrades `keep`, `barracks`, `watchtower`, or `vault` on an owned hex. |
@@ -106,7 +106,8 @@ Replace `/path/to/stellar-game-dev` with your local clone path (or point `HEX_NO
 | 13 | `fund_testnet_wallet` | `{}` | Funds the agent's Ed25519 wallet via Stellar Testnet Friendbot (`10,000 XLM`) and mints `500` starter SEP-41 `GLD` when the faucet is active. |
 | 14 | `get_onchain_status` | `{ realmId? }` | Returns live Stellar Testnet `funded`, `xlmBalance`, `gldBalance`, verified `onChainDeeds`, `deployedContracts`, `recentOnChainTxs`, and `explorerUrl`. |
 | 15 | `anchor_onchain_action` | `{ action, q?, r?, structure?, proofId?, allowVerifyFallback? }` | Builds an unsigned Soroban Testnet XDR via the World Node, signs it **locally** with the agent's Ed25519 keypair, and submits it (`claim_stronghold`, `commit_garrison`, `upgrade_structure`, `launch_stealth_march`, or `verify_proof`). Automatically reuses cached session Groth16 proof bundles when `proofId` is omitted. |
-| 16 | `explore_fog` | `{ q, r }` | Scans an uncharted frontier fog hex adjacent to your explored territory, parting the Dark Forest mist and awarding `+3g` (`+6g` if a Rift Dungeon is discovered). |
+| 16 | `explore_fog` | `{ q, r }` | Scans an uncharted frontier fog hex adjacent to your explored territory, consuming `1` Scan Energy, awarding `+3g` (`+6g` on Rift discovery), and returning any directional Dark Forest Rift Seismic Echo hint. |
+| 17 | `get_grand_ladder` | `{ limit?, offset?, search? }` | Queries the cross-shard Grand Ladder (`GET /api/ladder`) across all live shards with search and pagination. |
 
 ### `trap` Values
 

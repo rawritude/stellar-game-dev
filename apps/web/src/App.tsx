@@ -37,6 +37,8 @@ import {
   type CrownWinnerInfo,
   type OnChainDeedInfo,
   type RealmSummary,
+  type RiftEchoHint,
+  type ScaledLordProfile,
 } from './lib/api';
 import { sound } from './lib/sound';
 import { RELIC_ICONS } from './lib/sprites';
@@ -57,7 +59,7 @@ import {
   saveGarrisonWitness,
   saveMarchWitness,
 } from './lib/zkClient';
-import { Crosshair, Crown, RotateCcw, Trophy, X } from 'lucide-react';
+import { Crosshair, Crown, Radar, RotateCcw, Trophy, X } from 'lucide-react';
 
 async function computeLocalScanHash(q: number, r: number, realmId: number): Promise<string> {
   const input = `hex-scan:${realmId}:${q}:${r}:${Date.now()}`;
@@ -163,6 +165,16 @@ export function App() {
   const [scanningCoord, setScanningCoord] = useState<{ q: number; r: number } | null>(null);
   const [isClaimingKeep, setIsClaimingKeep] = useState(false);
   const [bootRealmReady, setBootRealmReady] = useState(false);
+  const [recommendedRealmId, setRecommendedRealmId] = useState<number | undefined>(undefined);
+  const [riftEchoBanner, setRiftEchoBanner] = useState<{
+    hint: RiftEchoHint;
+    q: number;
+    r: number;
+    nonce: number;
+  } | null>(null);
+  const riftEchoTimerRef = useRef<number | null>(null);
+  const scanEnergyRef = useRef<{ energy: number; max: number; updatedAt: number } | null>(null);
+  const autoScanPausedEnergyRef = useRef(false);
 
   // Active tactical Battle Report card & modals
   const [activeBattleReport, setActiveBattleReport] = useState<BattleReportPayload | null>(null);
@@ -436,8 +448,9 @@ export function App() {
 
   const refreshRealms = useCallback(async () => {
     try {
-      const { realms: list } = await fetchRealmsList();
+      const { realms: list, recommendedRealmId: recId } = await fetchRealmsList();
       if (list.length > 0) setRealms(list);
+      if (recId !== undefined) setRecommendedRealmId(recId);
     } catch {
       // older single-shard server or transient error
     }
@@ -447,11 +460,12 @@ export function App() {
   useEffect(() => {
     let cancelled = false;
     void fetchRealmsList()
-      .then(({ realms: list, recommendedRealmId }) => {
+      .then(({ realms: list, recommendedRealmId: recId }) => {
         if (cancelled) return;
         if (list.length > 0) setRealms(list);
+        if (recId !== undefined) setRecommendedRealmId(recId);
         const targetId =
-          recommendedRealmId ??
+          recId ??
           list.find((r) => !r.isCrowned && !r.crownWinner)?.realmId ??
           list[0]?.realmId ??
           1;
@@ -512,6 +526,9 @@ export function App() {
     prevViewerRef.current = nextViewer;
     setAutoExplore(false);
     setScanningCoord(null);
+    setRiftEchoBanner(null);
+    scanEnergyRef.current = null;
+    autoScanPausedEnergyRef.current = false;
     switchRealmSubscription(activeRealmIdRef.current, nextViewer);
     void refreshRealm(activeRealmIdRef.current, nextViewer);
   }, [bootRealmReady, wallet?.address, refreshRealm]);
@@ -527,6 +544,9 @@ export function App() {
       setActiveBattleReport(null);
       setAutoExplore(false);
       setScanningCoord(null);
+      setRiftEchoBanner(null);
+      scanEnergyRef.current = null;
+      autoScanPausedEnergyRef.current = false;
       setBattleChronicle(loadChronicle(realmId));
       registeredAddrRef.current = null;
       switchRealmSubscription(realmId, walletAddrRef.current);
@@ -558,11 +578,11 @@ export function App() {
   );
 
   const handleSpawnRealm = useCallback(
-    async (name?: string, highStakes = false) => {
+    async (name?: string, highStakes = false, gridSize: 16 | 24 = 16) => {
       sound.play('click');
       setBusy(true);
       try {
-        const res = await spawnRealm(name, highStakes);
+        const res = await spawnRealm(name, highStakes, gridSize);
         setRealms(res.realms);
         handleSwitchRealm(res.realm.realmId);
         sound.play('claim');
@@ -964,6 +984,25 @@ export function App() {
     }
   };
 
+  const showRiftEcho = useCallback((hint: RiftEchoHint, q: number, r: number) => {
+    setRiftEchoBanner({ hint, q, r, nonce: Date.now() });
+    if (riftEchoTimerRef.current !== null) {
+      window.clearTimeout(riftEchoTimerRef.current);
+    }
+    riftEchoTimerRef.current = window.setTimeout(() => {
+      setRiftEchoBanner(null);
+      riftEchoTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (riftEchoTimerRef.current !== null) {
+        window.clearTimeout(riftEchoTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleExploreTile = useCallback(
     async (q: number, r: number, silent = false) => {
       if (scanningRef.current) return;
@@ -985,6 +1024,22 @@ export function App() {
         if (res.snapshot && activeRealmIdRef.current === realmId) {
           setSnapshot(res.snapshot);
         }
+        if (typeof res.scanEnergy === 'number') {
+          const max = typeof res.maxScanEnergy === 'number' ? res.maxScanEnergy : 12;
+          scanEnergyRef.current = {
+            energy: res.scanEnergy,
+            max,
+            updatedAt: Date.now(),
+          };
+          if (res.scanEnergy <= 0) {
+            if (!autoScanPausedEnergyRef.current && silent) {
+              pushToast('info', 'Scan energy recharging — Auto-Scan will resume automatically!');
+            }
+            autoScanPausedEnergyRef.current = true;
+          } else {
+            autoScanPausedEnergyRef.current = false;
+          }
+        }
         if (res.newlyExplored) {
           if (res.discovered?.hasRift) {
             sound.play('rift');
@@ -1001,11 +1056,32 @@ export function App() {
           } else {
             sound.play('alert');
           }
+          if (res.riftEcho && !res.discovered?.hasRift) {
+            showRiftEcho(res.riftEcho, q, r);
+          }
         }
       } catch (err) {
-        if (!silent) {
+        const msg = err instanceof Error ? err.message : 'Could not scan hex';
+        const isEnergyError = /scan energy|recharging|429/i.test(msg);
+        if (isEnergyError) {
+          const prevMax = scanEnergyRef.current?.max ?? 12;
+          scanEnergyRef.current = {
+            energy: 0,
+            max: prevMax,
+            updatedAt: Date.now(),
+          };
+          if (!autoScanPausedEnergyRef.current) {
+            pushToast(
+              'info',
+              silent
+                ? 'Scan energy recharging — Auto-Scan paused until energy regenerates.'
+                : msg,
+            );
+          }
+          autoScanPausedEnergyRef.current = true;
+        } else if (!silent) {
           sound.play('error');
-          pushToast('error', err instanceof Error ? err.message : 'Could not scan hex');
+          pushToast('error', msg);
         }
       } finally {
         const elapsed = Date.now() - startedAt;
@@ -1017,7 +1093,7 @@ export function App() {
         setScanningCoord((prev) => (prev && prev.q === q && prev.r === r ? null : prev));
       }
     },
-    [wallet, ensureWallet, pushToast],
+    [wallet, ensureWallet, pushToast, showRiftEcho],
   );
 
   const handleUpgradeStructure = async (q: number, r: number, structure: StructureKind) => {
@@ -1784,9 +1860,29 @@ export function App() {
     });
   }, [hasStronghold, frontierList.length, pushToast]);
 
-  // Dark Forest Auto-Explorer loop (1600ms cadence, auto-pauses when entire shard is explored)
+  // Sync scanEnergyRef whenever the snapshot delivers updated energy for the active wallet
+  useEffect(() => {
+    if (!snapshot || !wallet) return;
+    const lord = snapshot.lords[wallet.address] as ScaledLordProfile | undefined;
+    if (!lord || typeof lord.scanEnergy !== 'number') return;
+    const max = typeof lord.maxScanEnergy === 'number' ? lord.maxScanEnergy : 12;
+    const updatedAt =
+      typeof lord.scanEnergyUpdatedAt === 'number'
+        ? lord.scanEnergyUpdatedAt
+        : snapshot.serverTime ?? Date.now();
+    if (!scanEnergyRef.current || updatedAt >= scanEnergyRef.current.updatedAt) {
+      scanEnergyRef.current = { energy: lord.scanEnergy, max, updatedAt };
+      if (lord.scanEnergy >= 1) {
+        autoScanPausedEnergyRef.current = false;
+      }
+    }
+  }, [snapshot, wallet]);
+
+  // Dark Forest Auto-Explorer loop (1600ms cadence, auto-pauses when fully explored or recharging energy)
   const frontierListRef = useRef(frontierList);
   frontierListRef.current = frontierList;
+  const myTilesRef = useRef(myTiles);
+  myTilesRef.current = myTiles;
   useEffect(() => {
     if (!autoExplore || !hasStronghold || !wallet) return;
     if (snapshot?.fogMode === false) {
@@ -1800,6 +1896,29 @@ export function App() {
         setAutoExplore(false);
         pushToast('success', 'Continent fully explored — Auto-Scan complete!');
         return;
+      }
+      // Pause silently if scan energy is empty, auto-resuming once +1 energy regenerates
+      const energyInfo = scanEnergyRef.current;
+      if (energyInfo && energyInfo.energy < 1) {
+        let maxWtLv = 0;
+        for (const t of myTilesRef.current) {
+          if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
+        }
+        const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
+        const gained = Math.floor(Math.max(0, Date.now() - energyInfo.updatedAt) / regenMs);
+        const effective = Math.min(energyInfo.max, energyInfo.energy + gained);
+        if (effective < 1) {
+          return;
+        }
+        scanEnergyRef.current = {
+          energy: effective,
+          max: energyInfo.max,
+          updatedAt: energyInfo.updatedAt + gained * regenMs,
+        };
+        if (autoScanPausedEnergyRef.current) {
+          autoScanPausedEnergyRef.current = false;
+          pushToast('info', 'Scan energy ready — Auto-Scan resumed!');
+        }
       }
       void handleExploreTile(next.q, next.r, true);
     }, 1600);
@@ -1953,6 +2072,7 @@ export function App() {
         onImportSecret={handleImportSecret}
         onHarvestAll={() => void handleHarvestAll()}
         realms={realms}
+        recommendedRealmId={recommendedRealmId}
         activeRealmId={activeRealmId}
         onSwitchRealm={handleSwitchRealm}
         onSpawnRealm={handleSpawnRealm}
@@ -1975,24 +2095,46 @@ export function App() {
         busy={busy}
       />
 
-      {/* Center Top Viewport Dock — Quiet unless actively picking a march target */}
-      {targetingFrom && (
+      {/* Center Top Viewport Dock — Targeting banner or thrilling Rift Seismic Echo ping */}
+      {(targetingFrom || riftEchoBanner) && (
         <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
-          <div className="targeting-banner">
-            <Crosshair size={17} style={{ flexShrink: 0 }} />
-            <span>
-              Range ≤ 4 from ({targetingFrom.q},{targetingFrom.r}):{' '}
-              <b style={{ color: '#a7f3d0' }}>Emerald = Reinforce</b> ·{' '}
-              <b style={{ color: '#fbcfe8' }}>Magenta = Rift</b> ·{' '}
-              <b style={{ color: '#fef08a' }}>Amber/Red = Conquer</b>
-            </span>
-            <button
-              className="btn-chunky btn-slate btn-sm"
-              onClick={() => setTargetingFrom(null)}
+          {targetingFrom ? (
+            <div className="targeting-banner">
+              <Crosshair size={17} style={{ flexShrink: 0 }} />
+              <span>
+                Range ≤ 4 from ({targetingFrom.q},{targetingFrom.r}):{' '}
+                <b style={{ color: '#a7f3d0' }}>Emerald = Reinforce</b> ·{' '}
+                <b style={{ color: '#fbcfe8' }}>Magenta = Rift</b> ·{' '}
+                <b style={{ color: '#fef08a' }}>Amber/Red = Conquer</b>
+              </span>
+              <button
+                className="btn-chunky btn-slate btn-sm"
+                onClick={() => setTargetingFrom(null)}
+              >
+                <X size={13} /> Cancel
+              </button>
+            </div>
+          ) : riftEchoBanner ? (
+            <div
+              key={riftEchoBanner.nonce}
+              className={`rift-echo-toast ${riftEchoBanner.hint.intensity === 'strong' ? 'is-strong' : ''}`}
+              role="status"
             >
-              <X size={13} /> Cancel
-            </button>
-          </div>
+              <Radar size={16} className="spin-slow" color={riftEchoBanner.hint.intensity === 'strong' ? '#f472b6' : '#5eead4'} style={{ flexShrink: 0 }} />
+              <span>
+                {riftEchoBanner.hint.intensity === 'strong' ? 'Strong seismic hum detected' : 'Seismic hum detected'} — hidden Rift{' '}
+                <b>~{riftEchoBanner.hint.distance} hex{riftEchoBanner.hint.distance === 1 ? '' : 'es'} {riftEchoBanner.hint.direction}</b>
+              </span>
+              <button
+                type="button"
+                className="rift-echo-close"
+                aria-label="Dismiss Rift echo"
+                onClick={() => setRiftEchoBanner(null)}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          ) : null}
         </div>
       )}
 

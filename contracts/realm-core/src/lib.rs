@@ -150,8 +150,8 @@ fn next_entity_id(env: &Env, profile: &mut LordProfile, tag: u8) -> u64 {
     }
 }
 
-fn validate_coords(env: &Env, q: u32, r: u32) {
-    if q >= GRID_SIZE || r >= GRID_SIZE {
+fn validate_coords(env: &Env, grid_size: u32, q: u32, r: u32) {
+    if q >= grid_size || r >= grid_size {
         panic_with_error!(env, RealmCoreError::InvalidCoords);
     }
 }
@@ -271,6 +271,7 @@ fn scale_squad_to_limit(squad: &Squad, limit: u32) -> Squad {
 fn has_warband_rally(
     env: &Env,
     realm_id: u32,
+    grid_size: u32,
     attacker: &Address,
     target_q: u32,
     target_r: u32,
@@ -291,7 +292,7 @@ fn has_warband_rally(
     for (dq, dr) in offsets {
         let nq = (target_q as i32) + dq;
         let nr = (target_r as i32) + dr;
-        if nq < 0 || nr < 0 || nq >= (GRID_SIZE as i32) || nr >= (GRID_SIZE as i32) {
+        if nq < 0 || nr < 0 || nq >= (grid_size as i32) || nr >= (grid_size as i32) {
             continue;
         }
         if let Some(adj_tile) = env.storage().persistent().get::<_, TileState>(&DataKey::Tile(
@@ -308,29 +309,44 @@ fn has_warband_rally(
     false
 }
 
-fn record_treaty_partner(env: &Env, lord: &Address, partner: &Address) {
+fn record_treaty_partner(env: &Env, lord: &Address, partner: &Address, now: u64) {
     let key = DataKey::TreatyPartners(lord.clone());
-    let mut partners: soroban_sdk::Vec<Address> = env
+    let existing: soroban_sdk::Vec<Address> = env
         .storage()
         .persistent()
         .get(&key)
         .unwrap_or_else(|| soroban_sdk::Vec::new(env));
+    let mut active_partners: soroban_sdk::Vec<Address> = soroban_sdk::Vec::new(env);
     let mut found = false;
-    for p in partners.iter() {
+    for p in existing.iter() {
         if p == *partner {
             found = true;
-            break;
+            active_partners.push_back(p);
+            continue;
+        }
+        let (p_a, p_b) = canonical_pair(lord, &p);
+        if let Some(treaty) = env
+            .storage()
+            .persistent()
+            .get::<_, TreatyState>(&DataKey::Treaty(p_a, p_b))
+        {
+            if treaty.active && !treaty.pending && now < treaty.expires_at {
+                active_partners.push_back(p);
+            }
         }
     }
     if !found {
-        partners.push_back(partner.clone());
-        env.storage().persistent().set(&key, &partners);
-        env.storage().persistent().extend_ttl(
-            &key,
-            PERSISTENT_TTL_THRESHOLD,
-            PERSISTENT_EXTEND_AMOUNT,
-        );
+        if active_partners.len() >= MAX_ACTIVE_TREATIES {
+            panic_with_error!(env, RealmCoreError::TooManyTreaties);
+        }
+        active_partners.push_back(partner.clone());
     }
+    env.storage().persistent().set(&key, &active_partners);
+    env.storage().persistent().extend_ttl(
+        &key,
+        PERSISTENT_TTL_THRESHOLD,
+        PERSISTENT_EXTEND_AMOUNT,
+    );
 }
 
 fn has_active_treaty(env: &Env, lord: &Address, now: u64) -> bool {
@@ -416,13 +432,26 @@ impl RealmCore {
 
     // ################## REALM & STRONGHOLD LIFECYCLE ##################
 
-    /// Initializes a new persistent hex realm with configurable speed (`speed_bps`, e.g. `60_000` for 6x Blitz).
+    /// Initializes a new persistent hex realm with default grid size (`DEFAULT_GRID_SIZE = 16`)
+    /// and configurable speed (`speed_bps`, e.g. `60_000` for 6x Blitz).
     pub fn init_realm(
         env: &Env,
         admin: Address,
         realm_id: u32,
         speed_bps: u32,
         seed: BytesN<32>,
+    ) -> RealmConfig {
+        Self::init_realm_with_size(env, admin, realm_id, speed_bps, seed, DEFAULT_GRID_SIZE)
+    }
+
+    /// Initializes a new persistent hex realm with an explicit `grid_size` (`1..=MAX_GRID_SIZE`).
+    pub fn init_realm_with_size(
+        env: &Env,
+        admin: Address,
+        realm_id: u32,
+        speed_bps: u32,
+        seed: BytesN<32>,
+        grid_size: u32,
     ) -> RealmConfig {
         let stored_admin = read_admin(env);
         if admin != stored_admin {
@@ -432,6 +461,9 @@ impl RealmCore {
 
         if speed_bps == 0 {
             panic_with_error!(env, RealmCoreError::InvalidSpeed);
+        }
+        if grid_size == 0 || grid_size > MAX_GRID_SIZE {
+            panic_with_error!(env, RealmCoreError::InvalidGridSize);
         }
         if env
             .storage()
@@ -443,6 +475,7 @@ impl RealmCore {
 
         let cfg = RealmConfig {
             realm_id,
+            grid_size,
             speed_bps,
             seed: seed.clone(),
             created_at: env.ledger().timestamp(),
@@ -477,9 +510,8 @@ impl RealmCore {
         zk_proof: Groth16Proof,
     ) -> u32 {
         lord.require_auth();
-        validate_coords(env, q, r);
-
         let realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, q, r);
         let tile_key = DataKey::Tile(realm_id, q, r);
         if env.storage().persistent().has(&tile_key) {
             panic_with_error!(env, RealmCoreError::TileAlreadyOwned);
@@ -561,7 +593,8 @@ impl RealmCore {
         structure_kind: u32,
     ) -> u32 {
         lord.require_auth();
-        validate_coords(env, q, r);
+        let realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, q, r);
 
         let mut tile = read_tile(env, realm_id, q, r);
         if tile.owner != lord {
@@ -628,12 +661,12 @@ impl RealmCore {
         count: u32,
     ) -> u64 {
         lord.require_auth();
-        validate_coords(env, q, r);
         if count == 0 {
             panic_with_error!(env, RealmCoreError::InvalidCount);
         }
 
         let realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, q, r);
         let mut tile = read_tile(env, realm_id, q, r);
         if tile.owner != lord {
             panic_with_error!(env, RealmCoreError::NotTileOwner);
@@ -695,9 +728,8 @@ impl RealmCore {
         r: u32,
     ) -> HarvestResult {
         lord.require_auth();
-        validate_coords(env, q, r);
-
         let mut realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, q, r);
         let mut tile = read_tile(env, realm_id, q, r);
         if tile.owner != lord {
             panic_with_error!(env, RealmCoreError::NotTileOwner);
@@ -840,7 +872,8 @@ impl RealmCore {
         zk_proof: Groth16Proof,
     ) {
         lord.require_auth();
-        validate_coords(env, q, r);
+        let realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, q, r);
 
         let mut tile = read_tile(env, realm_id, q, r);
         if tile.owner != lord {
@@ -896,8 +929,8 @@ impl RealmCore {
         let entropy = oracle.derive_entropy(&drand_round, &symbol_short!("RIFT"), &(realm_id as u64));
         let e = entropy.to_array();
 
-        let q = (e[0] as u32) % GRID_SIZE;
-        let r = (e[1] as u32) % GRID_SIZE;
+        let q = (e[0] as u32) % realm.grid_size;
+        let r = (e[1] as u32) % realm.grid_size;
         let tier = 1u32 + ((e[2] as u32) % 3); // Tier 1..=3
 
         let base_g = tier * 4;
@@ -1024,12 +1057,12 @@ impl RealmCore {
         threshold: u32,
     ) -> u64 {
         attacker.require_auth();
-        validate_coords(env, q, r);
         if query_type > 4 {
             panic_with_error!(env, RealmCoreError::InvalidQueryType);
         }
 
         let realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, q, r);
         let tile = read_tile(env, realm_id, q, r);
 
         let deps = read_deps(env);
@@ -1167,12 +1200,12 @@ impl RealmCore {
         zk_proof: Groth16Proof,
     ) -> u64 {
         attacker.require_auth();
-        validate_coords(env, from_q, from_r);
         if squad_size == 0 {
             panic_with_error!(env, RealmCoreError::InvalidCount);
         }
 
         let realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, from_q, from_r);
         let mut origin = read_tile(env, realm_id, from_q, from_r);
         if origin.owner != attacker {
             panic_with_error!(env, RealmCoreError::NotTileOwner);
@@ -1276,7 +1309,6 @@ impl RealmCore {
         salt: U256,
     ) {
         attacker.require_auth();
-        validate_coords(env, target_q, target_r);
 
         let key = DataKey::March(march_id);
         let mut march: MarchState = env
@@ -1284,6 +1316,8 @@ impl RealmCore {
             .temporary()
             .get(&key)
             .unwrap_or_else(|| panic_with_error!(env, RealmCoreError::MarchNotFound));
+        let march_realm = read_realm(env, march.realm_id);
+        validate_coords(env, march_realm.grid_size, target_q, target_r);
 
         if march.attacker != attacker {
             panic_with_error!(env, RealmCoreError::NotAuthorized);
@@ -1426,6 +1460,7 @@ impl RealmCore {
         let warband_rally = has_warband_rally(
             env,
             march.realm_id,
+            realm.grid_size,
             &march.attacker,
             march.target_q,
             march.target_r,
@@ -2018,6 +2053,9 @@ impl RealmCore {
             }
         }
 
+        record_treaty_partner(env, &p_a, &p_b, now);
+        record_treaty_partner(env, &p_b, &p_a, now);
+
         let deps = read_deps(env);
         let self_addr = env.current_contract_address();
         let gold = RealmGoldClient::new(env, &deps.gold_token);
@@ -2040,8 +2078,6 @@ impl RealmCore {
         env.storage()
             .persistent()
             .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_EXTEND_AMOUNT);
-        record_treaty_partner(env, &p_a, &p_b);
-        record_treaty_partner(env, &p_b, &p_a);
         bump_instance(env);
 
         TreatySigned {
@@ -2136,6 +2172,10 @@ impl RealmCore {
             panic_with_error!(env, RealmCoreError::NotAuthorized);
         }
 
+        let now = env.ledger().timestamp();
+        record_treaty_partner(env, &p_a, &p_b, now);
+        record_treaty_partner(env, &p_b, &p_a, now);
+
         let deps = read_deps(env);
         let self_addr = env.current_contract_address();
         let gold = RealmGoldClient::new(env, &deps.gold_token);
@@ -2145,7 +2185,6 @@ impl RealmCore {
             &treaty.bond_amount,
         );
 
-        let now = env.ledger().timestamp();
         let duration = treaty.expires_at.saturating_sub(treaty.signed_at).max(1);
         treaty.signed_at = now;
         treaty.expires_at = now.saturating_add(duration);
@@ -2156,8 +2195,6 @@ impl RealmCore {
         env.storage()
             .persistent()
             .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_EXTEND_AMOUNT);
-        record_treaty_partner(env, &p_a, &p_b);
-        record_treaty_partner(env, &p_b, &p_a);
         bump_instance(env);
 
         TreatySigned {
@@ -2250,7 +2287,8 @@ impl RealmCore {
         duration_secs: u64,
     ) -> u64 {
         poster.require_auth();
-        validate_coords(env, target_q, target_r);
+        let realm = read_realm(env, realm_id);
+        validate_coords(env, realm.grid_size, target_q, target_r);
         if reward_amount <= 0 || duration_secs == 0 {
             panic_with_error!(env, RealmCoreError::InvalidAmount);
         }
@@ -3459,5 +3497,85 @@ mod test {
         let h3 = w.core.harvest_tile(&alice, &1, &3, &3);
         assert_eq!(h3.essence_gained, 0);
         assert_eq!(w.core.get_lord(&alice).essence, frozen_ess);
+    }
+
+    #[test]
+    fn test_init_realm_with_size_24_accepts_23_23() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let seed = BytesN::from_array(&env, &[0x24u8; 32]);
+        let cfg = w
+            .core
+            .init_realm_with_size(&w.admin, &2, &60_000, &seed, &24);
+        assert_eq!(cfg.grid_size, 24);
+
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(500 * ONE_GOLD));
+
+        let salt = U256::from_u128(&env, 2423);
+        let commit = w.zk.commit_garrison(&4, &3, &2, &1, &0, &salt);
+        let proof = prove_for_inputs(
+            &env,
+            &w.c_garrison,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &commit),
+                U256::from_u32(&env, 1),
+                U256::from_u32(&env, STARTING_UNITS),
+            ],
+        );
+        w.core
+            .claim_stronghold(&alice, &2, &23, &23, &commit, &1, &proof);
+        assert_eq!(w.core.get_tile(&2, &23, &23).unwrap().owner, alice);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #5)")]
+    fn test_init_realm_with_size_24_rejects_24_0() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let seed = BytesN::from_array(&env, &[0x24u8; 32]);
+        w.core
+            .init_realm_with_size(&w.admin, &2, &60_000, &seed, &24);
+
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(500 * ONE_GOLD));
+
+        let salt = U256::from_u128(&env, 2400);
+        let commit = w.zk.commit_garrison(&4, &3, &2, &1, &0, &salt);
+        let proof = prove_for_inputs(
+            &env,
+            &w.c_garrison,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &commit),
+                U256::from_u32(&env, 1),
+                U256::from_u32(&env, STARTING_UNITS),
+            ],
+        );
+        w.core
+            .claim_stronghold(&alice, &2, &24, &0, &commit, &1, &proof);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #48)")]
+    fn test_treaty_cap_16_enforced() {
+        assert_eq!(MAX_ACTIVE_TREATIES, 16);
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(5_000 * ONE_GOLD));
+
+        let bond = 10 * ONE_GOLD;
+        for _ in 0..MAX_ACTIVE_TREATIES {
+            let partner = Address::generate(&env);
+            w.gold.mint(&w.admin, &partner, &(100 * ONE_GOLD));
+            w.core.sign_treaty(&alice, &partner, &bond, &3600);
+        }
+
+        // 17th active treaty must panic with TooManyTreaties (#48)
+        let extra = Address::generate(&env);
+        w.gold.mint(&w.admin, &extra, &(100 * ONE_GOLD));
+        w.core.sign_treaty(&alice, &extra, &bond, &3600);
     }
 }

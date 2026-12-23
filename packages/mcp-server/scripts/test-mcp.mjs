@@ -27,6 +27,7 @@ const EXPECTED_TOOLS = [
   'get_onchain_status',
   'anchor_onchain_action',
   'explore_fog',
+  'get_grand_ladder',
 ];
 
 function parseToolJson(result, label) {
@@ -57,7 +58,7 @@ async function main() {
   try {
     await client.connect(transport);
 
-    // 1. Verify all 15 tools are exposed
+    // 1. Verify all 17 tools are exposed
     const listed = await client.listTools();
     const names = listed.tools.map((t) => t.name);
     assert.equal(names.length, EXPECTED_TOOLS.length, `Expected ${EXPECTED_TOOLS.length} tools, got ${names.length}: ${names.join(', ')}`);

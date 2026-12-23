@@ -16,8 +16,20 @@ interface BucketEntry {
   lastRefill: number;
 }
 
-function defaultKeyGenerator(req: Request): string {
+export function getClientIp(req: Request): string {
   return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+export function getVerifiedAddressOrIpKey(req: Request): string {
+  const auth = (req as Request & { stellarAuth?: { ok?: boolean; address?: string } }).stellarAuth;
+  if (auth?.ok && typeof auth.address === 'string' && auth.address.trim()) {
+    return `addr:${auth.address.trim()}`;
+  }
+  return `ip:${getClientIp(req)}`;
+}
+
+function defaultKeyGenerator(req: Request): string {
+  return getClientIp(req);
 }
 
 /**

@@ -37,7 +37,12 @@ import {
   UNIT_PORTRAITS,
   UNIT_SPRITES,
 } from '../lib/sprites';
-import type { BattleReportPayload, PinnedZkIntel } from '../lib/api';
+import type {
+  BattleReportPayload,
+  PinnedZkIntel,
+  ScaledLordProfile,
+  ScaledTileState,
+} from '../lib/api';
 import {
   computeOffscreenHomeIndicator,
   drawExploredVeil,
@@ -57,11 +62,19 @@ import {
   Radar,
 } from 'lucide-react';
 
-type FogTile = TileState & FogAwareTileLike;
+type FogTile = ScaledTileState & FogAwareTileLike;
 type FogSnapshot = RealmSnapshot & FogAwareSnapshotLike;
 type ExtendedSnapshotWithIntel = FogSnapshot & {
   pinnedIntel?: PinnedZkIntel[];
 };
+
+interface CachedSnapshotIndices {
+  snapshot: RealmSnapshot;
+  riftByCoord: Map<string, RiftDungeon>;
+  tileByCoord: Map<string, FogTile>;
+  frontierSet: Set<string>;
+  sortedTiles: FogTile[];
+}
 
 type ZoomLod = 'close' | 'region' | 'world';
 
@@ -507,6 +520,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   const clashesRef = useRef<ActiveClashAnim[]>([]);
   const riftBeamsRef = useRef<ActiveRiftBeamAnim[]>([]);
   const pressedKeysRef = useRef<Set<string>>(new Set());
+  const snapCacheRef = useRef<CachedSnapshotIndices | null>(null);
 
   // Off-screen Keep compass DOM refs (updated directly in RAF loop at 60fps with zero re-renders)
   const homePillRef = useRef<HTMLButtonElement | null>(null);
@@ -1631,32 +1645,53 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       ctx.translate(cam.x + shake.x, cam.y + shake.y);
       ctx.scale(cam.zoom, cam.zoom);
 
-      // Build quick lookup maps
-      const riftByCoord = new Map<string, RiftDungeon>();
-      for (const rf of snap.rifts) {
-        if (rf.status !== 'collapsed') {
-          riftByCoord.set(`${rf.q},${rf.r}`, rf);
-        }
-      }
-      const tileByCoord = new Map<string, FogTile>();
-      for (const tile of snap.tiles as FogTile[]) {
-        tileByCoord.set(`${tile.q},${tile.r}`, tile);
-      }
+      // Compute viewport frustum culling bounds in world space (generous HEX_SIZE * 2.5 margin)
+      const cullMargin = HEX_SIZE * 2.5;
+      const minWorldX = -(cam.x + shake.x) / cam.zoom - cullMargin;
+      const maxWorldX = (rect.width - (cam.x + shake.x)) / cam.zoom + cullMargin;
+      const minWorldY = -(cam.y + shake.y) / cam.zoom - cullMargin;
+      const maxWorldY = (rect.height - (cam.y + shake.y)) / cam.zoom + cullMargin;
+      const inView = (wx: number, wy: number) =>
+        wx >= minWorldX && wx <= maxWorldX && wy >= minWorldY && wy <= maxWorldY;
 
-      // Compute explorable frontier (unexplored hexes adjacent to explored/visible hexes)
-      const frontierSet = new Set<string>();
-      if (fogMode) {
-        for (const tile of snap.tiles as FogTile[]) {
-          if (getTileVisibility(tile) !== 'unexplored') continue;
-          const touchesKnown = oddRNeighbors(tile.q, tile.r, snap.gridSize).some((n) => {
-            const nb = tileByCoord.get(`${n.q},${n.r}`);
-            return nb ? getTileVisibility(nb) !== 'unexplored' : false;
-          });
-          if (touchesKnown) {
-            frontierSet.add(`${tile.q},${tile.r}`);
+      // Rebuild lookup maps & sorted tile list ONLY when snapshot object identity changes
+      let cache = snapCacheRef.current;
+      if (!cache || cache.snapshot !== snap) {
+        const riftMap = new Map<string, RiftDungeon>();
+        for (const rf of snap.rifts) {
+          if (rf.status !== 'collapsed') {
+            riftMap.set(`${rf.q},${rf.r}`, rf);
           }
         }
+        const tileMap = new Map<string, FogTile>();
+        for (const tile of snap.tiles as FogTile[]) {
+          tileMap.set(`${tile.q},${tile.r}`, tile);
+        }
+        const frontier = new Set<string>();
+        if (fogMode) {
+          for (const tile of snap.tiles as FogTile[]) {
+            if (getTileVisibility(tile) !== 'unexplored') continue;
+            const touchesKnown = oddRNeighbors(tile.q, tile.r, snap.gridSize).some((n) => {
+              const nb = tileMap.get(`${n.q},${n.r}`);
+              return nb ? getTileVisibility(nb) !== 'unexplored' : false;
+            });
+            if (touchesKnown) {
+              frontier.add(`${tile.q},${tile.r}`);
+            }
+          }
+        }
+        const sorted = [...(snap.tiles as FogTile[])].sort((a, b) => a.r - b.r || a.q - b.q);
+        cache = {
+          snapshot: snap,
+          riftByCoord: riftMap,
+          tileByCoord: tileMap,
+          frontierSet: frontier,
+          sortedTiles: sorted,
+        };
+        snapCacheRef.current = cache;
       }
+
+      const { riftByCoord, tileByCoord, frontierSet, sortedTiles } = cache;
 
       // Detect selected owned tile ready to march so we can softly highlight reachable hexes
       const selectedOwnedOrigin: FogTile | null =
@@ -1719,14 +1754,12 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
-      // Sort tiles top-to-bottom so 3D cliff bevels layer cleanly
-      const sortedTiles = [...(snap.tiles as FogTile[])].sort((a, b) => a.r - b.r || a.q - b.q);
-
-      // 0) Coastal shallow-water hex shoreline bevel & animated lapping pixel foam under the island
+      // 0) Coastal shallow-water hex shoreline bevel & animated lapping pixel foam under the island (frustum-culled)
       const foamPulse = 3 + Math.sin(t * 2.2) * 2.2;
       for (const tile of sortedTiles) {
-        const vis = fogMode ? getTileVisibility(tile) : 'visible';
         const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        if (!inView(cx, cy)) continue;
+        const vis = fogMode ? getTileVisibility(tile) : 'visible';
         traceHex(ctx, cx, cy + 9, HEX_SIZE + 11 + foamPulse);
         ctx.fillStyle =
           vis === 'unexplored' ? 'rgba(67, 56, 138, 0.08)' : 'rgba(45, 212, 191, 0.14)';
@@ -1736,14 +1769,16 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         const vis = fogMode ? getTileVisibility(tile) : 'visible';
         if (vis === 'unexplored') continue;
         const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        if (!inView(cx, cy)) continue;
         traceHex(ctx, cx, cy + 8, HEX_SIZE + 4.5);
         ctx.fillStyle = 'rgba(103, 232, 249, 0.24)';
         ctx.fill();
       }
 
-      // 1) Draw all hex tiles + biome decorations + fog mist + reachable highlights
+      // 1) Draw all hex tiles + biome decorations + fog mist + reachable highlights (frustum-culled)
       for (const tile of sortedTiles) {
         const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        if (!inView(cx, cy)) continue;
         const key = `${tile.q},${tile.r}`;
         const vis = fogMode ? getTileVisibility(tile) : 'visible';
 
@@ -1923,13 +1958,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
-      // 1.35) Civilization-Style Outer Empire Borders: bold glowing faction border ONLY on exposed perimeter edges!
+      // 1.35) Civilization-Style Outer Empire Borders: bold glowing faction border ONLY on exposed perimeter edges! (frustum-culled)
       for (const tile of sortedTiles) {
         if (!tile.owner) continue;
         if (fogMode && getTileVisibility(tile) === 'unexplored') continue;
         const owner = snap.lords[tile.owner];
         if (!owner) continue;
         const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        if (!inView(cx, cy)) continue;
         const pts = hexCorners(cx, cy, HEX_SIZE - 3.2);
         ctx.save();
         ctx.lineCap = 'round';
@@ -2073,7 +2109,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
-      // 1.5) Connected Domain Road Links between visually adjacent known tiles owned by the same Lord!
+      // 1.5) Connected Domain Road Links between visually adjacent known tiles owned by the same Lord! (frustum-culled)
       if (activeLod !== 'world') {
         const drawnEdges = new Set<string>();
         for (const tile of sortedTiles) {
@@ -2082,6 +2118,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           const owner = snap.lords[tile.owner];
           if (!owner) continue;
           const p1 = axialToPixel(tile.q, tile.r);
+          if (!inView(p1.x, p1.y)) continue;
           for (const n of oddRNeighbors(tile.q, tile.r, snap.gridSize)) {
             const neighbor = tileByCoord.get(`${n.q},${n.r}`);
             if (!neighbor || neighbor.owner !== tile.owner) continue;
@@ -2148,6 +2185,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         return true;
       };
 
+      const nowShieldMs = Date.now();
       for (const tile of sortedTiles) {
         const key = `${tile.q},${tile.r}`;
         const vis = fogMode ? getTileVisibility(tile) : 'visible';
@@ -2155,6 +2193,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         const isExploredOnly = fogMode && vis === 'explored';
 
         const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        if (!inView(cx, cy)) continue;
         const owner = tile.owner ? snap.lords[tile.owner] : null;
         const rift = riftByCoord.get(key);
         const isMine = Boolean(myAddr && tile.owner === myAddr);
@@ -2162,6 +2201,28 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
         // Owned Stronghold / Keep sprite (3-Tier LOD!)
         if (owner) {
+          // Subtle golden Spawn Grace Veil shield ring on newly planted Strongholds
+          if (
+            tile.isStronghold &&
+            typeof tile.spawnShieldUntil === 'number' &&
+            tile.spawnShieldUntil > nowShieldMs
+          ) {
+            const shieldPulse = 0.5 + 0.5 * Math.sin(t * 3.4 + tilePhase);
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(cx, cy - 2, (activeLod === 'world' ? 20 : 34) + shieldPulse * 3, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(251, 191, 36, ${0.07 + shieldPulse * 0.06})`;
+            ctx.fill();
+            ctx.setLineDash(activeLod === 'world' ? [] : [7, 5]);
+            ctx.lineDashOffset = -t * 10;
+            ctx.lineWidth = activeLod === 'world' ? 2.2 : 2.6;
+            ctx.strokeStyle = `rgba(253, 224, 71, ${0.58 + shieldPulse * 0.34})`;
+            ctx.shadowColor = '#fbbf24';
+            ctx.shadowBlur = 10;
+            ctx.stroke();
+            ctx.restore();
+          }
+
           if (activeLod === 'world') {
             // Clean strategic faction marker in World view (zero micro-sprite clutter)
             const markerR = tile.isStronghold ? 16 : 9;
@@ -2714,6 +2775,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           if (!isPrimary && !isAdjacent && cam.zoom < 1.85) continue;
 
           const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+          if (!inView(cx, cy)) continue;
           const ly = cy + 35;
           ctx.lineWidth = isPrimary ? 3 : 2.4;
           ctx.strokeStyle = isPrimary ? 'rgba(14, 10, 32, 0.92)' : 'rgba(14, 10, 32, 0.78)';
@@ -3933,6 +3995,25 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
   const fSnapUI = snapshot as FogSnapshot | null;
   const myHasKeep = Boolean(findMyPrimaryKeep(fSnapUI, myAddress));
+  const myLordUI = myAddress && snapshot ? (snapshot.lords[myAddress] as ScaledLordProfile | undefined) : undefined;
+  const myScanEnergyMax =
+    myLordUI && typeof myLordUI.maxScanEnergy === 'number' ? myLordUI.maxScanEnergy : 12;
+  const myScanEnergy = (() => {
+    if (!myLordUI || typeof myLordUI.scanEnergy !== 'number') return null;
+    if (typeof myLordUI.scanEnergyUpdatedAt !== 'number') return myLordUI.scanEnergy;
+    const baseMs = snapshot?.serverTime ?? Date.now();
+    let maxWt = 0;
+    if (snapshot && myAddress) {
+      for (const t of snapshot.tiles) {
+        if (t.owner === myAddress && t.structures.watchtower > maxWt) {
+          maxWt = t.structures.watchtower;
+        }
+      }
+    }
+    const regenMs = Math.max(2000, 5000 - maxWt * 800);
+    const gained = Math.floor(Math.max(0, baseMs - myLordUI.scanEnergyUpdatedAt) / regenMs);
+    return Math.min(myScanEnergyMax, myLordUI.scanEnergy + gained);
+  })();
   const activeRiftCount = snapshot
     ? snapshot.rifts.filter((r) => {
         if (r.status === 'collapsed') return false;
@@ -4266,7 +4347,10 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             }}
           >
             <Radar size={13} className={autoExplore ? 'spin-slow' : undefined} color={autoExplore ? '#5eead4' : '#cbd5e1'} />
-            <span>Auto-Scan</span>
+            <span>
+              Auto-Scan
+              {myScanEnergy !== null ? ` · ${myScanEnergy}/${myScanEnergyMax}` : ''}
+            </span>
           </button>
         )}
 

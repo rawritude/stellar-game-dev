@@ -52,6 +52,55 @@ export interface MarchWitness {
   etaAt: number;
 }
 
+export interface RiftEchoInfo {
+  distance: number;
+  direction: string;
+  intensity: string;
+}
+
+export interface ShardSummaryWithCapacity extends RealmSummary {
+  softCap?: number;
+  isCrowded?: boolean;
+  crowned?: boolean;
+}
+
+export interface RecommendedShardResult {
+  recommendedRealmId: number;
+  shard: ShardSummaryWithCapacity | null;
+  realms: ShardSummaryWithCapacity[];
+}
+
+export interface GrandLadderEntry {
+  rank?: number;
+  address: string;
+  callsign: string;
+  color?: string;
+  isAgent?: boolean;
+  essence: number;
+  deeds?: number;
+  tiles?: number;
+  relics?: number;
+  victories: number;
+  riftsClaimed?: number;
+  crownWins?: number;
+  shardId?: number;
+  realmId?: number;
+  shardName?: string;
+  realmName?: string;
+  oathbreaker?: boolean;
+  [key: string]: unknown;
+}
+
+export interface GrandLadderResponse {
+  ok?: boolean;
+  entries?: GrandLadderEntry[];
+  ladder?: GrandLadderEntry[];
+  total: number;
+  limit: number;
+  offset: number;
+  [key: string]: unknown;
+}
+
 export interface HexDaggerAgentOptions {
   nodeUrl?: string;
   realmId?: number;
@@ -60,6 +109,7 @@ export interface HexDaggerAgentOptions {
   color?: string;
   isAgent?: boolean;
   signRequests?: boolean;
+  fogMode?: boolean;
 }
 
 export interface DefenseWatcherOptions {
@@ -82,6 +132,7 @@ export class HexDaggerAgent {
   readonly color?: string;
   readonly isAgent: boolean;
   readonly signRequests: boolean;
+  readonly fogMode: boolean;
 
   private garrisons = new Map<string, GarrisonWitness>();
   private marches = new Map<string, MarchWitness>();
@@ -100,6 +151,7 @@ export class HexDaggerAgent {
     this.color = opts.color;
     this.isAgent = opts.isAgent ?? true;
     this.signRequests = opts.signRequests ?? true;
+    this.fogMode = opts.fogMode ?? false;
   }
 
   get secretKey(): string {
@@ -147,7 +199,12 @@ export class HexDaggerAgent {
   }
 
   private async postAction<T>(action: string, body: Record<string, unknown>): Promise<T> {
-    const fullBody = { realmId: this.realmId, address: this.address, ...body };
+    const fullBody = {
+      realmId: this.realmId,
+      address: this.address,
+      ...(this.fogMode ? { viewer: this.address, fogView: true, sparse: true } : {}),
+      ...body,
+    };
     const serializedBody = JSON.stringify(fullBody);
     const res = await fetch(`${this.nodeUrl}/api/action/${action}`, {
       method: 'POST',
@@ -177,14 +234,42 @@ export class HexDaggerAgent {
     return this.getJson('/api/health');
   }
 
-  async listRealms(): Promise<RealmSummary[]> {
-    const res = await this.getJson<{ realms: RealmSummary[] }>('/api/realms');
+  async listRealms(): Promise<ShardSummaryWithCapacity[]> {
+    const res = await this.getJson<{ realms: ShardSummaryWithCapacity[] }>('/api/realms');
     return res.realms;
+  }
+
+  async findRecommendedShard(): Promise<RecommendedShardResult> {
+    const res = await this.getJson<{
+      realms: ShardSummaryWithCapacity[];
+      recommendedRealmId?: number;
+    }>('/api/realms');
+    const realms = Array.isArray(res.realms) ? res.realms : [];
+    const recommendedRealmId =
+      typeof res.recommendedRealmId === 'number' && res.recommendedRealmId > 0
+        ? res.recommendedRealmId
+        : (realms[0]?.realmId ?? this.realmId);
+    const shard = realms.find((r) => r.realmId === recommendedRealmId) ?? null;
+    return { recommendedRealmId, shard, realms };
+  }
+
+  async getGrandLadder(opts?: {
+    limit?: number;
+    offset?: number;
+    search?: string;
+  }): Promise<GrandLadderResponse> {
+    const params = new URLSearchParams();
+    if (opts?.limit !== undefined) params.set('limit', String(opts.limit));
+    if (opts?.offset !== undefined) params.set('offset', String(opts.offset));
+    if (opts?.search) params.set('search', opts.search);
+    const qs = params.toString();
+    return this.getJson<GrandLadderResponse>(`/api/ladder${qs ? `?${qs}` : ''}`);
   }
 
   async spawnRealm(opts?: {
     name?: string;
     highStakes?: boolean;
+    gridSize?: 16 | 24;
   }): Promise<{ ok: true; realm: RealmSummary; realms: RealmSummary[] }> {
     const res = await fetch(`${this.nodeUrl}/api/realms/spawn`, {
       method: 'POST',
@@ -201,12 +286,18 @@ export class HexDaggerAgent {
   }
 
   async getRealm(realmId = this.realmId): Promise<RealmSnapshot> {
+    if (this.fogMode) {
+      return this.getJson(
+        `/api/realm?realmId=${realmId}&viewer=${encodeURIComponent(this.address)}&sparse=1`,
+      );
+    }
     return this.getJson(`/api/realm?realmId=${realmId}`);
   }
 
   async getEvents(since = 0, realmId = this.realmId): Promise<GameEvent[]> {
+    const viewerQuery = this.fogMode ? `&viewer=${encodeURIComponent(this.address)}` : '';
     const res = await this.getJson<{ events: GameEvent[] }>(
-      `/api/events?realmId=${realmId}&since=${since}`,
+      `/api/events?realmId=${realmId}&since=${since}${viewerQuery}`,
     );
     return res.events;
   }
@@ -220,12 +311,24 @@ export class HexDaggerAgent {
     onSnapshot?: (snapshot: RealmSnapshot) => void,
     onRealms?: (realms: RealmSummary[]) => void,
   ): () => void {
-    const wsUrl = this.nodeUrl.replace(/^http/, 'ws') + '/ws';
+    const wsBase = this.nodeUrl.replace(/^http/, 'ws') + '/ws';
+    const wsUrl = this.fogMode
+      ? `${wsBase}?realmId=${this.realmId}&viewer=${encodeURIComponent(this.address)}&sparse=1`
+      : wsBase;
     const ws = new WebSocket(wsUrl);
     let lastEventId = 0;
 
     ws.on('open', () => {
-      if (this.realmId !== 1) {
+      if (this.fogMode) {
+        ws.send(
+          JSON.stringify({
+            type: 'subscribe',
+            realmId: this.realmId,
+            viewer: this.address,
+            sparse: true,
+          }),
+        );
+      } else if (this.realmId !== 1) {
         ws.send(JSON.stringify({ type: 'subscribe', realmId: this.realmId }));
       }
     });
@@ -358,7 +461,7 @@ export class HexDaggerAgent {
   async exploreTile(
     q: number,
     r: number,
-    opts?: { scanHash?: string; fogView?: boolean },
+    opts?: { scanHash?: string; fogView?: boolean; sparse?: boolean },
   ): Promise<{
     ok: true;
     newlyExplored?: boolean;
@@ -374,6 +477,9 @@ export class HexDaggerAgent {
       neutralUnits: number;
     };
     bonusGold?: number;
+    scanEnergy?: number;
+    maxScanEnergy?: number;
+    riftEcho?: RiftEchoInfo | null;
     snapshot: RealmSnapshot;
   }> {
     return this.postAction('explore-tile', {
@@ -381,6 +487,7 @@ export class HexDaggerAgent {
       r,
       ...(opts?.scanHash ? { scanHash: opts.scanHash } : {}),
       ...(opts?.fogView !== undefined ? { fogView: opts.fogView } : {}),
+      ...(opts?.sparse !== undefined ? { sparse: opts.sparse } : {}),
     });
   }
 

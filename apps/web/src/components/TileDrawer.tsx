@@ -44,7 +44,7 @@ import {
 } from 'lucide-react';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
 import { shortAddress } from '../lib/wallet';
-import type { PinnedZkIntel } from '../lib/api';
+import type { PinnedZkIntel, ScaledLordProfile, ScaledTileState } from '../lib/api';
 import {
   BADGE_OATHBREAKER,
   BADGE_WARBAND,
@@ -756,6 +756,31 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
               scanningCoord !== null &&
               scanningCoord.q === selectedTile.q &&
               scanningCoord.r === selectedTile.r;
+            const scaledLord = myLord as ScaledLordProfile | null;
+            const maxEnergy =
+              scaledLord && typeof scaledLord.maxScanEnergy === 'number'
+                ? scaledLord.maxScanEnergy
+                : 12;
+            let maxWtLv = 0;
+            for (const t of myTiles) {
+              if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
+            }
+            const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
+            const regenSec = Math.round((regenMs / 1000) * 10) / 10;
+            const rawEnergy =
+              scaledLord && typeof scaledLord.scanEnergy === 'number'
+                ? scaledLord.scanEnergy
+                : null;
+            const curEnergy =
+              rawEnergy !== null && scaledLord && typeof scaledLord.scanEnergyUpdatedAt === 'number'
+                ? Math.min(
+                    maxEnergy,
+                    rawEnergy +
+                      Math.floor(Math.max(0, nowMs - scaledLord.scanEnergyUpdatedAt) / regenMs),
+                  )
+                : rawEnergy;
+            const outOfEnergy = curEnergy !== null && curEnergy < 1;
+
             return (
               <div className="game-card fog-inspector-card">
                 <div className="fog-inspector-orb">
@@ -773,11 +798,21 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     ? 'On your explored frontier. Run a local scan to unveil terrain, neutral packs, or hidden Rift Dungeons (+3g bonus, +6g for Rifts).'
                     : 'Deep inside the Fog of War. Uncover an adjacent hex first to reach this sector.'}
                 </p>
+                {curEnergy !== null && (
+                  <div className={`scan-energy-pill ${outOfEnergy ? 'is-empty' : ''}`}>
+                    <Zap size={12} color={outOfEnergy ? '#fbbf24' : '#5eead4'} />
+                    <span className="mono">
+                      {curEnergy}/{maxEnergy} Energy
+                    </span>
+                    <span style={{ opacity: 0.72 }}>·</span>
+                    <span>+1 every {regenSec}s</span>
+                  </div>
+                )}
                 <button
                   type="button"
                   className="btn-chunky btn-sky"
-                  style={{ width: '100%', marginTop: 12, padding: '11px 14px', fontSize: 13.5 }}
-                  disabled={busy || isScanning || !isFrontierSelected || !onExploreTile}
+                  style={{ width: '100%', marginTop: 10, padding: '11px 14px', fontSize: 13.5 }}
+                  disabled={busy || isScanning || outOfEnergy || !isFrontierSelected || !onExploreTile}
                   onClick={() => {
                     if (onExploreTile) void onExploreTile(selectedTile.q, selectedTile.r);
                   }}
@@ -786,6 +821,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <>
                       <Loader2 size={15} className="spin-slow" />
                       Scanning Mist...
+                    </>
+                  ) : outOfEnergy ? (
+                    <>
+                      <Timer size={15} />
+                      Recharging Scan Energy…
                     </>
                   ) : isFrontierSelected ? (
                     <>
@@ -900,6 +940,20 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       )}
                       Threat T{selectedTile.threatTier}
                     </span>
+                    {(() => {
+                      const shieldUntil = (selectedTile as ScaledTileState).spawnShieldUntil;
+                      if (!shieldUntil || shieldUntil <= nowMs) return null;
+                      const secsLeft = Math.max(1, Math.ceil((shieldUntil - nowMs) / 1000));
+                      return (
+                        <span
+                          className="spawn-veil-pill"
+                          title="Spawn Grace Veil: blocks hostile PvP raids on this Keep until timer ends (breaks immediately if the owner launches a hostile raid)."
+                        >
+                          <Shield size={11} color="#fde047" />
+                          <span>Spawn Veil · {secsLeft}s</span>
+                        </span>
+                      );
+                    })()}
                     {domainLinks > 0 && (
                       <span
                         className="badge"
@@ -1430,6 +1484,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       ? Math.max(0, Math.ceil((minHoldMs - holdElapsedMs) / 1000))
                       : 0;
                   const extractLocked = earlyUnlockSecs > 0;
+                  const riftExtra = selectedRift as RiftDungeon & {
+                    delveChoice?: 'smash_boss' | 'sneak_vault' | null;
+                    relicBonusBps?: number;
+                  };
+                  const isEmpoweredRift =
+                    Boolean(riftExtra.relicBonusBps && riftExtra.relicBonusBps > 0) ||
+                    riftExtra.delveChoice === 'smash_boss';
 
                   return (
                     <>
@@ -1439,6 +1500,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             className="btn-chunky btn-gold btn-sm"
                             style={{ flex: 1 }}
                             disabled={busy || extractLocked}
+                            title={
+                              !isCollapsedReady && isEmpoweredRift
+                                ? 'Early extract skips Empowered Relic NFT — wait for full collapse to mint it!'
+                                : undefined
+                            }
                             onClick={() => onClaimRiftCollapse(selectedRift.id)}
                           >
                             <img src={LOOT_CHEST_SPRITE} alt="Loot" className="pixel-art" style={{ width: 18, height: 18 }} />
@@ -1461,8 +1527,18 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         )}
                       </div>
                       {isMyClaimed && (
-                        <div style={{ fontSize: 10, color: '#cbd5e1', marginTop: 5, textAlign: 'center', lineHeight: 1.3 }}>
-                          Early Extract: 50% Gold/Ess (No Relic) · Full Collapse: 100% + SEP-50 Relic
+                        <div
+                          style={{
+                            fontSize: 10,
+                            color: !isCollapsedReady && isEmpoweredRift ? '#fde047' : '#cbd5e1',
+                            marginTop: 5,
+                            textAlign: 'center',
+                            lineHeight: 1.3,
+                          }}
+                        >
+                          {!isCollapsedReady && isEmpoweredRift
+                            ? 'Early extract skips Empowered Relic NFT — wait for full collapse to mint it!'
+                            : 'Early Extract: 50% Gold/Ess (No Relic) · Full Collapse: 100% + SEP-50 Relic'}
                         </div>
                       )}
                     </>

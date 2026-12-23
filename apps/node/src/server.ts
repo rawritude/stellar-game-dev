@@ -26,14 +26,25 @@ import {
   verifySignedAction,
 } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
-import { ActionError, WorldEngine, type WorldEngineOptions } from './engine.js';
+import {
+  ActionError,
+  SHARD_SOFT_CAP as DEFAULT_SHARD_SOFT_CAP,
+  WorldEngine,
+  type LadderEntry,
+  type WorldEngineOptions,
+} from './engine.js';
 import {
   PersistenceManager,
   loadPersistedRealms,
+  saveRealmsStateAsync,
   type PersistedRealmState,
   type PersistedWorldFile,
 } from './persistence.js';
-import { createRateLimiter } from './rateLimit.js';
+import {
+  createRateLimiter,
+  getClientIp,
+  getVerifiedAddressOrIpKey,
+} from './rateLimit.js';
 import {
   buildTestnetTx,
   fundTestnetAccount,
@@ -46,8 +57,12 @@ import { verifyProofOnSorobanTestnet } from './sorobanVerify.js';
 import { loadVkey, type CircuitName } from './zk.js';
 
 const PORT = Number(process.env.PORT) || 3001;
-const MAX_REALMS = 8;
-const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+const MAX_REALMS = Math.max(2, Number(process.env.HEX_MAX_REALMS || 64));
+const SHARD_SOFT_CAP = Math.max(2, Number(process.env.HEX_SHARD_SOFT_CAP || DEFAULT_SHARD_SOFT_CAP));
+const ROMAN_NUMERALS = [
+  'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII',
+  'IX', 'X', 'XI', 'XII', 'XIII', 'XIV', 'XV', 'XVI',
+];
 
 function parseCorsOrigin(raw: string | undefined): string | string[] {
   const trimmed = raw?.trim();
@@ -75,6 +90,7 @@ const testnetTxLimiter = createRateLimiter({
   windowMs: 60_000,
   max: 20,
   label: 'testnet transaction',
+  keyGenerator: getVerifiedAddressOrIpKey,
 });
 
 const arenaDemoLimiter = createRateLimiter({
@@ -83,10 +99,18 @@ const arenaDemoLimiter = createRateLimiter({
   label: 'arena demo',
 });
 
-const actionLimiter = createRateLimiter({
+const actionIpDdosLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 2000,
+  label: 'action IP guard',
+  keyGenerator: (req) => `ip:${getClientIp(req)}`,
+});
+
+const actionAddressLimiter = createRateLimiter({
   windowMs: 60_000,
   max: 240,
   label: 'action',
+  keyGenerator: getVerifiedAddressOrIpKey,
 });
 
 const TESTNET_RATE_LIMITED_ACTIONS = new Set([
@@ -104,16 +128,18 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
 // ============================================================================
-// Multi-Shard Realm Manager
+// Multi-Shard Realm Manager (Elastic Auto-Sharding)
 // ============================================================================
 
 const realms = new Map<number, WorldEngine>();
 const clientRealms = new Map<WebSocket, number>();
 const clientViewers = new Map<WebSocket, string | null>();
+const clientSparse = new Map<WebSocket, boolean>();
 const broadcastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastBroadcastAt = new Map<number, number>();
 let lastRealmsFingerprint = '';
 let nextRealmId = 1;
+let spawningOpenShard: Promise<WorldEngine | null> | null = null;
 
 function parseRealmId(raw: unknown): number {
   if (raw === undefined || raw === null || raw === '') return 1;
@@ -132,19 +158,72 @@ function getRealmEngine(realmId: number): WorldEngine {
   return target;
 }
 
-function getRealmSummaries(): RealmSummary[] {
+function getRealmSummaries(): Array<RealmSummary & { softCap: number; isCrowded: boolean }> {
   return Array.from(realms.values())
     .sort((a, b) => a.realmId - b.realmId)
-    .map((r) => r.getSummary());
+    .map((r) => {
+      const s = r.getSummary();
+      return {
+        ...s,
+        softCap: SHARD_SOFT_CAP,
+        isCrowded: s.lordCount >= SHARD_SOFT_CAP,
+      };
+    });
 }
 
 function getRecommendedRealmId(): number {
   const sorted = Array.from(realms.values()).sort((a, b) => a.realmId - b.realmId);
   const uncrowned = sorted.filter((r) => !r.hasCrownWinner());
   if (uncrowned.length > 0) {
-    return uncrowned[uncrowned.length - 1].realmId;
+    const withCounts = uncrowned.map((r) => ({
+      engine: r,
+      lordCount: r.getSummary().lordCount,
+    }));
+    const underCap = withCounts.filter((entry) => entry.lordCount < SHARD_SOFT_CAP);
+    const pool = underCap.length > 0 ? underCap : withCounts;
+    pool.sort((a, b) => a.lordCount - b.lordCount || a.engine.realmId - b.engine.realmId);
+    return pool[0].engine.realmId;
   }
   return sorted[0]?.realmId ?? 1;
+}
+
+async function ensureOpenShard(): Promise<WorldEngine | null> {
+  const uncrowned = Array.from(realms.values()).filter((r) => !r.hasCrownWinner());
+  const hasOpenUnderCap = uncrowned.some((r) => r.getSummary().lordCount < SHARD_SOFT_CAP);
+  if (hasOpenUnderCap || realms.size >= MAX_REALMS) {
+    return null;
+  }
+  if (spawningOpenShard) {
+    return spawningOpenShard;
+  }
+
+  spawningOpenShard = (async () => {
+    try {
+      const id = nextRealmId++;
+      const roman = ROMAN_NUMERALS[id - 1] ?? String(id);
+      const engine = await createAndBootRealm({
+        realmId: id,
+        name: `Shard ${roman}: Frontier Mist`,
+        gridSize: 16,
+        speedMultiplier: 2,
+        bondCost: 60,
+        riftTierBias: 'balanced',
+        stakesLabel: 'Blitz (60g Bond)',
+        maxActiveRifts: 6,
+      });
+      console.log(
+        `[HEX & DAGGER Node] Auto-spawned elastic shard "${engine.name}" (#${engine.realmId}) [softCap=${SHARD_SOFT_CAP}]`,
+      );
+      return engine;
+    } catch (err) {
+      console.error('[HEX & DAGGER Node] Elastic auto-shard spawn failed:', err);
+      return null;
+    } finally {
+      spawningOpenShard = null;
+    }
+  })();
+
+  return spawningOpenShard;
 }
 
 function computeRealmsFingerprint(summaries: RealmSummary[]): string {
@@ -166,6 +245,7 @@ function broadcastRealmsNow(force = false): void {
   const payload = JSON.stringify({
     type: 'realms',
     data: summaries,
+    recommendedRealmId: getRecommendedRealmId(),
   });
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN) {
@@ -176,20 +256,33 @@ function broadcastRealmsNow(force = false): void {
 
 function broadcastSnapshotNow(realmId: number): void {
   const target = realms.get(realmId);
-  if (!target) return;
-  if (wss.clients.size === 0) return;
+  if (!target || wss.clients.size === 0) return;
+
+  // Skip work entirely if no open WebSocket client is subscribed to this shard
+  let hasSubscriber = false;
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN && clientRealms.get(client) === realmId) {
+      hasSubscriber = true;
+      break;
+    }
+  }
+  if (!hasSubscriber) return;
+
+  // Warm cached base snapshot ONCE per tick/broadcast
+  target.getSnapshot();
 
   const payloadCache = new Map<string, string>();
   for (const client of wss.clients) {
-    if (client.readyState === WebSocket.OPEN && (clientRealms.get(client) ?? 1) === realmId) {
+    if (client.readyState === WebSocket.OPEN && clientRealms.get(client) === realmId) {
       const viewer = clientViewers.get(client) ?? null;
-      const cacheKey = viewer ?? '';
+      const sparse = clientSparse.get(client) ?? false;
+      const cacheKey = `${viewer ?? ''}:${sparse ? '1' : '0'}`;
       let payload = payloadCache.get(cacheKey);
       if (payload === undefined) {
         payload = JSON.stringify({
           type: 'snapshot',
           realmId,
-          data: target.getSnapshotForViewer(viewer),
+          data: target.getSnapshotForViewer(viewer, sparse ? { sparse: true } : undefined),
         });
         payloadCache.set(cacheKey, payload);
       }
@@ -222,6 +315,7 @@ function scheduleBroadcast(realmId: number): void {
 }
 
 const persistence = new PersistenceManager();
+let asyncSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 function buildPersistedWorldFile(): PersistedWorldFile {
   return {
@@ -234,9 +328,23 @@ function buildPersistedWorldFile(): PersistedWorldFile {
   };
 }
 
+function scheduleAsyncSave(): void {
+  if (asyncSaveTimer) return;
+  asyncSaveTimer = setTimeout(() => {
+    asyncSaveTimer = null;
+    void saveRealmsStateAsync(persistence.filePath, buildPersistedWorldFile()).catch((err) => {
+      console.error(
+        `[persistence] Async save failed for ${persistence.filePath}:`,
+        err instanceof Error ? err.message : err,
+      );
+    });
+  }, persistence.debounceMs);
+  asyncSaveTimer.unref?.();
+}
+
 function handleRealmStateChange(id: number): void {
   scheduleBroadcast(id);
-  persistence.scheduleSave();
+  scheduleAsyncSave();
 }
 
 function restoreRealmFromState(saved: PersistedRealmState): WorldEngine {
@@ -275,7 +383,7 @@ async function createAndBootRealm(opts: Omit<WorldEngineOptions, 'onStateChange'
   await engine.init();
   realms.set(realmId, engine);
   broadcastRealmsNow(true);
-  persistence.scheduleSave();
+  scheduleAsyncSave();
   return engine;
 }
 
@@ -645,6 +753,10 @@ async function dispatchAction(
   const engine = getRealmEngine(realmId);
   const result = await handler(engine, payload, authMeta);
 
+  if (actionName === 'register') {
+    await ensureOpenShard();
+  }
+
   if (actionName !== 'explore-tile' && result && typeof result === 'object' && 'snapshot' in result) {
     const rawAddr =
       typeof payload.address === 'string' && payload.address.trim()
@@ -654,12 +766,13 @@ async function dispatchAction(
           : '';
     const fogRequested = payload.fogView === true && isValidStellarAddress(rawAddr);
     const viewer = fogRequested ? rawAddr : forcedViewer && isValidStellarAddress(forcedViewer) ? forcedViewer : null;
+    const sparse = payload.sparse === true;
     if (viewer) {
       return {
         realmId,
         result: {
           ...(result as Record<string, unknown>),
-          snapshot: engine.getSnapshotForViewer(viewer),
+          snapshot: engine.getSnapshotForViewer(viewer, sparse ? { sparse: true } : undefined),
         },
       };
     }
@@ -699,35 +812,67 @@ function getCircuitArtifactBase64(filename: string): string | null {
 }
 
 // ============================================================================
-// WebSocket Transport (per-socket realm subscription)
+// WebSocket Transport (per-socket realm subscription + zero-leak fog init)
 // ============================================================================
 
-wss.on('connection', (ws) => {
-  const defaultRealmId = 1;
-  clientRealms.set(ws, defaultRealmId);
-  clientViewers.set(ws, null);
+wss.on('connection', (ws, req) => {
+  let initialRealmId = 1;
+  let initialViewer: string | null = null;
+  let initialSparse = false;
+  try {
+    const parsedUrl = new URL(req.url ?? '/ws', 'http://localhost');
+    const qRealm = parsedUrl.searchParams.get('realmId');
+    if (qRealm) {
+      initialRealmId = parseRealmId(qRealm);
+    }
+    const qViewer = parsedUrl.searchParams.get('viewer')?.trim() ?? '';
+    if (qViewer && isValidStellarAddress(qViewer)) {
+      initialViewer = qViewer;
+    }
+    const qSparse = parsedUrl.searchParams.get('sparse');
+    if (qSparse === '1' || qSparse === 'true') {
+      initialSparse = true;
+    }
+  } catch {
+    initialRealmId = 1;
+    initialViewer = null;
+    initialSparse = false;
+  }
+
+  clientViewers.set(ws, initialViewer);
+  clientSparse.set(ws, initialSparse);
 
   ws.send(
     JSON.stringify({
       type: 'realms',
       data: getRealmSummaries(),
+      recommendedRealmId: getRecommendedRealmId(),
     }),
   );
 
-  const primary = realms.get(defaultRealmId);
-  if (primary) {
-    ws.send(
-      JSON.stringify({
-        type: 'snapshot',
-        realmId: defaultRealmId,
-        data: primary.getSnapshot(),
-      }),
-    );
+  // Zero-leak guarantee: only subscribe & send an initial snapshot immediately when a valid viewer is supplied.
+  // Clients without a viewer query param wait for their explicit `subscribe` frame.
+  if (initialViewer) {
+    clientRealms.set(ws, initialRealmId);
+    const target = realms.get(initialRealmId);
+    if (target) {
+      ws.send(
+        JSON.stringify({
+          type: 'snapshot',
+          realmId: initialRealmId,
+          data: target.getSnapshotForViewer(
+            initialViewer,
+            initialSparse ? { sparse: true } : undefined,
+          ),
+        }),
+      );
+    }
   }
 
   ws.on('close', () => {
     clientRealms.delete(ws);
     clientViewers.delete(ws);
+    clientSparse.delete(ws);
   });
 
   ws.on('message', async (raw) => {
@@ -750,12 +895,14 @@ wss.on('connection', (ws) => {
         const target = getRealmEngine(realmId);
         const rawViewer = typeof msg.viewer === 'string' ? msg.viewer.trim() : '';
         const viewer = rawViewer && isValidStellarAddress(rawViewer) ? rawViewer : null;
+        const sparse = msg.sparse === true || msg.sparse === '1' || msg.sparse === 'true';
         clientRealms.set(ws, realmId);
         clientViewers.set(ws, viewer);
+        clientSparse.set(ws, sparse);
         sendReply({
           type: 'snapshot',
           realmId,
-          data: target.getSnapshotForViewer(viewer),
+          data: target.getSnapshotForViewer(viewer, sparse ? { sparse: true } : undefined),
         });
       } catch (err) {
         sendReply({
@@ -900,12 +1047,18 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/api/realms', (_req, res) => {
-  res.json({
-    realms: getRealmSummaries(),
-    recommendedRealmId: getRecommendedRealmId(),
-  });
-});
+app.get(
+  '/api/realms',
+  wrap(async () => {
+    await ensureOpenShard();
+    return {
+      realms: getRealmSummaries(),
+      recommendedRealmId: getRecommendedRealmId(),
+      softCap: SHARD_SOFT_CAP,
+      maxRealms: MAX_REALMS,
+    };
+  }),
+);
 
 app.post(
   '/api/realms/spawn',
@@ -914,8 +1067,16 @@ app.post(
     if (realms.size >= MAX_REALMS) {
       throw new ActionError(`Maximum active shards reached (${MAX_REALMS})`, 409);
     }
-    const body = (req.body ?? {}) as { name?: unknown; highStakes?: unknown };
+    const body = (req.body ?? {}) as { name?: unknown; highStakes?: unknown; gridSize?: unknown };
     const highStakes = Boolean(body.highStakes);
+    let gridSize: 16 | 24 = 16;
+    if (body.gridSize !== undefined && body.gridSize !== null && body.gridSize !== '') {
+      const parsedSize = Number(body.gridSize);
+      if (parsedSize !== 16 && parsedSize !== 24) {
+        throw new ActionError('gridSize must be 16 or 24', 400);
+      }
+      gridSize = parsedSize;
+    }
     const id = nextRealmId++;
     const roman = ROMAN_NUMERALS[id - 1] ?? String(id);
     const rawName = typeof body.name === 'string' ? body.name.trim().slice(0, 48) : '';
@@ -925,17 +1086,23 @@ app.post(
     const engine = await createAndBootRealm({
       realmId: id,
       name,
-      gridSize: 16,
+      gridSize,
       speedMultiplier: 2,
       bondCost: highStakes ? 90 : 60,
       riftTierBias: highStakes ? 'high_stakes' : 'balanced',
-      stakesLabel: highStakes ? 'High-Stakes (90g Bond)' : 'Blitz (60g Bond)',
-      maxActiveRifts: 6,
+      stakesLabel: highStakes
+        ? `High-Stakes (${gridSize}×${gridSize}, 90g Bond)`
+        : `Blitz (${gridSize}×${gridSize}, 60g Bond)`,
+      maxActiveRifts: gridSize === 24 ? 10 : 6,
     });
 
     return {
       ok: true,
-      realm: engine.getSummary(),
+      realm: {
+        ...engine.getSummary(),
+        softCap: SHARD_SOFT_CAP,
+        isCrowded: engine.getSummary().lordCount >= SHARD_SOFT_CAP,
+      },
       realms: getRealmSummaries(),
       recommendedRealmId: getRecommendedRealmId(),
     };
@@ -948,7 +1115,11 @@ app.get(
     const realmId = parseRealmId(req.query.realmId);
     const rawViewer = typeof req.query.viewer === 'string' ? req.query.viewer.trim() : '';
     const viewer = rawViewer && isValidStellarAddress(rawViewer) ? rawViewer : null;
-    return getRealmEngine(realmId).getSnapshotForViewer(viewer);
+    const sparse = req.query.sparse === '1' || req.query.sparse === 'true';
+    return getRealmEngine(realmId).getSnapshotForViewer(
+      viewer,
+      sparse ? { sparse: true } : undefined,
+    );
   }),
 );
 
@@ -957,7 +1128,96 @@ app.get(
   wrap((req) => {
     const realmId = parseRealmId(req.query.realmId);
     const since = Number(req.query.since) || 0;
-    return { events: getRealmEngine(realmId).getEventsSince(since) };
+    const rawViewer = typeof req.query.viewer === 'string' ? req.query.viewer.trim() : '';
+    const viewer = rawViewer && isValidStellarAddress(rawViewer) ? rawViewer : null;
+    return { events: getRealmEngine(realmId).getEventsForViewer(since, viewer) };
+  }),
+);
+
+app.get(
+  '/api/lords',
+  wrap((req) => {
+    const realmId = parseRealmId(req.query.realmId);
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    const limit = Number(req.query.limit ?? 25);
+    const offset = Number(req.query.offset ?? 0);
+    return getRealmEngine(realmId).getPaginatedLords(search, limit, offset);
+  }),
+);
+
+app.get(
+  '/api/ladder',
+  wrap((req) => {
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+    const rawLimit = Number(req.query.limit ?? 25);
+    const rawOffset = Number(req.query.offset ?? 0);
+    const limit = Math.max(1, Math.min(100, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 25));
+    const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.floor(rawOffset) : 0);
+
+    const byAddress = new Map<string, LadderEntry & { shardCount: number; bestShardEssence: number }>();
+    for (const engine of realms.values()) {
+      for (const entry of engine.getLadderEntries()) {
+        const existing = byAddress.get(entry.address);
+        if (!existing) {
+          byAddress.set(entry.address, {
+            ...entry,
+            shardCount: 1,
+            bestShardEssence: entry.essence,
+          });
+        } else {
+          existing.essence += entry.essence;
+          existing.gold += entry.gold;
+          existing.tiles += entry.tiles;
+          existing.relics += entry.relics;
+          existing.victories += entry.victories;
+          existing.riftsClaimed += entry.riftsClaimed;
+          existing.crownWins += entry.crownWins;
+          existing.oathbreaker = existing.oathbreaker || entry.oathbreaker;
+          existing.shardCount += 1;
+          if (
+            entry.essence > existing.bestShardEssence ||
+            (entry.essence === existing.bestShardEssence && entry.joinedAt > existing.joinedAt)
+          ) {
+            existing.bestShardEssence = entry.essence;
+            existing.realmId = entry.realmId;
+            existing.realmName = entry.realmName;
+            existing.callsign = entry.callsign;
+            existing.color = entry.color;
+            existing.joinedAt = entry.joinedAt;
+          }
+        }
+      }
+    }
+
+    const all = Array.from(byAddress.values()).map(({ bestShardEssence: _best, ...rest }) => rest);
+    const filtered = search
+      ? all.filter(
+          (item) =>
+            item.callsign.toLowerCase().includes(search) ||
+            item.address.toLowerCase().includes(search),
+        )
+      : all;
+
+    filtered.sort((a, b) => {
+      if (b.crownWins !== a.crownWins) return b.crownWins - a.crownWins;
+      if (b.essence !== a.essence) return b.essence - a.essence;
+      if (b.victories !== a.victories) return b.victories - a.victories;
+      return b.tiles - a.tiles;
+    });
+
+    const ranked = filtered.slice(offset, offset + limit).map((item, idx) => ({
+      rank: offset + idx + 1,
+      ...item,
+    }));
+
+    return {
+      ok: true,
+      entries: ranked,
+      total: filtered.length,
+      limit,
+      offset,
+      shardCount: realms.size,
+    };
   }),
 );
 
@@ -1027,7 +1287,10 @@ app.get(
   '/api/sep50/deed/:q/:r',
   wrap((req) => {
     const realmId = parseRealmId(req.query.realmId);
-    const snapshot = getRealmEngine(realmId).getSnapshot();
+    const rawViewer = typeof req.query.viewer === 'string' ? req.query.viewer.trim() : '';
+    const viewer = rawViewer && isValidStellarAddress(rawViewer) ? rawViewer : null;
+    const engine = getRealmEngine(realmId);
+    const snapshot = viewer ? engine.getSnapshotForViewer(viewer) : engine.getSnapshot();
     const q = Number(req.params.q);
     const r = Number(req.params.r);
     if (
@@ -1043,6 +1306,9 @@ app.get(
     const tile = snapshot.tiles.find((t) => t.q === q && t.r === r);
     if (!tile) {
       throw new ActionError(`Tile (${q}, ${r}) not found`, 404);
+    }
+    if (viewer && tile.visibility === 'unexplored') {
+      throw new ActionError('Explore this hex through the mist before inspecting its deed metadata', 403);
     }
     const tokenId = tile.deedTokenId ?? computeLandDeedTokenId(snapshot.realmId, tile.q, tile.r);
     const metadata = buildLandDeedMetadata({
@@ -1137,7 +1403,13 @@ app.get(
   })),
 );
 
-// Per-IP token-bucket rate limiting (3 req/min for arena demo, 20 req/min for Testnet tx routes, 240 req/min for all other actions)
+// Outer per-IP DDoS guard (2000 req/min/IP) runs BEFORE Ed25519 signature verification
+app.use('/api/action', actionIpDdosLimiter);
+
+// Authenticated action endpoints (strict Stellar Ed25519 signature verification + replay protection)
+app.use('/api/action', requireStellarAuth);
+
+// Inner per-verified-address token-bucket rate limiting (240 req/min per Stellar address, 20/min Testnet tx, 3/min arena demo)
 app.use('/api/action', (req, res, next) => {
   const actionName = req.path.replace(/^\/+/, '').split('/')[0] ?? '';
   if (actionName === 'arena-demo') {
@@ -1148,11 +1420,8 @@ app.use('/api/action', (req, res, next) => {
     testnetTxLimiter(req, res, next);
     return;
   }
-  actionLimiter(req, res, next);
+  actionAddressLimiter(req, res, next);
 });
-
-// Authenticated action endpoints (strict Stellar Ed25519 signature verification + replay protection)
-app.use('/api/action', requireStellarAuth);
 
 app.post(
   '/api/action/:name',
@@ -1254,12 +1523,16 @@ async function main(): Promise<void> {
       `[HEX & DAGGER Node] Authoritative Multi-Shard World Node listening on http://localhost:${PORT} (WS /ws)`,
     );
     console.log(
-      `[HEX & DAGGER Node] ${realms.size}× 16×16 Shards live | drand=${drand?.source ?? 'unknown'} round=#${drand?.round ?? 0} | Groth16 BN254 vkeys preloaded | persistence=${persistence.filePath}`,
+      `[HEX & DAGGER Node] ${realms.size} Shard(s) live (softCap=${SHARD_SOFT_CAP}, maxRealms=${MAX_REALMS}) | drand=${drand?.source ?? 'unknown'} round=#${drand?.round ?? 0} | Groth16 BN254 vkeys preloaded | persistence=${persistence.filePath}`,
     );
   });
 }
 
 function shutdown(): void {
+  if (asyncSaveTimer) {
+    clearTimeout(asyncSaveTimer);
+    asyncSaveTimer = null;
+  }
   const saved = persistence.flushNow();
   if (saved) {
     console.log(`[HEX & DAGGER Node] Flushed ${realms.size} shard(s) to ${persistence.filePath}`);

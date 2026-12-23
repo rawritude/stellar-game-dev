@@ -11,6 +11,91 @@ import {
 export type TileVisibility = 'unexplored' | 'explored' | 'visible';
 
 export const BASE_VISION_RADIUS = 2;
+export const MAX_SCAN_ENERGY = 12;
+export const SCAN_ENERGY_REGEN_MS = 5000;
+export const SPAWN_GRACE_MS = 90_000;
+
+export type CompassDirection = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
+
+export interface RiftEchoHint {
+  distance: number;
+  direction: CompassDirection;
+  intensity: 'strong' | 'faint';
+}
+
+const SQRT3_OVER_2 = 0.8660254037844386;
+
+function oddRVisualCoords(q: number, r: number): { x: number; y: number } {
+  return {
+    x: q + ((r & 1) !== 0 ? 0.5 : 0),
+    y: r * SQRT3_OVER_2,
+  };
+}
+
+function compassFromDelta(dx: number, dy: number): CompassDirection {
+  const sector = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
+  switch (sector) {
+    case 0:
+      return 'E';
+    case 1:
+      return 'SE';
+    case 2:
+      return 'S';
+    case 3:
+      return 'SW';
+    case -1:
+      return 'NE';
+    case -2:
+      return 'N';
+    case -3:
+      return 'NW';
+    default:
+      return 'W';
+  }
+}
+
+function fnv1a32(input: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+export function computeRiftEchoHint(
+  q: number,
+  r: number,
+  rifts: Array<{ q: number; r: number; status: string }>,
+  maxDist = 4,
+): RiftEchoHint | null {
+  let nearest: { q: number; r: number; dist: number } | null = null;
+  for (const rift of rifts) {
+    if (rift.status === 'collapsed') continue;
+    const dist = hexDistance(q, r, rift.q, rift.r);
+    if (dist < 1 || dist > maxDist) continue;
+    if (
+      !nearest ||
+      dist < nearest.dist ||
+      (dist === nearest.dist && (rift.r < nearest.r || (rift.r === nearest.r && rift.q < nearest.q)))
+    ) {
+      nearest = { q: rift.q, r: rift.r, dist };
+    }
+  }
+
+  if (!nearest) return null;
+
+  const origin = oddRVisualCoords(q, r);
+  const target = oddRVisualCoords(nearest.q, nearest.r);
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+
+  return {
+    distance: nearest.dist,
+    direction: compassFromDelta(dx, dy),
+    intensity: nearest.dist <= 2 ? 'strong' : 'faint',
+  };
+}
 
 export function coordKey(q: number, r: number): string {
   return `${q},${r}`;
@@ -128,42 +213,120 @@ export function pickBestSpawnHex(
   tiles: TileState[],
   rifts: RiftDungeon[],
   gridSize: number,
+  viewerSeed?: string,
 ): { q: number; r: number } | null {
-  const activeRiftKeys = new Set(
-    rifts.filter((rf) => rf.status !== 'collapsed').map((rf) => coordKey(rf.q, rf.r)),
-  );
+  const activeRifts = rifts.filter((rf) => rf.status !== 'collapsed');
+  const activeRiftKeys = new Set(activeRifts.map((rf) => coordKey(rf.q, rf.r)));
 
   const candidates = tiles.filter(
     (tile) => tile.owner === null && !tile.isStronghold && !activeRiftKeys.has(coordKey(tile.q, tile.r)),
   );
   if (candidates.length === 0) return null;
 
-  const ownedTiles = tiles.filter((tile) => tile.owner !== null);
-  const minDistToOwned = (tile: TileState): number => {
-    if (ownedTiles.length === 0) return Infinity;
+  const strongholdTiles = tiles.filter((tile) => tile.isStronghold);
+  const spacedAnchors = strongholdTiles.length > 0 ? strongholdTiles : tiles.filter((tile) => tile.owner !== null);
+  const minDistCache = new Map<string, number>();
+  const minDistToStronghold = (tile: TileState): number => {
+    const key = coordKey(tile.q, tile.r);
+    const cached = minDistCache.get(key);
+    if (cached !== undefined) return cached;
+    if (spacedAnchors.length === 0) {
+      minDistCache.set(key, Infinity);
+      return Infinity;
+    }
     let best = Infinity;
-    for (const owned of ownedTiles) {
-      const d = hexDistance(tile.q, tile.r, owned.q, owned.r);
+    for (const anchor of spacedAnchors) {
+      const d = hexDistance(tile.q, tile.r, anchor.q, anchor.r);
       if (d < best) best = d;
     }
+    minDistCache.set(key, best);
     return best;
+  };
+
+  const isSafeFromRifts = (tile: TileState): boolean => {
+    for (const rift of activeRifts) {
+      if (hexDistance(tile.q, tile.r, rift.q, rift.r) <= 1) return false;
+    }
+    return true;
+  };
+
+  const isHardBorder = (tile: TileState): boolean =>
+    tile.q === 0 || tile.q === gridSize - 1 || tile.r === 0 || tile.r === gridSize - 1;
+
+  const half = (gridSize - 1) / 2;
+  const centerX = half + 0.25;
+  const centerY = half * SQRT3_OVER_2;
+  const distFromCenter = (tile: TileState): number => {
+    const pos = oddRVisualCoords(tile.q, tile.r);
+    return Math.hypot(pos.x - centerX, pos.y - centerY);
+  };
+
+  const outerMin = gridSize * 0.36;
+  const outerMax = gridSize * 0.46;
+  const idealDist = gridSize * 0.41;
+
+  const isOuterRim = (tile: TileState): boolean => {
+    if (isHardBorder(tile)) return false;
+    const d = distFromCenter(tile);
+    return d >= outerMin && d <= outerMax;
   };
 
   const isPreferredBiome = (tile: TileState): boolean =>
     tile.biome === 'meadow' || tile.biome === 'crags';
 
-  const tiers: TileState[][] = [
-    candidates.filter((t) => isPreferredBiome(t) && minDistToOwned(t) >= 3),
-    candidates.filter((t) => minDistToOwned(t) >= 3),
-    candidates.filter((t) => isPreferredBiome(t) && minDistToOwned(t) >= 2),
-    candidates.filter((t) => minDistToOwned(t) >= 2),
-    candidates.filter((t) => isPreferredBiome(t)),
-    candidates,
-  ];
+  const pickPool = (): TileState[] => {
+    const thresholds = [4, 3, 2, 1];
+    // Prefer tiles outside the d<=1 Rift danger ring first, then relax Rift buffer if needed.
+    for (const requireRiftSafe of [true, false]) {
+      const base = requireRiftSafe ? candidates.filter(isSafeFromRifts) : candidates;
+      if (base.length === 0) continue;
 
-  const pool = tiers.find((tier) => tier.length > 0) ?? candidates;
-  const center = Math.floor(gridSize / 2);
-  const idealDist = Math.max(2, Math.round(gridSize * 0.32));
+      for (const minDist of thresholds) {
+        const spaced = base.filter((t) => minDistToStronghold(t) >= minDist);
+        if (spaced.length === 0) continue;
+
+        const outer = spaced.filter(isOuterRim);
+        if (outer.length > 0) {
+          if (!viewerSeed) {
+            const preferredOuter = outer.filter(isPreferredBiome);
+            if (preferredOuter.length > 0) return preferredOuter;
+          }
+          return outer;
+        }
+
+        const interior = spaced.filter((t) => !isHardBorder(t));
+        if (interior.length > 0) {
+          if (!viewerSeed) {
+            const preferredInterior = interior.filter(isPreferredBiome);
+            if (preferredInterior.length > 0) return preferredInterior;
+          }
+          return interior;
+        }
+
+        return spaced;
+      }
+
+      const outerFallback = base.filter(isOuterRim);
+      if (outerFallback.length > 0) return outerFallback;
+      const interiorFallback = base.filter((t) => !isHardBorder(t));
+      if (interiorFallback.length > 0) return interiorFallback;
+      return base;
+    }
+
+    return candidates;
+  };
+
+  const pool = pickPool();
+
+  if (viewerSeed && viewerSeed.length > 0) {
+    const sorted = [...pool].sort((a, b) => {
+      const ha = fnv1a32(`${viewerSeed}:${a.q},${a.r}`);
+      const hb = fnv1a32(`${viewerSeed}:${b.q},${b.r}`);
+      if (ha !== hb) return ha - hb;
+      return a.r - b.r || a.q - b.q;
+    });
+    return { q: sorted[0].q, r: sorted[0].r };
+  }
 
   const biomeRank = (biome: TileState['biome']): number => {
     if (biome === 'meadow') return 0;
@@ -174,9 +337,9 @@ export function pickBestSpawnHex(
   };
 
   const sorted = [...pool].sort((a, b) => {
-    const da = Math.abs(hexDistance(a.q, a.r, center, center) - idealDist);
-    const db = Math.abs(hexDistance(b.q, b.r, center, center) - idealDist);
-    if (da !== db) return da - db;
+    const da = Math.abs(distFromCenter(a) - idealDist);
+    const db = Math.abs(distFromCenter(b) - idealDist);
+    if (Math.abs(da - db) > 1e-6) return da - db;
     const ba = biomeRank(a.biome);
     const bb = biomeRank(b.biome);
     if (ba !== bb) return ba - bb;

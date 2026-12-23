@@ -401,8 +401,10 @@ export interface RealmSnapshot {
   crownWinner?: CrownWinner | null;
   seasonNumber?: number;
   fogMode?: boolean;
+  sparseMode?: boolean;
   exploredCount?: number;
   hiddenRiftCount?: number;
+  totalLordCount?: number;
   serverTime: number;
   latestDrand: DrandPulse;
   activeCataclysm: CataclysmEvent | null;
