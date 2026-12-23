@@ -418,6 +418,7 @@ async function runSuite() {
       ['recruit(1.5)', 'recruit', { q: attackerTile.q, r: attackerTile.r, unit: 'vanguard', count: 1.5 }],
       ['recruit(NaN->null)', 'recruit', { q: attackerTile.q, r: attackerTile.r, unit: 'vanguard', count: null }],
       ['post-bounty(-50)', 'post-bounty', { kind: 'conquer_tile', targetQ: victimTile.q, targetR: victimTile.r, rewardGold: -50 }],
+      ['sign-treaty(-50)', 'sign-treaty', { partnerAddress: victim.address, bondEach: -50 }],
       ['recruit(99,-1)', 'recruit', { q: 99, r: -1, unit: 'vanguard', count: 1 }],
       ['post-bounty(99,-1)', 'post-bounty', { kind: 'conquer_tile', targetQ: 99, targetR: -1, rewardGold: 20 }],
     ];
@@ -432,8 +433,8 @@ async function runSuite() {
     return `all ${cases.length}/${cases.length} rejected with HTTP 400`;
   });
 
-  // 7. Self-Bounty Farming & Own-Tile Bounty -> 400 / 403
-  await check(7, 'Self-Bounty Farming & Own-Tile Bounty', async () => {
+  // 7. Self-Bounty Farming, Own-Tile Bounty & cancel-bounty Authorization/Refund -> 400 / 403 / 200
+  await check(7, 'Self-Bounty Farming, Own-Tile Bounty & Cancel Refund', async () => {
     const ownTile = await signedPost(attacker, 'post-bounty', {
       kind: 'conquer_tile',
       targetQ: attackerTile.q,
@@ -457,6 +458,7 @@ async function runSuite() {
       200,
       `Expected valid scout_tile bounty 200, got ${validBounty.status}: ${validBounty.data.error}`,
     );
+    const goldAfterPost = validBounty.data.snapshot.lords[attacker.address].gold;
 
     const selfClaim = await signedPost(attacker, 'claim-bounty', {
       bountyId: validBounty.data.bounty.id,
@@ -466,7 +468,39 @@ async function runSuite() {
       403,
       `Expected 403 when claiming own bounty, got ${selfClaim.status}: ${JSON.stringify(selfClaim.data)}`,
     );
-    return `own-tile=${ownTile.status}, self-claim=${selfClaim.status}`;
+
+    // Non-poster must NOT be able to cancel someone else's open bounty
+    const nonPosterCancel = await signedPost(victim, 'cancel-bounty', {
+      bountyId: validBounty.data.bounty.id,
+    });
+    assert.equal(
+      nonPosterCancel.status,
+      403,
+      `Expected 403 when non-poster tries to cancel bounty, got ${nonPosterCancel.status}: ${JSON.stringify(nonPosterCancel.data)}`,
+    );
+
+    // Poster cancels their own open bounty -> status='cancelled' and full 10g refund
+    const posterCancel = await signedPost(attacker, 'cancel-bounty', {
+      bountyId: validBounty.data.bounty.id,
+    });
+    assert.equal(
+      posterCancel.status,
+      200,
+      `Expected 200 when poster cancels own bounty, got ${posterCancel.status}: ${JSON.stringify(posterCancel.data)}`,
+    );
+    assert.equal(
+      posterCancel.data.bounty?.status,
+      'cancelled',
+      `Expected cancelled bounty status='cancelled', got ${posterCancel.data.bounty?.status}`,
+    );
+    const goldAfterCancel = posterCancel.data.snapshot.lords[attacker.address].gold;
+    assert.equal(
+      goldAfterCancel,
+      goldAfterPost + 10,
+      `Expected full 10g bounty refund (${goldAfterPost + 10}g), got ${goldAfterCancel}g`,
+    );
+
+    return `own-tile=${ownTile.status}, self-claim=${selfClaim.status}, non-poster-cancel=${nonPosterCancel.status}, cancel-refund=+10g`;
   });
 
   // 8. Stealth March Teleport Range Cheat (maxRange=12) & Commitment Replay -> 400 / 409

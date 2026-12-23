@@ -179,6 +179,7 @@ export async function runPlaytest(
     // 4. Upgrade structures & recruit units (scale count if Rift is Tier 2/3)
     const recruitCount = guardianCount > 12 ? 12 : guardianCount > 6 ? 8 : 4;
     const upgA = await agentA.upgradeStructure(tileA.q, tileA.r, 'watchtower');
+    assert(upgA.cost === 35, `Expected Watchtower Lv.1 upgrade cost=35g (Wave 13), got ${upgA.cost}g`);
     const recB = await agentB.recruit(tileB.q, tileB.r, 'vanguard', recruitCount);
     const waitRecruitMs = Math.max(500, recB.order.completesAt - Date.now() + 2200);
     console.log(
@@ -245,14 +246,19 @@ export async function runPlaytest(
 
     // 6. Agent A submits ZK Scout Query (queryType=4 TrapArmed, threshold=1) -> answered by Agent B's watcher!
     const scoutReq = await agentA.requestScout(tileB.q, tileB.r, 4, 1);
-    console.log(
-      `[6/10] ${agentA.callsign} requested ZK Scout #${scoutReq.scoutRequest.id} on (${tileB.q},${tileB.r}) (TrapArmed >= 1)...`,
+    assert(
+      !scoutReq.unsealed && scoutReq.scoutRequest,
+      `Expected sealed rival tile (${tileB.q},${tileB.r}) to create a ZK ScoutRequest`,
     );
-    let answeredScout = scoutReq.scoutRequest;
+    const scoutRequest = scoutReq.scoutRequest;
+    console.log(
+      `[6/10] ${agentA.callsign} requested ZK Scout #${scoutRequest.id} on (${tileB.q},${tileB.r}) (TrapArmed >= 1)...`,
+    );
+    let answeredScout = scoutRequest;
     for (let i = 0; i < 20; i++) {
       await sleep(500);
       const snap = await agentA.getRealm();
-      const found = snap.scouts.find((s) => s.id === scoutReq.scoutRequest.id);
+      const found = snap.scouts.find((s) => s.id === scoutRequest.id);
       if (found && found.status === 'answered') {
         answeredScout = found;
         break;
@@ -318,11 +324,35 @@ export async function runPlaytest(
         `       • Bounty #${claimedBounty.id} atomically paid ${claimedBounty.rewardGold}g to ${agentB.callsign}!`,
     );
 
-    // 9. Agent B extracts Rift Collapse -> Mints drand-rolled SEP-50 Relic NFT!
-    const collapse = await agentB.claimRiftCollapse(openRift.id);
-    assert(collapse.relic && collapse.relic.owner === agentB.address, 'Expected SEP-50 Relic NFT minted');
+    // 9. Verify Wave 13 anti-snipe guard blocks immediate earlyExtract (400), then wait 10s hold & test delveRift!
+    let earlyExtractBlocked = false;
+    try {
+      await agentB.claimRiftCollapse(openRift.id);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('(400)')) {
+        earlyExtractBlocked = true;
+      } else {
+        throw err;
+      }
+    }
+    assert(
+      earlyExtractBlocked,
+      'Expected immediate earlyExtract at t=0s to be rejected with HTTP 400 anti-snipe guard',
+    );
+    const delveUnlockAt = (revealRift.rift.claimedAt ?? Date.now()) + 10_800;
+    const waitDelveMs = Math.max(500, delveUnlockAt - Date.now());
     console.log(
-      `[9/10] Rift Collapsed (${collapse.earlyExtract ? 'early extract 50%' : 'full'}) -> +${collapse.goldBurst}g, +${collapse.essenceBurst}e & Minted SEP-50 Relic "${collapse.relic.name}" (#${collapse.relic.tokenId})!`,
+      `[9/10] Anti-snipe guard blocked immediate earlyExtract (400)! Waiting ${Math.round(waitDelveMs / 1000)}s contest window for delveRift...`,
+    );
+    await sleep(waitDelveMs);
+    const delveRes = await agentB.delveRift(openRift.id, 'smash_boss');
+    assert(
+      typeof delveRes.success === 'boolean' && typeof delveRes.rewardEssence === 'number',
+      'Expected delveRift to return structured outcome and rewards',
+    );
+    console.log(
+      `       • delveRift(smash_boss): ${delveRes.success ? 'SUCCESS' : 'SETBACK'} -> +${delveRes.rewardGold}g, +${delveRes.rewardEssence}e, lost=${delveRes.lostUnits} [drand #${delveRes.drandRound}] (${delveRes.outcome})`,
     );
 
     // 10. Bonus PvP + Staked Treaty Betrayal + Automatic Poseidon(6) Defender Garrison Reveal!
@@ -410,7 +440,8 @@ export async function runPlaytest(
     console.log(`  ${lordB.callsign}: ${lordB.gold}g | ${lordB.essence}e | victories=${lordB.victories} | riftsClaimed=${lordB.riftsClaimed} | relics=${finalSnap.relics.filter((r) => r.owner === agentB.address).length}`);
     console.log('====================================================================\n');
   } finally {
-    agentB.stopDefenseWatcher();
+    await agentA.close();
+    await agentB.close();
   }
 }
 

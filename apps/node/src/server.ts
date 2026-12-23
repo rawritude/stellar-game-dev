@@ -389,6 +389,8 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     engine.postBounty(body as Parameters<WorldEngine['postBounty']>[0]),
   'claim-bounty': (engine, body) =>
     engine.claimBounty(body as Parameters<WorldEngine['claimBounty']>[0]),
+  'cancel-bounty': (engine, body) =>
+    engine.cancelBounty(body as Parameters<WorldEngine['cancelBounty']>[0]),
   'equip-relic': (engine, body) =>
     engine.equipRelic(body as Parameters<WorldEngine['equipRelic']>[0]),
   'reset-season': (engine) => engine.resetSeason(),

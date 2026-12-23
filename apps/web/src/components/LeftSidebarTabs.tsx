@@ -8,6 +8,7 @@ import {
   Copy,
   Cpu,
   Crosshair,
+  Crown,
   ExternalLink,
   Flame,
   Handshake,
@@ -148,6 +149,7 @@ interface LeftSidebarTabsProps {
     rewardGold: number,
   ) => Promise<void>;
   onClaimBounty: (bountyId: string) => Promise<void>;
+  onCancelBounty?: (bountyId: string) => Promise<void>;
   onAnchorProofOnChain?: (
     proofId: string,
     circuit: ProofCircuit,
@@ -180,6 +182,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   onDeclineTreaty,
   onPostBounty,
   onClaimBounty,
+  onCancelBounty,
   onAnchorProofOnChain,
   anchoringProofId,
   battleChronicle = [],
@@ -274,9 +277,15 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
 
   const sortedLords = useMemo(() => {
     if (!snapshot) return [];
-    return Object.values(snapshot.lords).sort(
-      (a, b) => b.essence - a.essence || b.victories - a.victories || b.gold - a.gold,
-    );
+    const extSnap = snapshot as ExtendedRealmSnapshot;
+    const winnerAddr = extSnap.crownWinner?.address ?? null;
+    return Object.values(snapshot.lords).sort((a, b) => {
+      if (winnerAddr) {
+        if (a.address === winnerAddr && b.address !== winnerAddr) return -1;
+        if (b.address === winnerAddr && a.address !== winnerAddr) return 1;
+      }
+      return b.essence - a.essence || b.victories - a.victories || b.gold - a.gold;
+    });
   }, [snapshot]);
 
   const otherLords = useMemo(
@@ -454,9 +463,17 @@ await agent.claimStronghold(4, 4);`;
 
               {(() => {
                 const extSnap = snapshot as ExtendedRealmSnapshot | null;
-                const crownTarget = Math.max(1, extSnap?.crownTargetEssence ?? 150);
+                const crownTarget = Math.max(1, extSnap?.crownTargetEssence ?? 200);
                 const seasonNum = extSnap?.seasonNumber ?? 1;
                 const winner = extSnap?.crownWinner ?? null;
+                const winnerWarbandName = winner
+                  ? winner.warbandName ??
+                    (() => {
+                      const wbId = snapshot?.lords[winner.address]?.warbandId;
+                      if (!wbId) return null;
+                      return snapshot?.warbands.find((wb) => wb.id === wbId)?.name ?? null;
+                    })()
+                  : null;
                 const leader = sortedLords[0] ?? null;
                 const leaderEss = Math.floor(winner?.essence ?? leader?.essence ?? 0);
                 const pct = winner ? 100 : Math.min(100, Math.round((leaderEss / crownTarget) * 100));
@@ -485,6 +502,13 @@ await agent.claimStronghold(4, 4);`;
                     <div className="crown-race-track">
                       <div className="crown-race-fill" style={{ width: `${pct}%` }} />
                     </div>
+                    <div style={{ fontSize: 9.5, color: winner ? '#fde68a' : '#94a3b8', marginTop: 3 }}>
+                      {winner
+                        ? winnerWarbandName
+                          ? `Crowned with ${winnerWarbandName}`
+                          : 'Reigning Shard Champion'
+                        : `Target: ${crownTarget} Ess (or 8 Deeds + 120 Ess)`}
+                    </div>
                   </div>
                 );
               })()}
@@ -495,6 +519,8 @@ await agent.claimStronghold(4, 4);`;
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                   {sortedLords.slice(0, 7).map((lord, idx) => {
                     const isMe = lord.address === myAddress;
+                    const extSnap = snapshot as ExtendedRealmSnapshot | null;
+                    const isCrownWinner = Boolean(extSnap?.crownWinner?.address === lord.address);
                     const ownedTiles = snapshot?.tiles.filter((t) => t.owner === lord.address) ?? [];
                     const deedsCount = ownedTiles.length;
                     const primaryTile = ownedTiles.find((t) => t.isStronghold) ?? ownedTiles[0] ?? null;
@@ -503,6 +529,14 @@ await agent.claimStronghold(4, 4);`;
                         type="button"
                         key={lord.address}
                         className={`leaderboard-row ${isMe ? 'is-me' : ''}`}
+                        style={
+                          isCrownWinner
+                            ? {
+                                borderColor: 'rgba(250, 204, 21, 0.75)',
+                                background: 'linear-gradient(90deg, rgba(250,204,21,0.18) 0%, rgba(21,17,44,0.85) 100%)',
+                              }
+                            : undefined
+                        }
                         title={
                           primaryTile
                             ? `Focus ${lord.callsign}'s Keep at (${primaryTile.q},${primaryTile.r})`
@@ -517,7 +551,26 @@ await agent.claimStronghold(4, 4);`;
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                          <span className="mono" style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 10.5,
+                              color: isCrownWinner ? '#fde047' : '#94a3b8',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 2,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {isCrownWinner && (
+                              <Crown
+                                size={12}
+                                color="#facc15"
+                                fill="#facc15"
+                                aria-label="Crown Winner"
+                                style={{ flexShrink: 0 }}
+                              />
+                            )}
                             #{idx + 1}
                           </span>
                           <span
@@ -763,13 +816,13 @@ await agent.claimStronghold(4, 4);`;
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <input
                   type="number"
-                  min={10}
+                  min={5}
                   max={500}
                   className="game-input"
                   value={treatyBond}
                   onChange={(e) => {
                     const raw = Number(e.target.value);
-                    setTreatyBond(Number.isFinite(raw) ? Math.min(500, Math.max(10, Math.round(raw))) : 10);
+                    setTreatyBond(Number.isFinite(raw) ? Math.min(500, Math.max(5, Math.round(raw))) : 5);
                   }}
                 />
                 <button
@@ -782,7 +835,7 @@ await agent.claimStronghold(4, 4);`;
                 </button>
               </div>
               <div style={{ fontSize: 10.5, color: '#a5b4fc', marginTop: -2 }}>
-                Locks your bond until partner accepts
+                Active treaties grant +10% Trade Gold; betraying slashes your bond!
               </div>
               {[...(snapshot?.treaties ?? [])]
                 .sort((a, b) => {
@@ -961,7 +1014,17 @@ await agent.claimStronghold(4, 4);`;
                     </div>
                     <div style={{ fontSize: 10, color: '#94a3b8' }}>Status: {b.status}</div>
                   </div>
-                  {b.status === 'open' && (
+                  {b.status === 'open' && myAddress && b.poster === myAddress ? (
+                    <button
+                      type="button"
+                      className="btn-chunky btn-slate btn-sm"
+                      disabled={busy || !onCancelBounty}
+                      onClick={() => onCancelBounty?.(b.id)}
+                      title="Cancel bounty and refund escrowed Gold"
+                    >
+                      Cancel
+                    </button>
+                  ) : b.status === 'open' ? (
                     <button
                       className="btn-chunky btn-gold btn-sm"
                       disabled={busy || !myAddress}
@@ -969,7 +1032,7 @@ await agent.claimStronghold(4, 4);`;
                     >
                       Claim
                     </button>
-                  )}
+                  ) : null}
                 </div>
               ))}
             </div>

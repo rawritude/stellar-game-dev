@@ -307,6 +307,15 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
     };
   }, [snapshot, wallet, myTiles, nowMs, me?.grossYieldPerMin, me?.upkeepPerMin, me?.netIncomePerMin]);
 
+  const passiveEssencePerMin = useMemo(() => {
+    let total = myTiles.length;
+    for (const tile of myTiles) {
+      if (tile.structures.keep >= 2) total += 3;
+      if (tile.structures.vault >= 2) total += 3;
+    }
+    return total;
+  }, [myTiles]);
+
   const showUpkeepTip = showUpkeepHover || showUpkeepPinned;
 
   const canCollectAll = myDeeds >= 1 && accruedGold >= 1;
@@ -550,10 +559,18 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   {netIncomePerMin}g / min
                 </span>
               </div>
+              <div className="upkeep-row" style={{ marginTop: 2 }}>
+                <span className="upkeep-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Sparkles size={10} color="#f472b6" /> Passive Essence
+                </span>
+                <span className="mono upkeep-val" style={{ color: '#f9a8d4' }}>
+                  +{passiveEssencePerMin}E / min
+                </span>
+              </div>
               <div className="upkeep-footnote">
                 {myDeeds <= 2
-                  ? 'Upkeep is 0g for ≤2 tiles (scales at 3+ tiles).'
-                  : 'Anti-snowball upkeep scales with 3+ tiles & army size.'}
+                  ? 'Upkeep is 0g for ≤2 tiles. Essence: +1E/m per Deed, +3E/m Keep/Vault Lv.2+.'
+                  : 'Upkeep scales with 3+ tiles & army. Essence: +1E/m per Deed, +3E/m Keep/Vault Lv.2+.'}
               </div>
             </div>
           )}

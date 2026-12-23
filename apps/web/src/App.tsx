@@ -53,7 +53,7 @@ import {
   saveGarrisonWitness,
   saveMarchWitness,
 } from './lib/zkClient';
-import { Check, ChevronDown, ChevronUp, Crosshair, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Crosshair, Crown, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
 const ON_CHAIN_MODE_KEY = 'hex_dagger_onchain_mode';
@@ -1133,7 +1133,12 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('alert');
-      pushToast('info', `ZK Scout dispatched to (${q},${r})! Awaiting defender's Groth16 proof.`);
+      if (res.unsealed) {
+        const units = typeof res.reserveUnits === 'number' ? res.reserveUnits : 0;
+        pushToast('info', `Unsealed tile (${units} critters) — no hidden ZK trap, 0g fee!`);
+      } else {
+        pushToast('info', `ZK Scout dispatched to (${q},${r})! Awaiting defender's Groth16 proof.`);
+      }
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Scout request failed');
@@ -1527,6 +1532,23 @@ export function App() {
     }
   };
 
+  const handleCancelBounty = async (bountyId: string) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.cancelBounty({ address: activeWallet.address, bountyId });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('click');
+      pushToast('info', 'Bounty cancelled — escrowed Gold refunded!');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Cancel Bounty failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const selectedTile = useMemo(() => {
     if (!snapshot || !selectedCoord) return null;
     return snapshot.tiles.find((t) => t.q === selectedCoord.q && t.r === selectedCoord.r) ?? null;
@@ -1634,10 +1656,17 @@ export function App() {
 
   const topPodium = useMemo(() => {
     if (!snapshot) return [];
+    const winnerAddr = crownWinner?.address ?? null;
     return Object.values(snapshot.lords)
-      .sort((a, b) => b.essence - a.essence || b.victories - a.victories || b.gold - a.gold)
+      .sort((a, b) => {
+        if (winnerAddr) {
+          if (a.address === winnerAddr && b.address !== winnerAddr) return -1;
+          if (b.address === winnerAddr && a.address !== winnerAddr) return 1;
+        }
+        return b.essence - a.essence || b.victories - a.victories || b.gold - a.gold;
+      })
       .slice(0, 3);
-  }, [snapshot]);
+  }, [snapshot, crownWinner?.address]);
 
   const handleResetSeason = async () => {
     sound.play('click');
@@ -1859,6 +1888,7 @@ export function App() {
         onDeclineTreaty={handleDeclineTreaty}
         onPostBounty={handlePostBounty}
         onClaimBounty={handleClaimBounty}
+        onCancelBounty={handleCancelBounty}
         onAnchorProofOnChain={handleAnchorProofOnChain}
         anchoringProofId={anchoringProofId}
         battleChronicle={battleChronicle}
@@ -1965,6 +1995,28 @@ export function App() {
               >
                 {crownWinner.callsign}
               </div>
+              {(() => {
+                const winnerWarbandName =
+                  crownWinner.warbandName ??
+                  (() => {
+                    const wbId = snapshot?.lords[crownWinner.address]?.warbandId;
+                    if (!wbId) return null;
+                    return snapshot?.warbands.find((wb) => wb.id === wbId)?.name ?? null;
+                  })();
+                return winnerWarbandName ? (
+                  <div
+                    className="badge"
+                    style={{
+                      background: 'rgba(13, 148, 136, 0.25)',
+                      color: '#5eead4',
+                      borderColor: '#2dd4bf',
+                      fontSize: 11,
+                    }}
+                  >
+                    Crowned with {winnerWarbandName}
+                  </div>
+                ) : null;
+              })()}
               {crownWinner.reason && (
                 <div style={{ fontSize: 12, color: '#cbd5e1' }}>{crownWinner.reason}</div>
               )}
@@ -2006,10 +2058,22 @@ export function App() {
                   {topPodium.map((lord, idx) => {
                     const deeds = snapshot?.tiles.filter((t) => t.owner === lord.address).length ?? 0;
                     const rankColor = idx === 0 ? '#fde047' : idx === 1 ? '#e2e8f0' : '#fdba74';
+                    const isCrownWinner = lord.address === crownWinner.address;
                     return (
                       <div key={lord.address} className={`victory-podium-row rank-${idx + 1}`}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                          <span className="victory-rank-pill mono" style={{ background: rankColor }}>
+                          <span
+                            className="victory-rank-pill mono"
+                            style={{
+                              background: rankColor,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 2,
+                            }}
+                          >
+                            {isCrownWinner && (
+                              <Crown size={11} color="#78350f" fill="#78350f" aria-label="Crown Winner" />
+                            )}
                             #{idx + 1}
                           </span>
                           <span

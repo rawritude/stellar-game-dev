@@ -88,6 +88,8 @@ export class HexDaggerAgent {
   private defenseTimer: ReturnType<typeof setInterval> | null = null;
   private handlingScouts = new Set<string>();
   private handlingMarches = new Set<string>();
+  private handledMarches = new Set<string>();
+  private marchErrorCounts = new Map<string, number>();
 
   constructor(opts: HexDaggerAgentOptions = {}) {
     this.keypair = opts.secretKey ? Keypair.fromSecret(opts.secretKey) : Keypair.random();
@@ -458,7 +460,16 @@ export class HexDaggerAgent {
     r: number,
     queryType: ScoutQueryType,
     threshold: number,
-  ): Promise<{ ok: true; scoutRequest: ScoutRequest; snapshot: RealmSnapshot }> {
+  ): Promise<{
+    ok: true;
+    unsealed?: boolean;
+    scoutRequest?: ScoutRequest;
+    reserveUnits?: number;
+    q?: number;
+    r?: number;
+    message?: string;
+    snapshot: RealmSnapshot;
+  }> {
     return this.postAction('request-scout', { q, r, queryType, threshold });
   }
 
@@ -740,6 +751,12 @@ export class HexDaggerAgent {
     return this.postAction('claim-bounty', { bountyId });
   }
 
+  async cancelBounty(
+    bountyId: string,
+  ): Promise<{ ok: true; bounty: Bounty; refundedGold?: number; snapshot: RealmSnapshot }> {
+    return this.postAction('cancel-bounty', { bountyId });
+  }
+
   async equipRelic(
     q: number,
     r: number,
@@ -786,7 +803,8 @@ export class HexDaggerAgent {
             march.status === 'awaiting_defender_reveal' &&
             march.revealedTargetQ !== undefined &&
             march.revealedTargetR !== undefined &&
-            !this.handlingMarches.has(march.id)
+            !this.handlingMarches.has(march.id) &&
+            !this.handledMarches.has(march.id)
           ) {
             const tile = realm.tiles.find(
               (t) => t.q === march.revealedTargetQ && t.r === march.revealedTargetR,
@@ -808,9 +826,24 @@ export class HexDaggerAgent {
                   targetQ: march.revealedTargetQ,
                   targetR: march.revealedTargetR,
                 });
+                this.handledMarches.add(march.id);
+                this.marchErrorCounts.delete(march.id);
                 opts.onBattleResolved?.(res.march, res);
               } catch (err) {
-                opts.onError?.(err instanceof Error ? err : new Error(String(err)));
+                const errorObj = err instanceof Error ? err : new Error(String(err));
+                const statusMatch = errorObj.message.match(/failed \((\d{3})\)/);
+                const status = statusMatch ? Number(statusMatch[1]) : 0;
+                if (status === 404 || status === 409) {
+                  this.handledMarches.add(march.id);
+                  this.marchErrorCounts.delete(march.id);
+                } else if (status === 400) {
+                  const attempts = (this.marchErrorCounts.get(march.id) ?? 0) + 1;
+                  this.marchErrorCounts.set(march.id, attempts);
+                  if (attempts >= 3) {
+                    this.handledMarches.add(march.id);
+                  }
+                }
+                opts.onError?.(errorObj);
               } finally {
                 this.handlingMarches.delete(march.id);
               }
@@ -832,6 +865,14 @@ export class HexDaggerAgent {
     if (this.defenseTimer) {
       clearInterval(this.defenseTimer);
       this.defenseTimer = null;
+    }
+  }
+
+  async close(): Promise<void> {
+    this.stopDefenseWatcher();
+    const g = globalThis as unknown as Record<string, { terminate?: () => Promise<void> } | undefined>;
+    if (g.curve_bn128?.terminate) {
+      await g.curve_bn128.terminate();
     }
   }
 }

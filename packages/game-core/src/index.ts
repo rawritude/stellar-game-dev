@@ -141,6 +141,18 @@ export interface TileState {
 
 export type RiftTier = 1 | 2 | 3;
 
+export const CROWN_ESSENCE_TARGET = 200;
+export const CROWN_DEEDS_TARGET = 8;
+export const CROWN_DEEDS_ESSENCE_TARGET = 120;
+export const SCOUT_COST = 8;
+export const SCOUT_DEFENDER_REWARD = 5;
+export const DEFENDER_REVEAL_WINDOW_MS = 14_000;
+export const RIFT_ESSENCE_CAPS: Record<RiftTier, number> = {
+  1: 45,
+  2: 85,
+  3: 140,
+};
+
 export interface RiftDungeon {
   id: string;
   q: number;
@@ -151,6 +163,7 @@ export interface RiftDungeon {
   drandRandomness: string;
   spawnedAt: number;
   opensAt: number;          // Telegraph window ends here (prevents 50ms bot sniping!)
+  claimedAt?: number;       // Timestamp when current claimer captured this Rift
   collapsesAt: number;      // Final collapse loot burst + SEP-50 Relic mint
   nextSurgeAt: number;      // Periodic mechanical guardian counter-wave
   surgeCount: number;
@@ -560,7 +573,11 @@ export interface BattleReport {
   riftClaimed?: boolean;
   rewardGold?: number;
   rewardEssence?: number;
+  essenceSiphoned?: number;
   warbandRally?: boolean;
+  scoutedIntelAdvantage?: boolean;
+  combatNote?: string | null;
+  lootedRelicId?: number | null;
 }
 
 export interface CombatResult {
@@ -572,6 +589,7 @@ export interface CombatResult {
   trapTriggered: string | null;
   critMultiplierBps: number;
   warbandRallyApplied?: boolean;
+  scoutedIntelAdvantage?: boolean;
 }
 
 export function resolveCombat(params: {
@@ -587,6 +605,7 @@ export function resolveCombat(params: {
   defenderRelicBonusBps?: number;
   defenderDomainLinks?: number;
   attackerWarbandRally?: boolean;
+  scoutedIntelAdvantage?: boolean;
 }): CombatResult {
   const {
     attacker,
@@ -601,18 +620,24 @@ export function resolveCombat(params: {
     defenderRelicBonusBps = 0,
     defenderDomainLinks = 0,
     attackerWarbandRally = false,
+    scoutedIntelAdvantage = false,
   } = params;
 
   let trapTriggered: string | null = null;
   let atkRaiderEff = attacker.raider;
   let atkArcanistEff = attacker.arcanist;
+  const trapReduction = scoutedIntelAdvantage ? 0.175 : 0.35;
 
   if (!defenderRouted && defenderTrap === 1 && attacker.raider > 0) {
-    trapTriggered = 'Spiky Pit shredded Stabnibs!';
-    atkRaiderEff = attacker.raider * 0.65;
+    trapTriggered = scoutedIntelAdvantage
+      ? 'Spiky Pit shredded Stabnibs (50% negated by Scout Intel)!'
+      : 'Spiky Pit shredded Stabnibs!';
+    atkRaiderEff = attacker.raider * (1 - trapReduction);
   } else if (!defenderRouted && defenderTrap === 2 && attacker.arcanist > 0) {
-    trapTriggered = 'Fizzle Snare zapped Fizzlewizzes!';
-    atkArcanistEff = attacker.arcanist * 0.65;
+    trapTriggered = scoutedIntelAdvantage
+      ? 'Fizzle Snare zapped Fizzlewizzes (50% negated by Scout Intel)!'
+      : 'Fizzle Snare zapped Fizzlewizzes!';
+    atkArcanistEff = attacker.arcanist * (1 - trapReduction);
   }
 
   // Blood Moon cataclysm boosts Raiders
@@ -656,9 +681,10 @@ export function resolveCombat(params: {
   const biomeDefBonus = defenderBiome === 'peaks' ? 0.2 : 0;
   const domainDefBonus = Math.min(3, Math.max(0, defenderDomainLinks)) * 0.08;
   const warbandRallyBps = attackerWarbandRally ? 2000 : 0;
+  const scoutIntelBps = scoutedIntelAdvantage ? 1000 : 0;
 
   defPow *= 1 + fortBonus + biomeDefBonus + domainDefBonus + defenderRelicBonusBps / 10000;
-  atkPow *= 1 + (attackerRelicBonusBps + warbandRallyBps) / 10000;
+  atkPow *= 1 + (attackerRelicBonusBps + warbandRallyBps + scoutIntelBps) / 10000;
 
   // Offline / Failed-Reveal Anti-Griefing Penalty!
   if (defenderRouted) {
@@ -694,6 +720,7 @@ export function resolveCombat(params: {
     trapTriggered,
     critMultiplierBps,
     ...(attackerWarbandRally ? { warbandRallyApplied: true } : {}),
+    ...(scoutedIntelAdvantage ? { scoutedIntelAdvantage: true } : {}),
   };
 }
 

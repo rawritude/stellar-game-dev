@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { UNIT_SPECS, type UnitKey } from '@hex-and-dagger/game-core';
-import { Coins, MapPin, Radio, ShieldAlert, Sparkles, Trophy, X } from 'lucide-react';
+import { Coins, Eye, MapPin, Radio, ShieldAlert, Sparkles, Trophy, X } from 'lucide-react';
 import type { BattleReportPayload } from '../lib/api';
 import {
   FX_SWORDS,
@@ -291,6 +291,34 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
           {(report.rewardGold ?? 0) > 0 && (
             <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 10.5 }}>
               <Coins size={10} /> +{Math.round(report.rewardGold!)}g
+            </span>
+          )}
+
+          {report.scoutedIntelAdvantage && (
+            <span
+              className="badge"
+              style={{
+                background: 'rgba(13, 148, 136, 0.25)',
+                color: '#5eead4',
+                borderColor: '#2dd4bf',
+                fontSize: 10.5,
+              }}
+            >
+              <Eye size={10} /> Intel +10% ATK
+            </span>
+          )}
+
+          {(report.essenceSiphoned ?? 0) > 0 && (
+            <span
+              className="badge"
+              style={{
+                background: 'rgba(192, 38, 211, 0.26)',
+                color: '#f5d0fe',
+                borderColor: '#e879f9',
+                fontSize: 10.5,
+              }}
+            >
+              <Sparkles size={10} /> +{Math.round(report.essenceSiphoned!)}E Siphoned
             </span>
           )}
 

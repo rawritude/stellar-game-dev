@@ -1123,7 +1123,7 @@ server.tool(
 // 9. zk_scout_tile
 server.tool(
   'zk_scout_tile',
-  'Request a zero-knowledge partial proof on a rival Keep or claimed Rift without revealing their full roster. queryType: 0=vanguard, 1=ranger, 2=arcanist, 3=raider, 4=trapArmed (threshold 1).',
+  'Request a zero-knowledge partial proof (8g fee; 0g if target tile is unsealed) on a rival Keep or claimed Rift without revealing their full roster. Fresh Pinned ZK Intel grants +10% ATK & -50% Trap ("Intel Advantage"). queryType: 0=vanguard, 1=ranger, 2=arcanist, 3=raider, 4=trapArmed (threshold 1).',
   {
     q: z.number().int().min(0).max(63).describe('Target rival hex q coordinate.'),
     r: z.number().int().min(0).max(63).describe('Target rival hex r coordinate.'),
@@ -1139,6 +1139,17 @@ server.tool(
     try {
       const me = await ensureReady();
       const res = await me.requestScout(q, r, queryType as ScoutQueryType, threshold);
+      if (res.unsealed || !res.scoutRequest) {
+        return okResult({
+          ok: true,
+          unsealed: true,
+          q: res.q ?? q,
+          r: res.r ?? r,
+          reserveUnits: res.reserveUnits ?? null,
+          fee: 0,
+          message: res.message ?? 'Target tile is unsealed (no hidden ZK trap) — 0g scout fee!',
+        });
+      }
       const now = res.snapshot.serverTime || Date.now();
       return okResult({
         ok: true,
@@ -1243,7 +1254,7 @@ server.tool(
 // 11. delve_or_extract_rift
 server.tool(
   'delve_or_extract_rift',
-  'Resolve a claimed Rift Dungeon: smash_boss (risky boss fight), sneak_vault (stealth loot attempt), or extract_relic (claim Rift collapse burst & mint SEP-50 Relic NFT).',
+  'Resolve a claimed Rift Dungeon: smash_boss / sneak_vault (unlocks 10s after claiming), or extract_relic (early extract requires >=25% hold or >=1 Surge and yields 50% Gold/Ess with no Relic; full collapse yields 100% + SEP-50 Relic NFT).',
   {
     riftId: z.string().min(1).describe('ID of the claimed Rift Dungeon.'),
     mode: z
@@ -1263,12 +1274,14 @@ server.tool(
           earlyExtract: res.earlyExtract,
           goldBurst: res.goldBurst,
           essenceBurst: res.essenceBurst,
-          relic: {
-            tokenId: res.relic.tokenId,
-            kind: res.relic.kind,
-            name: res.relic.name,
-            bonusText: res.relic.bonusText,
-          },
+          relic: res.relic
+            ? {
+                tokenId: res.relic.tokenId,
+                kind: res.relic.kind,
+                name: res.relic.name,
+                bonusText: res.relic.bonusText,
+              }
+            : null,
         });
       }
 
@@ -1294,7 +1307,7 @@ server.tool(
 // 12. diplomacy_and_bounties
 server.tool(
   'diplomacy_and_bounties',
-  'Execute diplomacy, bounties, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty), accept_treaty, decline_treaty, post_bounty, or equip_relic.',
+  'Execute diplomacy, bounties, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty; min 5g bond, +10% Trade Gold bonus per active partner), accept_treaty, decline_treaty, post_bounty, cancel_bounty (refunds open bounty escrow), or equip_relic. Note: ZK scouting costs 8g (0g unsealed) and grants +10% ATK & -50% Trap Intel Advantage.',
   {
     action: z
       .enum([
@@ -1305,6 +1318,7 @@ server.tool(
         'accept_treaty',
         'decline_treaty',
         'post_bounty',
+        'cancel_bounty',
         'equip_relic',
       ])
       .describe('Diplomacy/bounty/relic action to execute.'),
@@ -1320,7 +1334,7 @@ server.tool(
       .int()
       .positive()
       .optional()
-      .describe('For propose_treaty / sign_treaty: Gold bonded by each lord.'),
+      .describe('For propose_treaty / sign_treaty: Gold bonded by each lord (min 5g, range 5..500g; active treaties grant +10% Trade Gold).'),
     treatyId: z
       .string()
       .min(1)
@@ -1333,6 +1347,11 @@ server.tool(
     targetQ: z.number().int().min(0).max(63).optional().describe('For post_bounty: target hex q.'),
     targetR: z.number().int().min(0).max(63).optional().describe('For post_bounty: target hex r.'),
     rewardGold: z.number().int().positive().optional().describe('For post_bounty: escrowed Gold reward.'),
+    bountyId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('For cancel_bounty: ID of your open bounty to cancel and refund escrowed Gold.'),
     q: z.number().int().min(0).max(63).optional().describe('For equip_relic: owned hex q.'),
     r: z.number().int().min(0).max(63).optional().describe('For equip_relic: owned hex r.'),
     tokenId: z.number().int().nonnegative().optional().describe('For equip_relic: SEP-50 Relic tokenId.'),
@@ -1384,6 +1403,11 @@ server.tool(
             params.targetR,
             params.rewardGold,
           );
+          return okResult({ ok: true, action: params.action, bounty: res.bounty });
+        }
+        case 'cancel_bounty': {
+          if (!params.bountyId) throw new Error('bountyId is required for cancel_bounty');
+          const res = await me.cancelBounty(params.bountyId);
           return okResult({ ok: true, action: params.action, bounty: res.bounty });
         }
         case 'equip_relic': {
@@ -1673,13 +1697,12 @@ async function main(): Promise<void> {
   const transport = new StdioServerTransport();
 
   const shutdown = () => {
-    agent.stopDefenseWatcher();
-    process.exit(0);
+    void agent.close().finally(() => process.exit(0));
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
   process.stdin.on('close', () => {
-    agent.stopDefenseWatcher();
+    void agent.close();
   });
 
   await server.connect(transport);

@@ -910,7 +910,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         : rectW >= 900
           ? 342
           : 16;
-    const topReserve = mode === 'fit' ? 76 : 74;
+    const topReserve = mode === 'fit' ? 124 : 74;
     // Extra ~92px bottom reserve in focus/pan mode so bottom-row hexes (r = 13..15)
     // and their YOU badges sit well above the bottom zoom bar and BattleReportCard dock.
     const bottomReserve =

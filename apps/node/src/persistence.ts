@@ -62,6 +62,8 @@ export interface PersistedRealmState {
   lastDrandRefreshAt: number;
   collapseNotified: string[];
   usedMarchCommitments?: string[];
+  riftEssenceRemainder?: Record<string, number>;
+  tileEssenceRemainder?: Record<string, number>;
 }
 
 export interface PersistedWorldFile {

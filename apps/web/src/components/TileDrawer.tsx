@@ -234,10 +234,10 @@ function estimateCombatOdds(params: {
 }
 
 const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string }> = [
-  { key: 'keep', name: 'Critter Keep', desc: '+18% Def / Lv' },
+  { key: 'keep', name: 'Critter Keep', desc: '+18% Def · +3E/m Lv2+' },
   { key: 'barracks', name: 'Monster Barracks', desc: '+Supply & Speed' },
   { key: 'watchtower', name: 'Peep Watchtower', desc: 'Scout & Stealth Radar' },
-  { key: 'vault', name: 'Shiny Vault', desc: '+Gold & Supply Cap' },
+  { key: 'vault', name: 'Shiny Vault', desc: '+Gold · +3E/m Lv2+' },
 ];
 
 const SCOUT_LABELS: Record<ScoutQueryType, string> = {
@@ -449,9 +449,15 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
       .sort((a, b) => b.verifiedAt - a.verifiedAt);
   }, [snapshot, selectedTile, myAddress, myLord?.warbandId]);
 
+  const hasFreshIntelOnSelected = useMemo(() => {
+    if (!selectedTile || tilePinnedIntel.length === 0) return false;
+    if (!selectedTile.garrisonCommitment) return false;
+    return tilePinnedIntel.some((intel) => intel.commitmentAtScout === selectedTile.garrisonCommitment);
+  }, [selectedTile, tilePinnedIntel]);
+
   const warbandRallyAllyTile = useMemo(() => {
     if (!snapshot || !selectedTile || !myAddress || !myLord?.warbandId) return null;
-    if (!selectedRift || selectedRift.tier < 2) return null;
+    if (!selectedRift && !isRival) return null;
     return (
       snapshot.tiles.find((t) => {
         if (!t.owner || t.owner === myAddress) return false;
@@ -460,7 +466,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
         return hexDistance(selectedTile.q, selectedTile.r, t.q, t.r) <= 2;
       }) ?? null
     );
-  }, [snapshot, selectedTile, selectedRift, myAddress, myLord?.warbandId]);
+  }, [snapshot, selectedTile, selectedRift, isRival, myAddress, myLord?.warbandId]);
 
   // Strongest owned origin tile within Circom stealth_march range (1 <= hexDistance <= 4) with reserve >= 2
   const strongestInRangeOrigin = useMemo(() => {
@@ -1000,6 +1006,26 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     </span>
                   </div>
 
+                  {isRival && hasFreshIntelOnSelected && (
+                    <div
+                      style={{
+                        marginTop: 5,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        padding: '3px 8px',
+                        borderRadius: 99,
+                        background: 'rgba(13, 148, 136, 0.25)',
+                        border: '1px solid #2dd4bf',
+                        color: '#5eead4',
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                      }}
+                    >
+                      <Eye size={11} /> Intel Ready: +10% ATK · -50% Trap
+                    </div>
+                  )}
+
                   {odds && (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
                       <span className={`odds-badge ${odds.tier}`}>
@@ -1175,8 +1201,17 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     delveChoice?: 'smash_boss' | 'sneak_vault' | null;
                     delveOutcome?: string | null;
                     relicBonusBps?: number;
+                    claimedAt?: number;
                   };
                   const tier = selectedRift.tier;
+                  const claimedAt = delveInfo.claimedAt;
+                  const hasClaimedAt = typeof claimedAt === 'number' && claimedAt > 0;
+                  const holdElapsedMs = hasClaimedAt ? Math.max(0, nowMs - claimedAt) : 0;
+                  const delveUnlockSecs = hasClaimedAt
+                    ? Math.max(0, Math.ceil((10_000 - holdElapsedMs) / 1000))
+                    : 0;
+                  const delveLocked = delveUnlockSecs > 0;
+
                   if (delveInfo.delveChoice) {
                     return (
                       <div className="delve-complete-badge">
@@ -1203,15 +1238,23 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           <Sparkles size={13} color="#fde047" />
                           Rift Delve Gambit
                         </span>
-                        <span className="badge" style={{ background: '#3b1c7a', color: '#e9d5ff', fontSize: 9.5, padding: '1px 6px' }}>
-                          1× per Rift
+                        <span
+                          className="badge"
+                          style={{
+                            background: delveLocked ? '#78350f' : '#3b1c7a',
+                            color: delveLocked ? '#fde047' : '#e9d5ff',
+                            fontSize: 9.5,
+                            padding: '1px 6px',
+                          }}
+                        >
+                          {delveLocked ? `Unlocks in ${delveUnlockSecs}s` : '1× per Rift'}
                         </span>
                       </div>
                       <div className="delve-choices-grid">
                         <button
                           type="button"
                           className="delve-choice-btn smash"
-                          disabled={busy}
+                          disabled={busy || delveLocked}
                           onClick={() => void onDelveRift(selectedRift.id, 'smash_boss')}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -1224,13 +1267,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             +{smashGold}g · +{smashEss}e
                           </div>
                           <div style={{ fontSize: 9, color: '#e9d5ff', lineHeight: 1.25 }}>
-                            drand risk/reward · +Empowered Relic!
+                            {delveLocked ? `Hold ${delveUnlockSecs}s to unlock` : 'drand risk/reward · +Empowered Relic!'}
                           </div>
                         </button>
                         <button
                           type="button"
                           className="delve-choice-btn sneak"
-                          disabled={busy}
+                          disabled={busy || delveLocked}
                           onClick={() => void onDelveRift(selectedRift.id, 'sneak_vault')}
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
@@ -1243,7 +1286,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             +{sneakGold}g · +{sneakEss}e
                           </div>
                           <div style={{ fontSize: 9, color: '#ccfbf1', lineHeight: 1.25 }}>
-                            Zero casualties · +20s Rift Stability!
+                            {delveLocked ? `Hold ${delveUnlockSecs}s to unlock` : 'Zero casualties · +20s Rift Stability!'}
                           </div>
                         </button>
                       </div>
@@ -1251,29 +1294,58 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   );
                 })()}
 
-                <div style={{ display: 'flex', gap: 6, marginTop: 9 }}>
-                  {selectedRift.claimer === myAddress && (
-                    <button
-                      className="btn-chunky btn-gold btn-sm"
-                      style={{ flex: 1 }}
-                      disabled={busy}
-                      onClick={() => onClaimRiftCollapse(selectedRift.id)}
-                    >
-                      <img src={LOOT_CHEST_SPRITE} alt="Loot" className="pixel-art" style={{ width: 18, height: 18 }} />
-                      Extract Loot Chest &amp; Relic!
-                    </button>
-                  )}
-                  {hasStronghold && selectedRift.status !== 'telegraph' && selectedRift.claimer !== myAddress && (
-                    <button
-                      className="btn-chunky btn-pink btn-sm"
-                      style={{ flex: 1 }}
-                      disabled={busy}
-                      onClick={() => onQuickTargetTile(selectedRift.q, selectedRift.r)}
-                    >
-                      <img src={FX_SWORDS} alt="Raid" className="badge-sprite" /> Raid Rift from My Keep
-                    </button>
-                  )}
-                </div>
+                {(() => {
+                  const isMyClaimed = selectedRift.status === 'claimed' && selectedRift.claimer === myAddress;
+                  const claimedAt = (selectedRift as RiftDungeon & { claimedAt?: number }).claimedAt;
+                  const hasClaimedAt = typeof claimedAt === 'number' && claimedAt > 0;
+                  const isCollapsedReady = nowMs >= selectedRift.collapsesAt;
+                  const totalDuration = hasClaimedAt ? Math.max(1, selectedRift.collapsesAt - claimedAt) : 0;
+                  const holdElapsedMs = hasClaimedAt ? Math.max(0, nowMs - claimedAt) : 0;
+                  const minHoldMs = totalDuration * 0.25;
+                  const hasSurge = selectedRift.surgeCount >= 1;
+                  const earlyUnlockSecs =
+                    isMyClaimed && hasClaimedAt && !isCollapsedReady && !hasSurge
+                      ? Math.max(0, Math.ceil((minHoldMs - holdElapsedMs) / 1000))
+                      : 0;
+                  const extractLocked = earlyUnlockSecs > 0;
+
+                  return (
+                    <>
+                      <div style={{ display: 'flex', gap: 6, marginTop: 9 }}>
+                        {selectedRift.claimer === myAddress && (
+                          <button
+                            className="btn-chunky btn-gold btn-sm"
+                            style={{ flex: 1 }}
+                            disabled={busy || extractLocked}
+                            onClick={() => onClaimRiftCollapse(selectedRift.id)}
+                          >
+                            <img src={LOOT_CHEST_SPRITE} alt="Loot" className="pixel-art" style={{ width: 18, height: 18 }} />
+                            {isCollapsedReady
+                              ? 'Claim Collapse (100% + Relic!)'
+                              : extractLocked
+                                ? `Early Extract in ${earlyUnlockSecs}s (or 1 Surge)`
+                                : 'Early Extract (50% · No Relic)'}
+                          </button>
+                        )}
+                        {hasStronghold && selectedRift.status !== 'telegraph' && selectedRift.claimer !== myAddress && (
+                          <button
+                            className="btn-chunky btn-pink btn-sm"
+                            style={{ flex: 1 }}
+                            disabled={busy}
+                            onClick={() => onQuickTargetTile(selectedRift.q, selectedRift.r)}
+                          >
+                            <img src={FX_SWORDS} alt="Raid" className="badge-sprite" /> Raid Rift from My Keep
+                          </button>
+                        )}
+                      </div>
+                      {isMyClaimed && (
+                        <div style={{ fontSize: 10, color: '#cbd5e1', marginTop: 5, textAlign: 'center', lineHeight: 1.3 }}>
+                          Early Extract: 50% Gold/Ess (No Relic) · Full Collapse: 100% + SEP-50 Relic
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             )}
 
@@ -1434,7 +1506,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 {selectedTile.garrisonCommitment && (
                   <div style={{ fontSize: 10.5, color: '#a5f3fc', display: 'flex', alignItems: 'center', gap: 5 }}>
                     <img src={FX_ZK_SHIELD} alt="ZK" className="badge-sprite" />
-                    <span>ZK Garrison sealed (Grants +20% Rally ATK to nearby Tier II–III Rifts!)</span>
+                    <span>ZK Garrison sealed (Grants +20% Rally ATK to nearby Rifts T1–T3 &amp; rival sieges!)</span>
                   </div>
                 )}
               </div>
@@ -1443,14 +1515,33 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
             {/* === RIVAL TILE ACTIONS (ZK Scout + Verified Dossier + Conquer) === */}
             {isRival && (
               <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                   <span className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#7dd3fc' }}>
                     <Eye size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
                     ZK Fog-of-War Scout
                   </span>
-                  <span className="badge" style={{ background: '#1e1640', color: '#c4b5fd' }}>
-                    Keep Lv{selectedTile.structures.keep}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 9.5 }}>
+                      8g
+                    </span>
+                    <span className="badge" style={{ background: '#1e1640', color: '#c4b5fd' }}>
+                      Keep Lv{selectedTile.structures.keep}
+                    </span>
+                  </div>
+                </div>
+
+                {warbandRallyAllyTile && (
+                  <div className="warband-rally-badge" title={`Warband ally owns (${warbandRallyAllyTile.q},${warbandRallyAllyTile.r}) within 2 hexes!`}>
+                    <img src={BADGE_WARBAND} alt="Warband Rally" className="badge-sprite" />
+                    <span>Warband Rally +20% ATK</span>
+                    <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#a5f3fc' }}>
+                      Ally ({warbandRallyAllyTile.q},{warbandRallyAllyTile.r})
+                    </span>
+                  </div>
+                )}
+
+                <div style={{ fontSize: 10.5, color: '#99f6e4', lineHeight: 1.3 }}>
+                  Fresh Pinned Intel grants <b>+10% ATK &amp; -50% Trap</b> (0g if target is unsealed).
                 </div>
 
                 {/* Verified ZK Scout Dossier (pinned partial facts visible to you or your Warband!) */}
@@ -1554,7 +1645,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       )
                     }
                   >
-                    <Eye size={13} /> Send ZK Scout
+                    <Eye size={13} /> Send ZK Scout (8g)
                   </button>
                   {hasStronghold && (
                     <button
@@ -1704,12 +1795,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         {STRUCTURE_META.map((st) => {
                           const lv = selectedTile.structures[st.key];
                           const maxed = lv >= 3;
-                          const cost = (lv + 1) * 55;
+                          const cost = (lv + 1) * 35;
                           return (
                             <button
                               key={st.key}
                               className="btn-chunky btn-slate btn-sm"
                               disabled={busy || maxed}
+                              title={maxed ? `${st.name} MAX (${st.desc})` : `Upgrade ${st.name} to Lv.${lv + 1} (${cost}g) · ${st.desc}`}
                               onClick={() => onUpgradeStructure(selectedTile.q, selectedTile.r, st.key)}
                               style={{
                                 alignItems: 'center',
@@ -2173,6 +2265,39 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         </button>
                       )}
                     </div>
+
+                    {pickedTarget && snapshot && (() => {
+                      const ptTile = snapshot.tiles.find((t) => t.q === pickedTarget.q && t.r === pickedTarget.r) ?? null;
+                      if (!ptTile || !ptTile.owner || ptTile.owner === myAddress || !ptTile.garrisonCommitment) return null;
+                      const ptOwner = snapshot.lords[ptTile.owner];
+                      if (myLord?.warbandId && ptOwner?.warbandId === myLord.warbandId) return null;
+                      const allIntel = (snapshot as ExtendedSnapshotWithIntel).pinnedIntel ?? [];
+                      const hasFreshIntel = allIntel.some((intel) => {
+                        if (intel.q !== ptTile.q || intel.r !== ptTile.r) return false;
+                        if (intel.commitmentAtScout !== ptTile.garrisonCommitment) return false;
+                        return intel.scoutedBy === myAddress || (myLord?.warbandId != null && intel.warbandId === myLord.warbandId);
+                      });
+                      if (!hasFreshIntel) return null;
+                      return (
+                        <div
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            padding: '4px 9px',
+                            borderRadius: 99,
+                            background: 'rgba(13, 148, 136, 0.25)',
+                            border: '1px solid #2dd4bf',
+                            color: '#5eead4',
+                            fontSize: 10.5,
+                            fontWeight: 700,
+                            alignSelf: 'flex-start',
+                          }}
+                        >
+                          <Eye size={11} /> Intel Ready: +10% ATK · -50% Trap
+                        </div>
+                      );
+                    })()}
 
                     {/* March Squad Steppers */}
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

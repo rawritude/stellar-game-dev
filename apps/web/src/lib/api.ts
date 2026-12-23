@@ -55,6 +55,9 @@ export interface BattleReportPayload {
   riftClaimed?: boolean;
   rewardGold?: number;
   rewardEssence?: number;
+  essenceSiphoned?: number;
+  scoutedIntelAdvantage?: boolean;
+  warbandRally?: boolean;
 }
 
 export interface CrownWinnerInfo {
@@ -67,6 +70,7 @@ export interface CrownWinnerInfo {
   crownedAt: number;
   drandRound: number;
   reason?: string;
+  warbandName?: string | null;
 }
 
 export interface VerifyOnTestnetResponse {
@@ -211,6 +215,8 @@ export interface ActionResponse {
   battleReport?: BattleReportPayload;
   march?: { id: string; marchCommitment?: string };
   marchId?: string;
+  unsealed?: boolean;
+  reserveUnits?: number;
   [key: string]: unknown;
 }
 
@@ -574,6 +580,9 @@ export const realmApi = {
 
   claimBounty: (payload: { address: string; bountyId: string }) =>
     postAction('/api/action/claim-bounty', payload),
+
+  cancelBounty: (payload: { address: string; bountyId: string }) =>
+    postAction('/api/action/cancel-bounty', payload),
 
   equipRelic: (payload: { address: string; q: number; r: number; tokenId: number }) =>
     postAction('/api/action/equip-relic', payload),
