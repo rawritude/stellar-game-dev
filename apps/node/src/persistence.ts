@@ -61,6 +61,7 @@ export interface PersistedRealmState {
   lastRiftSpawnAt: number;
   lastDrandRefreshAt: number;
   collapseNotified: string[];
+  usedMarchCommitments?: string[];
 }
 
 export interface PersistedWorldFile {

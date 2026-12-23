@@ -156,18 +156,28 @@ function isValidCoord(q: unknown, r: unknown, gridSize: number): q is number {
 }
 
 function parseSquad(raw: unknown): Squad {
-  if (!raw || typeof raw !== 'object') {
-    throw new ActionError('Invalid squad object');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ActionError('Invalid squad object', 400);
   }
   const obj = raw as Record<string, unknown>;
   const fields: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
   const squad: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
   for (const f of fields) {
-    const val = Number(obj[f] ?? 0);
-    if (!Number.isInteger(val) || val < 0 || val > 511) {
-      throw new ActionError(`Invalid unit count for ${f}: must be integer in [0, 511]`);
+    const rawVal = obj[f];
+    if (rawVal === undefined) {
+      squad[f] = 0;
+      continue;
     }
-    squad[f] = val;
+    if (
+      typeof rawVal !== 'number' ||
+      !Number.isFinite(rawVal) ||
+      !Number.isInteger(rawVal) ||
+      rawVal < 0 ||
+      rawVal > 500
+    ) {
+      throw new ActionError(`Invalid squad unit count for ${f}: must be an integer in [0, 500]`, 400);
+    }
+    squad[f] = rawVal;
   }
   return squad;
 }
@@ -215,8 +225,12 @@ export class WorldEngine {
   private nextRelicTokenId = 5001;
   private nextRiftSeedCounter = 1;
   private lastRiftSpawnAt = 0;
+  private lastManualRiftSpawnAt = 0;
   private lastDrandRefreshAt = 0;
   private collapseNotified = new Set<string>();
+  private usedMarchCommitments = new Set<string>();
+  private lastRebirthAt = new Map<string, number>();
+  private lastWarbandSwitchAt = new Map<string, number>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private onStateChange?: (realmId: number) => void;
 
@@ -641,6 +655,28 @@ export class WorldEngine {
     return this.proofs.find((p) => p.id === proofId);
   }
 
+  getRelicById(tokenId: number): RelicNFT | undefined {
+    return this.relics.find((r) => r.tokenId === tokenId);
+  }
+
+  markRelicMintedOnChain(tokenId: number, txHash: string, onChainTokenId: number): RelicNFT | null {
+    const relic = this.relics.find((r) => r.tokenId === tokenId);
+    if (!relic) return null;
+    relic.onChainTxHash = txHash;
+    relic.onChainTokenId = onChainTokenId;
+    this.notify();
+    return relic;
+  }
+
+  private recordUsedMarchCommitment(commitment: string): void {
+    this.usedMarchCommitments.add(commitment);
+    while (this.usedMarchCommitments.size > 500) {
+      const oldest = this.usedMarchCommitments.values().next().value;
+      if (oldest === undefined) break;
+      this.usedMarchCommitments.delete(oldest);
+    }
+  }
+
   recordOnChainTx(params: {
     txHash: string;
     action: string;
@@ -719,6 +755,7 @@ export class WorldEngine {
       lastRiftSpawnAt: this.lastRiftSpawnAt,
       lastDrandRefreshAt: this.lastDrandRefreshAt,
       collapseNotified: Array.from(this.collapseNotified),
+      usedMarchCommitments: Array.from(this.usedMarchCommitments).slice(-500),
     };
   }
 
@@ -760,6 +797,14 @@ export class WorldEngine {
     this.lastDrandRefreshAt =
       typeof saved.lastDrandRefreshAt === 'number' ? saved.lastDrandRefreshAt : Date.now();
     this.collapseNotified = new Set(Array.isArray(saved.collapseNotified) ? saved.collapseNotified : []);
+    this.usedMarchCommitments = new Set(
+      Array.isArray(saved.usedMarchCommitments) ? saved.usedMarchCommitments.slice(-500) : [],
+    );
+    for (const march of this.marches) {
+      if (march.marchCommitment) {
+        this.recordUsedMarchCommitment(march.marchCommitment);
+      }
+    }
   }
 
   private checkCrownVictory(address: string): CrownWinner | null {
@@ -800,6 +845,9 @@ export class WorldEngine {
   }
 
   async resetSeason() {
+    if (!this.crownWinner) {
+      throw new ActionError('Season can only be reset after a Lord claims the Shard Crown', 403);
+    }
     this.latestDrand = await fetchLatestDrandPulse(true);
     this.lastDrandRefreshAt = Date.now();
     this.seasonNumber += 1;
@@ -815,6 +863,10 @@ export class WorldEngine {
     this.pinnedIntel = [];
     this.proofs = [];
     this.collapseNotified.clear();
+    this.usedMarchCommitments.clear();
+    this.lastRebirthAt.clear();
+    this.lastWarbandSwitchAt.clear();
+    this.lastManualRiftSpawnAt = 0;
     this.nextRiftSeedCounter = 1;
 
     this.generateRealm();
@@ -1114,7 +1166,18 @@ export class WorldEngine {
 
     // 7. Auto-expire overdue StakedTreaties
     for (const treaty of this.treaties) {
-      if (treaty.status === 'active' && now >= treaty.expiresAt) {
+      if (treaty.status === 'pending' && now >= treaty.expiresAt) {
+        treaty.status = 'expired';
+        const a = this.lords[treaty.lordA];
+        if (a) {
+          const ret = Math.min(a.bondedGold, treaty.bondEach);
+          a.bondedGold -= ret;
+          a.gold += ret;
+        }
+        this.emit('treaty_expired', `Pending Staked Treaty ${treaty.id} expired; proposer bond returned.`, {
+          treatyId: treaty.id,
+        });
+      } else if (treaty.status === 'active' && now >= treaty.expiresAt) {
         treaty.status = 'expired';
         const a = this.lords[treaty.lordA];
         const b = this.lords[treaty.lordB];
@@ -1316,6 +1379,7 @@ export class WorldEngine {
     for (const bounty of this.bounties) {
       if (
         bounty.status === 'open' &&
+        bounty.poster !== claimer &&
         bounty.kind === kind &&
         bounty.targetQ === q &&
         bounty.targetR === r
@@ -1480,8 +1544,23 @@ export class WorldEngine {
     if (this.tiles.some((t) => t.owner === lord.address && t.isStronghold)) {
       throw new ActionError('Lord already controls a Stronghold', 409);
     }
+    const ownsAnyTile = this.tiles.some((t) => t.owner === lord.address);
+    let eligibleForRebirthRelief = false;
     if (lord.gold < this.bondCost) {
-      throw new ActionError(`Insufficient Gold: need ${this.bondCost} Gold bond`, 400);
+      if (!ownsAnyTile) {
+        const now = Date.now();
+        const prevRebirth = this.lastRebirthAt.get(lord.address) ?? 0;
+        if (now - prevRebirth < 60_000) {
+          const waitSec = Math.ceil((60_000 - (now - prevRebirth)) / 1000);
+          throw new ActionError(
+            `Insufficient Gold: need ${this.bondCost} Gold bond (Rebirth Relief available in ${waitSec}s)`,
+            400,
+          );
+        }
+        eligibleForRebirthRelief = true;
+      } else {
+        throw new ActionError(`Insufficient Gold: need ${this.bondCost} Gold bond`, 400);
+      }
     }
 
     const { verified, signals } = await verifyGroth16Proof(
@@ -1515,6 +1594,16 @@ export class WorldEngine {
       body.provingMs,
       body.proof,
     );
+
+    if (eligibleForRebirthRelief && lord.gold < this.bondCost) {
+      this.lastRebirthAt.set(lord.address, Date.now());
+      lord.gold = this.bondCost;
+      this.emit(
+        'rebirth_relief',
+        `${lord.callsign} received Rebirth Relief (${this.bondCost}g Stronghold bond grant) to return to the shard!`,
+        { address: lord.address, grantedGold: this.bondCost, q: tile.q, r: tile.r },
+      );
+    }
 
     lord.gold -= this.bondCost;
     lord.bondedGold += this.bondCost;
@@ -1938,7 +2027,7 @@ export class WorldEngine {
       throw new ActionError('threatTier does not match Groth16 publicSignals[1]', 400);
     }
 
-    const maxAllowed = ownsTile ? tile.reserveUnits : Math.max(tile.reserveUnits, 25);
+    const maxAllowed = tile.reserveUnits;
     if (provenMaxUnits > maxAllowed) {
       throw new ActionError(
         `Proof maxTotalUnits (${provenMaxUnits}) exceeds tile reserveUnits (${maxAllowed})`,
@@ -2202,8 +2291,11 @@ export class WorldEngine {
     if (provenOriginQ !== body.fromQ || provenOriginR !== body.fromR) {
       throw new ActionError('Proof origin coordinates do not match fromQ/fromR', 400);
     }
-    if (provenMaxRange < 4 || provenMaxRange > 18) {
-      throw new ActionError(`Proof maxRange (${provenMaxRange}) must be between 4 and 18`, 400);
+    if (provenMaxRange < 1 || provenMaxRange > 4) {
+      throw new ActionError(`Proof maxRange (${provenMaxRange}) must be between 1 and 4`, 400);
+    }
+    if (this.usedMarchCommitments.has(provenCommitment)) {
+      throw new ActionError('Replay detected: stealth march commitment already used', 409);
     }
     if (body.squadSize !== undefined && Number(body.squadSize) !== provenSquadSize) {
       throw new ActionError('squadSize does not match Groth16 publicSignals[1]', 400);
@@ -2224,6 +2316,7 @@ export class WorldEngine {
       body.proof,
     );
 
+    this.recordUsedMarchCommitment(provenCommitment);
     originTile.reserveUnits -= provenSquadSize;
 
     const now = Date.now();
@@ -2292,6 +2385,9 @@ export class WorldEngine {
     }
 
     const targetTile = this.getTile(body.targetQ, body.targetR);
+    if (hexDistance(march.fromQ, march.fromR, body.targetQ, body.targetR) > 4) {
+      throw new ActionError('Target exceeds maximum march range of 4 hexes', 400);
+    }
     const squad = parseSquad(body.squad);
     if (totalSquadUnits(squad) !== march.squadSize) {
       throw new ActionError(
@@ -2690,7 +2786,7 @@ export class WorldEngine {
           throw new ActionError('Poseidon(6) defender garrison reveal does not match commitment', 400);
         }
       }
-      if (totalSquadUnits(defenderSquad) > Math.max(targetTile.reserveUnits, 25)) {
+      if (totalSquadUnits(defenderSquad) > targetTile.reserveUnits) {
         throw new ActionError('Revealed defender squad exceeds tile reserve units', 400);
       }
       defenderRouted = false;
@@ -3000,6 +3096,22 @@ export class WorldEngine {
   }
 
   async spawnRiftNow() {
+    const activeCount = this.rifts.filter((rf) => rf.status !== 'collapsed').length;
+    if (activeCount >= this.maxActiveRifts) {
+      throw new ActionError(
+        `Maximum active Rifts reached (${activeCount}/${this.maxActiveRifts})`,
+        409,
+      );
+    }
+    const now = Date.now();
+    if (now - this.lastManualRiftSpawnAt < 15_000) {
+      const waitSec = Math.ceil((15_000 - (now - this.lastManualRiftSpawnAt)) / 1000);
+      throw new ActionError(
+        `Manual Rift spawn is on cooldown (${waitSec}s remaining)`,
+        429,
+      );
+    }
+
     this.latestDrand = await fetchLatestDrandPulse(true);
     this.lastDrandRefreshAt = Date.now();
     const openCount = this.rifts.filter((rf) => rf.status === 'open').length;
@@ -3011,7 +3123,9 @@ export class WorldEngine {
     if (!rift) {
       throw new ActionError('No unowned neutral hexes without an active Rift are available', 409);
     }
-    this.lastRiftSpawnAt = Date.now();
+    const spawnedAt = Date.now();
+    this.lastRiftSpawnAt = spawnedAt;
+    this.lastManualRiftSpawnAt = spawnedAt;
     this.notify();
     return { ok: true, rift, snapshot: this.getSnapshot() };
   }
@@ -3023,16 +3137,25 @@ export class WorldEngine {
       throw new ActionError('Warband name is required');
     }
 
+    if (lord.warbandId) {
+      const oldWarband = this.warbands.find((w) => w.id === lord.warbandId);
+      if (oldWarband) {
+        oldWarband.members = oldWarband.members.filter((m) => m !== lord.address);
+      }
+    }
+
+    const now = Date.now();
     const warband: Warband = {
       id: makeId('wb'),
       name,
       leader: lord.address,
       members: [lord.address],
       warChestGold: 0,
-      createdAt: Date.now(),
+      createdAt: now,
     };
     this.warbands.push(warband);
     lord.warbandId = warband.id;
+    this.lastWarbandSwitchAt.set(lord.address, now);
 
     this.emit('warband_created', `${lord.callsign} founded Warband "${warband.name}".`, {
       warbandId: warband.id,
@@ -3045,14 +3168,38 @@ export class WorldEngine {
 
   joinWarband(body: { address: string; warbandId: string }) {
     const lord = this.getLord(body.address);
+    if (lord.oathbreaker) {
+      throw new ActionError('Oathbreakers cannot join a Warband', 403);
+    }
     const warband = this.warbands.find((w) => w.id === body.warbandId);
     if (!warband) {
       throw new ActionError(`Warband ${body.warbandId} not found`, 404);
     }
+    if (warband.members.includes(lord.address) && lord.warbandId === warband.id) {
+      return { ok: true, warband, snapshot: this.getSnapshot() };
+    }
+    if (!warband.members.includes(lord.address) && warband.members.length >= 5) {
+      throw new ActionError(`Warband "${warband.name}" is full (max 5 members)`, 409);
+    }
+
+    const now = Date.now();
+    if (lord.warbandId && lord.warbandId !== warband.id) {
+      const prevSwitch = this.lastWarbandSwitchAt.get(lord.address) ?? 0;
+      if (now - prevSwitch < 60_000) {
+        const waitSec = Math.ceil((60_000 - (now - prevSwitch)) / 1000);
+        throw new ActionError(`Warband switch cooldown active (${waitSec}s remaining)`, 429);
+      }
+      const oldWarband = this.warbands.find((w) => w.id === lord.warbandId);
+      if (oldWarband) {
+        oldWarband.members = oldWarband.members.filter((m) => m !== lord.address);
+      }
+    }
+
     if (!warband.members.includes(lord.address)) {
       warband.members.push(lord.address);
     }
     lord.warbandId = warband.id;
+    this.lastWarbandSwitchAt.set(lord.address, now);
 
     this.emit('warband_joined', `${lord.callsign} joined Warband "${warband.name}".`, {
       warbandId: warband.id,
@@ -3069,20 +3216,28 @@ export class WorldEngine {
       throw new ActionError('Cannot sign a treaty with yourself');
     }
     const bondEach = Number(body.bondEach);
-    if (!Number.isInteger(bondEach) || bondEach < 10) {
-      throw new ActionError('bondEach must be an integer >= 10 Gold');
+    if (!Number.isInteger(bondEach) || bondEach < 10 || bondEach > 500) {
+      throw new ActionError('bondEach must be an integer between 10 and 500 Gold');
+    }
+    const existing = this.treaties.find(
+      (t) =>
+        (t.status === 'active' || t.status === 'pending') &&
+        ((t.lordA === lordA.address && t.lordB === lordB.address) ||
+          (t.lordB === lordA.address && t.lordA === lordB.address)),
+    );
+    if (existing) {
+      throw new ActionError(
+        `An active or pending treaty already exists between you and ${lordB.callsign}`,
+        409,
+      );
     }
     if (lordA.gold < bondEach) {
       throw new ActionError(`Insufficient Gold for treaty bond (need ${bondEach})`);
     }
-    if (lordB.gold < bondEach) {
-      throw new ActionError(`Partner has insufficient Gold for treaty bond (need ${bondEach})`);
-    }
 
+    // Two-step consent: lock ONLY lordA's bond until lordB explicitly accepts!
     lordA.gold -= bondEach;
     lordA.bondedGold += bondEach;
-    lordB.gold -= bondEach;
-    lordB.bondedGold += bondEach;
 
     const now = Date.now();
     const treaty: StakedTreaty = {
@@ -3092,14 +3247,93 @@ export class WorldEngine {
       bondEach,
       signedAt: now,
       expiresAt: now + 5 * 60_000,
-      status: 'active',
+      status: 'pending',
     };
     this.treaties.push(treaty);
 
     this.emit(
-      'treaty_signed',
-      `${lordA.callsign} & ${lordB.callsign} signed Staked Treaty (${bondEach} Gold bond each).`,
+      'treaty_proposed',
+      `${lordA.callsign} proposed a Staked Treaty to ${lordB.callsign} (${bondEach} Gold bond each, awaiting acceptance).`,
       { treatyId: treaty.id, lordA: lordA.address, lordB: lordB.address, bondEach },
+    );
+    this.notify();
+    return { ok: true, treaty, snapshot: this.getSnapshot() };
+  }
+
+  acceptTreaty(body: { address: string; treatyId: string }) {
+    const lordB = this.getLord(body.address);
+    const treaty = this.treaties.find((t) => t.id === body.treatyId);
+    if (!treaty) {
+      throw new ActionError(`Treaty ${body.treatyId} not found`, 404);
+    }
+    if (treaty.status !== 'pending') {
+      throw new ActionError(`Treaty ${treaty.id} is not pending (status=${treaty.status})`, 409);
+    }
+    if (treaty.lordB !== lordB.address) {
+      throw new ActionError('Only the invited treaty partner may accept this treaty', 403);
+    }
+
+    const now = Date.now();
+    const lordA = this.lords[treaty.lordA];
+    if (now >= treaty.expiresAt) {
+      treaty.status = 'expired';
+      if (lordA) {
+        const ret = Math.min(lordA.bondedGold, treaty.bondEach);
+        lordA.bondedGold -= ret;
+        lordA.gold += ret;
+      }
+      this.emit('treaty_expired', `Pending Staked Treaty ${treaty.id} expired; proposer bond returned.`, {
+        treatyId: treaty.id,
+      });
+      this.notify();
+      throw new ActionError('Treaty proposal has expired', 409);
+    }
+
+    if (lordB.gold < treaty.bondEach) {
+      throw new ActionError(`Insufficient Gold for treaty bond (need ${treaty.bondEach})`);
+    }
+
+    lordB.gold -= treaty.bondEach;
+    lordB.bondedGold += treaty.bondEach;
+    treaty.status = 'active';
+    treaty.signedAt = now;
+    treaty.expiresAt = now + 5 * 60_000;
+
+    this.emit(
+      'treaty_signed',
+      `${lordA?.callsign ?? treaty.lordA.slice(0, 6)} & ${lordB.callsign} signed Staked Treaty (${treaty.bondEach} Gold bond each).`,
+      { treatyId: treaty.id, lordA: treaty.lordA, lordB: lordB.address, bondEach: treaty.bondEach },
+    );
+    this.notify();
+    return { ok: true, treaty, snapshot: this.getSnapshot() };
+  }
+
+  declineTreaty(body: { address: string; treatyId: string }) {
+    const caller = this.getLord(body.address);
+    const treaty = this.treaties.find((t) => t.id === body.treatyId);
+    if (!treaty) {
+      throw new ActionError(`Treaty ${body.treatyId} not found`, 404);
+    }
+    if (treaty.status !== 'pending') {
+      throw new ActionError(`Treaty ${treaty.id} is not pending (status=${treaty.status})`, 409);
+    }
+    if (caller.address !== treaty.lordA && caller.address !== treaty.lordB) {
+      throw new ActionError('Only treaty participants may decline or cancel a pending treaty', 403);
+    }
+
+    const lordA = this.lords[treaty.lordA];
+    if (lordA) {
+      const ret = Math.min(lordA.bondedGold, treaty.bondEach);
+      lordA.bondedGold -= ret;
+      lordA.gold += ret;
+    }
+    treaty.status = 'declined';
+
+    const cancelled = caller.address === treaty.lordA;
+    this.emit(
+      'treaty_declined',
+      `${caller.callsign} ${cancelled ? 'cancelled' : 'declined'} Staked Treaty ${treaty.id}; proposer bond refunded.`,
+      { treatyId: treaty.id, actor: caller.address, cancelled },
     );
     this.notify();
     return { ok: true, treaty, snapshot: this.getSnapshot() };
@@ -3113,15 +3347,30 @@ export class WorldEngine {
     rewardGold: number;
   }) {
     const poster = this.getLord(body.address);
-    this.getTile(body.targetQ, body.targetR);
+    const tile = this.getTile(body.targetQ, body.targetR);
 
     const validKinds: Bounty['kind'][] = ['break_rift', 'conquer_tile', 'scout_tile'];
     if (!validKinds.includes(body.kind)) {
       throw new ActionError(`Invalid bounty kind: ${String(body.kind)}`);
     }
     const rewardGold = Number(body.rewardGold);
-    if (!Number.isInteger(rewardGold) || rewardGold < 10) {
-      throw new ActionError('rewardGold must be an integer >= 10');
+    if (!Number.isInteger(rewardGold) || rewardGold < 10 || rewardGold > 2000) {
+      throw new ActionError('rewardGold must be an integer between 10 and 2000');
+    }
+    if (body.kind === 'conquer_tile' && tile.owner === poster.address) {
+      throw new ActionError('Cannot post a conquer_tile bounty on a tile you already own', 400);
+    }
+    if (body.kind === 'break_rift') {
+      const rift = this.getActiveRiftAt(body.targetQ, body.targetR);
+      if (rift && rift.claimer === poster.address) {
+        throw new ActionError('Cannot post a break_rift bounty on a Rift you already hold', 400);
+      }
+    }
+    const openBountiesByPoster = this.bounties.filter(
+      (b) => b.poster === poster.address && b.status === 'open',
+    ).length;
+    if (openBountiesByPoster >= 10) {
+      throw new ActionError('Maximum of 10 open bounties per Lord reached', 409);
     }
     if (poster.gold < rewardGold) {
       throw new ActionError(`Insufficient Gold to escrow ${rewardGold} Gold bounty`);
@@ -3165,6 +3414,9 @@ export class WorldEngine {
     }
     if (bounty.status !== 'open') {
       throw new ActionError(`Bounty ${bounty.id} is ${bounty.status}`, 400);
+    }
+    if (claimer.address === bounty.poster) {
+      throw new ActionError('Cannot claim your own bounty', 403);
     }
 
     const tile = this.getTile(bounty.targetQ, bounty.targetR);

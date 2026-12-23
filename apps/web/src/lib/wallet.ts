@@ -69,6 +69,158 @@ function extractExtensionError(err: unknown, label: string): string {
 }
 
 const STORAGE_KEY = 'hex_dagger_wallet_v1';
+const SESSION_KEY_PREFIX = 'hex_dagger_session_v1_';
+
+export interface ActionAuthHeaders {
+  address: string;
+  timestamp: string;
+  signature: string;
+}
+
+interface SignableKeypair {
+  publicKey: () => string;
+  secret: () => string;
+  sign: (data: Uint8Array) => Uint8Array;
+}
+
+let cachedWalletSecret: string | null = null;
+let cachedWalletKeypair: SignableKeypair | null = null;
+let cachedSessionOwner: string | null = null;
+let cachedSessionKeypair: SignableKeypair | null = null;
+const registeredSessionKeys = new Set<string>();
+const pendingSessionRegistrations = new Map<string, Promise<void>>();
+let lastSignedTimestamp = 0;
+
+function invalidateSigningCache(): void {
+  cachedWalletSecret = null;
+  cachedWalletKeypair = null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function nextSignedTimestamp(): string {
+  const now = Date.now();
+  lastSignedTimestamp = now > lastSignedTimestamp ? now : lastSignedTimestamp + 1;
+  return String(lastSignedTimestamp);
+}
+
+function getSessionStorageKey(address: string): string {
+  return `${SESSION_KEY_PREFIX}${address}`;
+}
+
+async function getOrCreateSessionKeypair(ownerAddress: string): Promise<SignableKeypair> {
+  if (cachedSessionOwner === ownerAddress && cachedSessionKeypair) {
+    return cachedSessionKeypair;
+  }
+
+  const { Keypair } = await loadStellarSdk();
+  const storageKey = getSessionStorageKey(ownerAddress);
+  let kp: SignableKeypair | null = null;
+
+  try {
+    const raw = sessionStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { secret?: string };
+      if (typeof parsed?.secret === 'string' && parsed.secret.startsWith('S')) {
+        kp = Keypair.fromSecret(parsed.secret) as unknown as SignableKeypair;
+      }
+    }
+  } catch {
+    kp = null;
+  }
+
+  if (!kp) {
+    const generated = Keypair.random();
+    kp = generated as unknown as SignableKeypair;
+    try {
+      sessionStorage.setItem(storageKey, JSON.stringify({ secret: generated.secret() }));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  cachedSessionOwner = ownerAddress;
+  cachedSessionKeypair = kp;
+  return kp;
+}
+
+async function ensureSessionKeyRegistered(
+  ownerAddress: string,
+  sessionPublicKey: string,
+): Promise<void> {
+  const regKey = `${ownerAddress}:${sessionPublicKey}`;
+  if (registeredSessionKeys.has(regKey)) return;
+
+  const existing = pendingSessionRegistrations.get(regKey);
+  if (existing) {
+    await existing;
+    return;
+  }
+
+  const promise = (async () => {
+    const res = await fetch('/api/action/register-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        address: ownerAddress,
+        sessionPublicKey,
+        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      }),
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      throw new Error(data.error || data.message || `Session key registration failed (${res.status})`);
+    }
+    registeredSessionKeys.add(regKey);
+  })();
+
+  pendingSessionRegistrations.set(regKey, promise);
+  try {
+    await promise;
+  } finally {
+    pendingSessionRegistrations.delete(regKey);
+  }
+}
+
+export async function signActionPayload(
+  body: Record<string, unknown>,
+): Promise<ActionAuthHeaders | null> {
+  const wallet = loadSavedWallet();
+  if (!wallet) return null;
+  if (typeof body.address === 'string' && body.address && body.address !== wallet.address) {
+    return null;
+  }
+
+  let signer: SignableKeypair;
+  if (wallet.secret) {
+    if (!cachedWalletKeypair || cachedWalletSecret !== wallet.secret) {
+      const { Keypair } = await loadStellarSdk();
+      cachedWalletKeypair = Keypair.fromSecret(wallet.secret) as unknown as SignableKeypair;
+      cachedWalletSecret = wallet.secret;
+    }
+    signer = cachedWalletKeypair;
+  } else {
+    signer = await getOrCreateSessionKeypair(wallet.address);
+    await ensureSessionKeyRegistered(wallet.address, signer.publicKey());
+  }
+
+  const timestamp = nextSignedTimestamp();
+  const message = `${timestamp}:${JSON.stringify(body ?? {})}`;
+  const payloadBytes = new TextEncoder().encode(message);
+  const sigBytes = signer.sign(payloadBytes);
+
+  return {
+    address: wallet.address,
+    timestamp,
+    signature: bytesToBase64(sigBytes),
+  };
+}
 
 const FUN_PREFIXES = [
   'Baron',
@@ -138,6 +290,7 @@ export function loadSavedWallet(): WalletIdentity | null {
 }
 
 export function saveWallet(wallet: WalletIdentity): void {
+  invalidateSigningCache();
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(wallet));
   } catch {

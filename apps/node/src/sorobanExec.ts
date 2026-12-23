@@ -30,6 +30,7 @@ export interface TestnetFundResult {
   address: string;
   funded: boolean;
   alreadyFunded?: boolean;
+  alreadyFundedRecently?: boolean;
   xlmBalance: string;
   goldFaucetTxHash?: string;
   explorerAccountUrl: string;
@@ -1143,6 +1144,9 @@ export async function getOnChainDeedOwner(
   return getOnChainAssetOwner(computeDeedTokenId(realmId, q, r));
 }
 
+const FUND_COOLDOWN_MS = 5 * 60_000;
+const lastFundedAt = new Map<string, number>();
+
 /**
  * Funds a Stellar Testnet account via Friendbot (10,000 XLM) if it does not yet exist.
  * When a local deployer identity is available and the player's RealmGold balance is low,
@@ -1152,6 +1156,21 @@ export async function fundTestnetAccount(address: string): Promise<TestnetFundRe
   const addr = validateTestnetAddress(address);
   const ctx = getTestnetContext();
   const explorerAccountUrl = `${ctx.explorerBase}/account/${addr}`;
+
+  const now = Date.now();
+  const prevFunded = lastFundedAt.get(addr);
+  if (prevFunded !== undefined && now - prevFunded < FUND_COOLDOWN_MS) {
+    const existing = await fetchAccountRecord(addr);
+    return {
+      ok: true,
+      address: addr,
+      funded: false,
+      alreadyFunded: existing.exists,
+      alreadyFundedRecently: true,
+      xlmBalance: existing.xlmBalance,
+      explorerAccountUrl,
+    };
+  }
 
   let funded = false;
   let alreadyFunded = false;
@@ -1177,6 +1196,7 @@ export async function fundTestnetAccount(address: string): Promise<TestnetFundRe
   }
 
   const goldFaucetTxHash = await maybeMintStarterGold(addr);
+  lastFundedAt.set(addr, Date.now());
 
   return {
     ok: true,

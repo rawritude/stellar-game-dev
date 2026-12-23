@@ -139,6 +139,8 @@ interface LeftSidebarTabsProps {
   onCreateWarband: (name: string) => Promise<void>;
   onJoinWarband: (warbandId: string) => Promise<void>;
   onSignTreaty: (partnerAddress: string, bondEach: number) => Promise<void>;
+  onAcceptTreaty: (treatyId: string) => Promise<void>;
+  onDeclineTreaty: (treatyId: string) => Promise<void>;
   onPostBounty: (
     kind: Bounty['kind'],
     targetQ: number,
@@ -174,6 +176,8 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   onCreateWarband,
   onJoinWarband,
   onSignTreaty,
+  onAcceptTreaty,
+  onDeclineTreaty,
   onPostBounty,
   onClaimBounty,
   onAnchorProofOnChain,
@@ -376,13 +380,17 @@ await agent.claimStronghold(4, 4);`;
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#f9a8d4', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <img src={getRiftSprite(2)} alt="Rifts" className="pixel-art" style={{ width: 20, height: 20 }} />
-                Active Rifts ({activeRifts.length})
+                Active Rifts ({activeRifts.length}/5)
               </span>
               <button
                 className="btn-chunky btn-pink btn-sm"
-                disabled={busy}
+                disabled={busy || activeRifts.length >= 5}
                 onClick={() => onSpawnRift()}
-                title="Trigger a fresh drand-seeded Rift Dungeon on the map!"
+                title={
+                  activeRifts.length >= 5
+                    ? 'Max 5 active Rifts on shard'
+                    : 'Trigger a fresh drand-seeded Rift Dungeon on the map!'
+                }
               >
                 <Sparkles size={12} /> + drand Rift
               </button>
@@ -759,7 +767,10 @@ await agent.claimStronghold(4, 4);`;
                   max={500}
                   className="game-input"
                   value={treatyBond}
-                  onChange={(e) => setTreatyBond(Math.max(10, Number(e.target.value)))}
+                  onChange={(e) => {
+                    const raw = Number(e.target.value);
+                    setTreatyBond(Number.isFinite(raw) ? Math.min(500, Math.max(10, Math.round(raw))) : 10);
+                  }}
                 />
                 <button
                   className="btn-chunky btn-purple btn-sm"
@@ -767,39 +778,128 @@ await agent.claimStronghold(4, 4);`;
                   disabled={busy || !myAddress || !treatyPartner}
                   onClick={() => onSignTreaty(treatyPartner, treatyBond)}
                 >
-                  Sign ({treatyBond}g)
+                  Propose Treaty ({treatyBond}g)
                 </button>
               </div>
-              {(snapshot?.treaties ?? []).slice(0, 5).map((tr) => (
-                <div
-                  key={tr.id}
-                  style={{
-                    fontSize: 11,
-                    padding: '6px 8px',
-                    borderRadius: 8,
-                    background: 'rgba(12,9,28,0.65)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
-                    {tr.status === 'broken' ? (
-                      <img src={BADGE_OATHBREAKER} alt="Broken Treaty" className="badge-sprite" />
-                    ) : (
-                      <Handshake size={12} color="#5eead4" style={{ flexShrink: 0 }} />
-                    )}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {snapshot?.lords[tr.lordA]?.callsign || shortAddress(tr.lordA)} ·{' '}
-                      {snapshot?.lords[tr.lordB]?.callsign || shortAddress(tr.lordB)}
-                    </span>
-                  </span>
-                  <span style={{ color: tr.status === 'broken' ? '#fb7185' : '#5eead4', fontWeight: 700, flexShrink: 0 }}>
-                    {tr.status.toUpperCase()} ({tr.bondEach}g)
-                  </span>
-                </div>
-              ))}
+              <div style={{ fontSize: 10.5, color: '#a5b4fc', marginTop: -2 }}>
+                Locks your bond until partner accepts
+              </div>
+              {[...(snapshot?.treaties ?? [])]
+                .sort((a, b) => {
+                  const aPendingMe =
+                    (a.status as string) === 'pending' && myAddress && (a.lordB === myAddress || a.lordA === myAddress)
+                      ? 0
+                      : (a.status as string) === 'pending'
+                        ? 1
+                        : 2;
+                  const bPendingMe =
+                    (b.status as string) === 'pending' && myAddress && (b.lordB === myAddress || b.lordA === myAddress)
+                      ? 0
+                      : (b.status as string) === 'pending'
+                        ? 1
+                        : 2;
+                  return aPendingMe - bPendingMe;
+                })
+                .slice(0, 6)
+                .map((tr) => {
+                  const statusStr = tr.status as string;
+                  const isPending = statusStr === 'pending';
+                  const isIncomingOffer = isPending && Boolean(myAddress && tr.lordB === myAddress);
+                  const isOutgoingOffer = isPending && Boolean(myAddress && tr.lordA === myAddress);
+                  const statusColor =
+                    statusStr === 'broken'
+                      ? '#fb7185'
+                      : statusStr === 'declined'
+                        ? '#94a3b8'
+                        : statusStr === 'pending'
+                          ? '#fbbf24'
+                          : statusStr === 'expired'
+                            ? '#cbd5e1'
+                            : '#5eead4';
+
+                  return (
+                    <div
+                      key={tr.id}
+                      style={{
+                        fontSize: 11,
+                        padding: '7px 8px',
+                        borderRadius: 8,
+                        background: isIncomingOffer
+                          ? 'rgba(251,191,36,0.16)'
+                          : isPending
+                            ? 'rgba(168,85,247,0.14)'
+                            : 'rgba(12,9,28,0.65)',
+                        border: isIncomingOffer
+                          ? '1px solid rgba(251,191,36,0.55)'
+                          : isPending
+                            ? '1px solid rgba(196,181,253,0.35)'
+                            : '1px solid transparent',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                          {statusStr === 'broken' ? (
+                            <img src={BADGE_OATHBREAKER} alt="Broken Treaty" className="badge-sprite" />
+                          ) : (
+                            <Handshake size={12} color={statusColor} style={{ flexShrink: 0 }} />
+                          )}
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {snapshot?.lords[tr.lordA]?.callsign || shortAddress(tr.lordA)} ·{' '}
+                            {snapshot?.lords[tr.lordB]?.callsign || shortAddress(tr.lordB)}
+                          </span>
+                        </span>
+                        <span style={{ color: statusColor, fontWeight: 700, flexShrink: 0 }}>
+                          {isPending ? `OFFER (${tr.bondEach}g)` : `${statusStr.toUpperCase()} (${tr.bondEach}g)`}
+                        </span>
+                      </div>
+
+                      {isIncomingOffer && (
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            type="button"
+                            className="btn-chunky btn-mint btn-sm"
+                            style={{ flex: 1 }}
+                            disabled={busy}
+                            onClick={() => onAcceptTreaty(tr.id)}
+                          >
+                            Accept ({tr.bondEach}g)
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-chunky btn-pink btn-sm"
+                            style={{ flex: 1 }}
+                            disabled={busy}
+                            onClick={() => onDeclineTreaty(tr.id)}
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      )}
+
+                      {isOutgoingOffer && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span
+                            className="badge"
+                            style={{ background: 'rgba(251,191,36,0.2)', color: '#fde047', fontSize: 10 }}
+                          >
+                            Awaiting partner…
+                          </span>
+                          <button
+                            type="button"
+                            className="btn-chunky btn-slate btn-sm"
+                            disabled={busy}
+                            onClick={() => onDeclineTreaty(tr.id)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
             </div>
 
             {/* Permissionless Bounties */}

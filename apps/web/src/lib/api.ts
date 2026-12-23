@@ -7,6 +7,15 @@ import type {
   TrapType,
   UnitKey,
 } from '@hex-and-dagger/game-core';
+import { signActionPayload, type ActionAuthHeaders } from './wallet';
+
+const AUTH_EXEMPT_ACTIONS = new Set([
+  'testnet-balance',
+  'verify-proof-rpc',
+  'arena-demo',
+  'spawn-rift',
+  'register-session',
+]);
 
 export interface RealmSummary {
   realmId: number;
@@ -255,12 +264,23 @@ export function sendWsAction(
   actionName: string,
   payload: Record<string, unknown>,
   timeoutMs = 5000,
+  auth?: ActionAuthHeaders | null,
 ): Promise<ActionResponse> {
   if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
     return Promise.reject(new WsTransportError('WebSocket is not open'));
   }
 
   const requestId = `ws-${Date.now()}-${wsReqCounter++}`;
+  const frame: Record<string, unknown> = {
+    type: 'action',
+    requestId,
+    action: actionName,
+    realmId: typeof payload.realmId === 'number' ? payload.realmId : currentRealmId,
+    payload,
+  };
+  if (auth) {
+    frame.auth = auth;
+  }
 
   return new Promise<ActionResponse>((resolve, reject) => {
     const timer = window.setTimeout(() => {
@@ -271,14 +291,7 @@ export function sendWsAction(
     pendingWsActions.set(requestId, { resolve, reject, timer });
 
     try {
-      activeWs!.send(
-        JSON.stringify({
-          type: 'action',
-          requestId,
-          action: actionName,
-          payload,
-        }),
-      );
+      activeWs!.send(JSON.stringify(frame));
     } catch (err) {
       window.clearTimeout(timer);
       pendingWsActions.delete(requestId);
@@ -355,11 +368,13 @@ async function postAction(
     realmId: currentRealmId,
     ...body,
   };
+  const needsAuth = !AUTH_EXEMPT_ACTIONS.has(actionName);
 
   // Prefer live WebSocket action transport when open (sub-10ms, zero HTTP proxy 403s)
   if (isRealmSocketOpen()) {
+    const wsAuth = needsAuth ? await signActionPayload(payloadWithRealm) : null;
     try {
-      return await sendWsAction(actionName, payloadWithRealm, timeoutMs);
+      return await sendWsAction(actionName, payloadWithRealm, timeoutMs, wsAuth);
     } catch (err) {
       // If the server explicitly rejected the action (game logic error), surface it immediately.
       if (!(err instanceof WsTransportError)) {
@@ -369,10 +384,20 @@ async function postAction(
     }
   }
 
+  // Sign with a fresh timestamp/signature matching the exact JSON body sent over the wire
+  const serializedBody = JSON.stringify(payloadWithRealm);
+  const httpAuth = needsAuth ? await signActionPayload(payloadWithRealm) : null;
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (httpAuth) {
+    headers['x-stellar-address'] = httpAuth.address;
+    headers['x-stellar-timestamp'] = httpAuth.timestamp;
+    headers['x-stellar-signature'] = httpAuth.signature;
+  }
+
   const res = await fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payloadWithRealm),
+    headers,
+    body: serializedBody,
   });
   const data = (await res.json().catch(() => ({}))) as ActionResponse;
   if (!res.ok || data.error) {
@@ -533,6 +558,12 @@ export const realmApi = {
   signTreaty: (payload: { address: string; partnerAddress: string; bondEach: number }) =>
     postAction('/api/action/sign-treaty', payload),
 
+  acceptTreaty: (payload: { address: string; treatyId: string }) =>
+    postAction('/api/action/accept-treaty', payload),
+
+  declineTreaty: (payload: { address: string; treatyId: string }) =>
+    postAction('/api/action/decline-treaty', payload),
+
   postBounty: (payload: {
     address: string;
     kind: Bounty['kind'];
@@ -564,6 +595,7 @@ export const realmApi = {
 
   testnetMintRelic: (payload: {
     address: string;
+    relicTokenId: number;
     relicKind: string;
     name: string;
     bonusDesc: string;

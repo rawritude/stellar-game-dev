@@ -174,13 +174,14 @@ async function postNodeAction<T extends Record<string, unknown>>(
   const fullBody: Record<string, unknown> = includeRealmId
     ? { realmId: me.realmId, address: me.address, ...body }
     : { address: me.address, ...body };
+  const serializedBody = JSON.stringify(fullBody);
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'x-stellar-address': me.address,
   };
   if (me.signRequests) {
     const timestamp = String(Date.now());
-    const payload = Buffer.from(`${timestamp}:${JSON.stringify(fullBody)}`, 'utf8');
+    const payload = Buffer.from(`${timestamp}:${serializedBody}`, 'utf8');
     const sig = me.keypair.sign(payload).toString('base64');
     headers['x-stellar-timestamp'] = timestamp;
     headers['x-stellar-signature'] = sig;
@@ -188,7 +189,7 @@ async function postNodeAction<T extends Record<string, unknown>>(
   const res = await fetch(`${me.nodeUrl}/api/action/${action}`, {
     method: 'POST',
     headers,
-    body: JSON.stringify(fullBody),
+    body: serializedBody,
   });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok || data.ok === false) {
@@ -1293,15 +1294,38 @@ server.tool(
 // 12. diplomacy_and_bounties
 server.tool(
   'diplomacy_and_bounties',
-  'Execute diplomacy, bounties, and relic actions: create_warband, join_warband, sign_treaty, post_bounty, or equip_relic.',
+  'Execute diplomacy, bounties, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty), accept_treaty, decline_treaty, post_bounty, or equip_relic.',
   {
     action: z
-      .enum(['create_warband', 'join_warband', 'sign_treaty', 'post_bounty', 'equip_relic'])
+      .enum([
+        'create_warband',
+        'join_warband',
+        'propose_treaty',
+        'sign_treaty',
+        'accept_treaty',
+        'decline_treaty',
+        'post_bounty',
+        'equip_relic',
+      ])
       .describe('Diplomacy/bounty/relic action to execute.'),
     name: z.string().min(1).max(32).optional().describe('For create_warband: warband name.'),
     warbandId: z.string().min(1).optional().describe('For join_warband: target warband ID.'),
-    partnerAddress: z.string().min(1).optional().describe('For sign_treaty: rival Stellar G... address.'),
-    bondEach: z.number().int().positive().optional().describe('For sign_treaty: Gold bonded by each lord.'),
+    partnerAddress: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('For propose_treaty / sign_treaty: rival Stellar G... address.'),
+    bondEach: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('For propose_treaty / sign_treaty: Gold bonded by each lord.'),
+    treatyId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('For accept_treaty / decline_treaty: pending treaty ID.'),
     kind: z
       .enum(['break_rift', 'conquer_tile', 'scout_tile'])
       .optional()
@@ -1327,11 +1351,22 @@ server.tool(
           const res = await me.joinWarband(params.warbandId);
           return okResult({ ok: true, action: params.action, warband: res.warband });
         }
+        case 'propose_treaty':
         case 'sign_treaty': {
           if (!params.partnerAddress || params.bondEach === undefined) {
-            throw new Error('partnerAddress and bondEach are required for sign_treaty');
+            throw new Error(`partnerAddress and bondEach are required for ${params.action}`);
           }
           const res = await me.signTreaty(params.partnerAddress, params.bondEach);
+          return okResult({ ok: true, action: params.action, treaty: res.treaty });
+        }
+        case 'accept_treaty': {
+          if (!params.treatyId) throw new Error('treatyId is required for accept_treaty');
+          const res = await me.acceptTreaty(params.treatyId);
+          return okResult({ ok: true, action: params.action, treaty: res.treaty });
+        }
+        case 'decline_treaty': {
+          if (!params.treatyId) throw new Error('treatyId is required for decline_treaty');
+          const res = await me.declineTreaty(params.treatyId);
           return okResult({ ok: true, action: params.action, treaty: res.treaty });
         }
         case 'post_bounty': {

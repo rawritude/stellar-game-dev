@@ -211,6 +211,8 @@ export interface RelicNFT {
   powerBonusBps: number;
   mintedFromRiftId: string;
   mintedAt: number;
+  onChainTxHash?: string;
+  onChainTokenId?: number;
 }
 
 export interface Warband {
@@ -229,7 +231,7 @@ export interface StakedTreaty {
   bondEach: number;
   signedAt: number;
   expiresAt: number;
-  status: 'active' | 'broken' | 'expired';
+  status: 'pending' | 'active' | 'declined' | 'broken' | 'expired';
   breaker?: string;
 }
 

@@ -1278,39 +1278,67 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
             )}
 
             {/* === CLAIM STRONGHOLD (Empty Tile & Player Has No Stronghold Yet) === */}
-            {!selectedTile.owner && !hasStronghold && (
-              <div className="game-card" style={{ padding: 14, borderColor: '#2dd4bf' }}>
-                <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-                  <img
-                    src={getKeepSprite(1)}
-                    alt="Starter Critter Keep"
-                    className="pixel-art float-bob"
-                    style={{
-                      width: 60,
-                      height: 60,
-                      flexShrink: 0,
-                      filter: 'drop-shadow(0 3px 0 #0e0a20)',
-                    }}
-                  />
-                  <div>
-                    <div className="font-display" style={{ fontSize: 15.5, fontWeight: 700, color: '#5eead4' }}>
-                      Plant Your Critter Keep!
-                    </div>
-                    <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
-                      Mints your SEP-50 Land Deed &amp; seals your starter squad behind a real BN254 Groth16 ZK proof!
+            {!selectedTile.owner && !hasStronghold && (() => {
+              const bondCost = (snapshot as (RealmSnapshot & { bondCost?: number }) | null)?.bondCost ?? 60;
+              const needsRebirthRelief = Boolean(myLord && myLord.gold < bondCost);
+              return (
+                <div className="game-card" style={{ padding: 14, borderColor: needsRebirthRelief ? '#fde047' : '#2dd4bf' }}>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+                    <img
+                      src={getKeepSprite(1)}
+                      alt="Starter Critter Keep"
+                      className="pixel-art float-bob"
+                      style={{
+                        width: 60,
+                        height: 60,
+                        flexShrink: 0,
+                        filter: 'drop-shadow(0 3px 0 #0e0a20)',
+                      }}
+                    />
+                    <div>
+                      <div className="font-display" style={{ fontSize: 15.5, fontWeight: 700, color: '#5eead4' }}>
+                        Plant Your Critter Keep!
+                      </div>
+                      <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
+                        Mints your SEP-50 Land Deed &amp; seals your starter squad behind a real BN254 Groth16 ZK proof!
+                      </div>
                     </div>
                   </div>
+                  <button
+                    className="btn-chunky btn-mint"
+                    style={{ width: '100%', marginTop: 11, padding: '10px 14px', fontSize: 14 }}
+                    disabled={busy}
+                    onClick={() => onClaimStronghold(selectedTile.q, selectedTile.r)}
+                  >
+                    <Castle size={16} />{' '}
+                    {needsRebirthRelief
+                      ? `Claim Stronghold at (${selectedTile.q},${selectedTile.r}) — Free!`
+                      : `Claim Stronghold at (${selectedTile.q},${selectedTile.r})`}
+                  </button>
+                  {needsRebirthRelief && (
+                    <div
+                      style={{
+                        marginTop: 7,
+                        padding: '5px 8px',
+                        borderRadius: 8,
+                        background: 'rgba(250,204,21,0.14)',
+                        border: '1px solid rgba(250,204,21,0.45)',
+                        color: '#fef08a',
+                        fontSize: 11.5,
+                        fontWeight: 700,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 5,
+                      }}
+                    >
+                      <Sparkles size={13} color="#fde047" />
+                      Rebirth Relief: Free Keep Bond!
+                    </div>
+                  )}
                 </div>
-                <button
-                  className="btn-chunky btn-mint"
-                  style={{ width: '100%', marginTop: 11, padding: '10px 14px', fontSize: 14 }}
-                  disabled={busy}
-                  onClick={() => onClaimStronghold(selectedTile.q, selectedTile.r)}
-                >
-                  <Castle size={16} /> Claim Stronghold at ({selectedTile.q},{selectedTile.r})
-                </button>
-              </div>
-            )}
+              );
+            })()}
 
             {/* === EXPAND INTO EMPTY TILE (Already Own a Stronghold) === */}
             {!selectedTile.owner && hasStronghold && (

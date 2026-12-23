@@ -1311,6 +1311,7 @@ export function App() {
         void realmApi
           .testnetMintRelic({
             address: activeWallet.address,
+            relicTokenId: mintedRelic.tokenId,
             relicKind: mintedRelic.kind,
             name: mintedRelic.name,
             bonusDesc: mintedRelic.bonusText,
@@ -1432,10 +1433,50 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('zkSeal');
-      pushToast('success', `Staked Non-Aggression Treaty signed (${bondEach}g bond each)!`);
+      pushToast('success', `Treaty proposed (${bondEach}g bond locked)! Awaiting partner acceptance.`);
     } catch (err) {
       sound.play('error');
-      pushToast('error', err instanceof Error ? err.message : 'Sign Treaty failed');
+      pushToast('error', err instanceof Error ? err.message : 'Propose Treaty failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAcceptTreaty = async (treatyId: string) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.acceptTreaty({
+        address: activeWallet.address,
+        treatyId,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('zkSeal');
+      pushToast('success', 'Staked Treaty accepted & active!');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Accept Treaty failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeclineTreaty = async (treatyId: string) => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.declineTreaty({
+        address: activeWallet.address,
+        treatyId,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      sound.play('click');
+      pushToast('info', 'Treaty declined/cancelled. Proposer bond refunded.');
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Decline Treaty failed');
     } finally {
       setBusy(false);
     }
@@ -1814,6 +1855,8 @@ export function App() {
         onCreateWarband={handleCreateWarband}
         onJoinWarband={handleJoinWarband}
         onSignTreaty={handleSignTreaty}
+        onAcceptTreaty={handleAcceptTreaty}
+        onDeclineTreaty={handleDeclineTreaty}
         onPostBounty={handlePostBounty}
         onClaimBounty={handleClaimBounty}
         onAnchorProofOnChain={handleAnchorProofOnChain}

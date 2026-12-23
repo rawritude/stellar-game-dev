@@ -120,14 +120,14 @@ export class HexDaggerAgent {
     return Array.from(this.marches.values());
   }
 
-  private signHeaders(body: Record<string, unknown>): Record<string, string> {
+  private signHeaders(serializedBody: string): Record<string, string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'x-stellar-address': this.address,
     };
     if (this.signRequests) {
       const timestamp = String(Date.now());
-      const payload = Buffer.from(`${timestamp}:${JSON.stringify(body)}`, 'utf8');
+      const payload = Buffer.from(`${timestamp}:${serializedBody}`, 'utf8');
       const sig = this.keypair.sign(payload).toString('base64');
       headers['x-stellar-timestamp'] = timestamp;
       headers['x-stellar-signature'] = sig;
@@ -146,10 +146,11 @@ export class HexDaggerAgent {
 
   private async postAction<T>(action: string, body: Record<string, unknown>): Promise<T> {
     const fullBody = { realmId: this.realmId, address: this.address, ...body };
+    const serializedBody = JSON.stringify(fullBody);
     const res = await fetch(`${this.nodeUrl}/api/action/${action}`, {
       method: 'POST',
-      headers: this.signHeaders(fullBody),
-      body: JSON.stringify(fullBody),
+      headers: this.signHeaders(serializedBody),
+      body: serializedBody,
     });
     const data = (await res.json()) as Record<string, unknown>;
     if (!res.ok || data.ok === false) {
@@ -710,6 +711,18 @@ export class HexDaggerAgent {
     bondEach: number,
   ): Promise<{ ok: true; treaty: StakedTreaty; snapshot: RealmSnapshot }> {
     return this.postAction('sign-treaty', { partnerAddress, bondEach });
+  }
+
+  async acceptTreaty(
+    treatyId: string,
+  ): Promise<{ ok: true; treaty: StakedTreaty; snapshot: RealmSnapshot }> {
+    return this.postAction('accept-treaty', { treatyId });
+  }
+
+  async declineTreaty(
+    treatyId: string,
+  ): Promise<{ ok: true; treaty: StakedTreaty; snapshot: RealmSnapshot }> {
+    return this.postAction('decline-treaty', { treatyId });
   }
 
   async postBounty(

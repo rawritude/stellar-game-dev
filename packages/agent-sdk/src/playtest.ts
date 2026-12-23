@@ -343,7 +343,23 @@ export async function runPlaytest(
       verified: reCommitB.proofReceipt.verified,
     });
 
+    const agentBGoldBeforeTreaty = postRiftSnap.lords[agentB.address].gold;
     const treaty = await agentA.signTreaty(agentB.address, 20);
+    assert(
+      treaty.treaty.status === 'pending',
+      `Expected proposed treaty status='pending', got ${treaty.treaty.status}`,
+    );
+    assert(
+      treaty.snapshot.lords[agentB.address].gold === agentBGoldBeforeTreaty,
+      `Expected ${agentB.callsign}'s Gold (${agentBGoldBeforeTreaty}g) NOT to be drained before accepting treaty, got ${treaty.snapshot.lords[agentB.address].gold}g`,
+    );
+
+    const acceptedTreaty = await agentB.acceptTreaty(treaty.treaty.id);
+    assert(
+      acceptedTreaty.treaty.status === 'active',
+      `Expected accepted treaty status='active', got ${acceptedTreaty.treaty.status}`,
+    );
+
     const pvpMarch = await agentA.launchStealthMarch(
       tileA.q,
       tileA.r,
@@ -360,7 +376,7 @@ export async function runPlaytest(
 
     const pvpWaitMs = Math.max(500, pvpMarch.march.etaAt - Date.now() + 300);
     console.log(
-      `[10/10] Staked Treaty #${treaty.treaty.id} (20g bond each) signed; ${agentA.callsign} launched betrayal Stealth March #${pvpMarch.march.id} (${pvpMarch.proveTimeMs}ms). Waiting ${Math.round(pvpWaitMs / 1000)}s...`,
+      `[10/10] Staked Treaty #${treaty.treaty.id} (20g bond each) proposed -> accepted by ${agentB.callsign}; ${agentA.callsign} launched betrayal Stealth March #${pvpMarch.march.id} (${pvpMarch.proveTimeMs}ms). Waiting ${Math.round(pvpWaitMs / 1000)}s...`,
     );
     await sleep(pvpWaitMs);
 

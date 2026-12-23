@@ -2,86 +2,281 @@ import type { Request, Response, NextFunction } from 'express';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+const MAX_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SEEN_SIGNATURES = 25_000;
+
+export const EXEMPT_ACTION_ROUTES = new Set<string>([
+  'testnet-balance',
+  'verify-proof-rpc',
+  'verify-on-testnet',
+  'arena-demo',
+  'spawn-rift',
+  'register-session',
+]);
+
+interface SessionDelegation {
+  sessionPublicKey: string;
+  expiresAt: number;
+}
+
+const seenSignatures = new Map<string, number>();
+const delegatedSessions = new Map<string, SessionDelegation>();
 
 export function isValidStellarAddress(address: unknown): address is string {
   return typeof address === 'string' && StrKey.isValidEd25519PublicKey(address);
 }
 
+function pruneCaches(now = Date.now()): void {
+  for (const [key, recordedAt] of seenSignatures) {
+    if (now - recordedAt > MAX_CLOCK_SKEW_MS) {
+      seenSignatures.delete(key);
+    }
+  }
+  if (seenSignatures.size > MAX_SEEN_SIGNATURES) {
+    const excess = seenSignatures.size - MAX_SEEN_SIGNATURES;
+    let removed = 0;
+    for (const key of seenSignatures.keys()) {
+      seenSignatures.delete(key);
+      removed += 1;
+      if (removed >= excess) break;
+    }
+  }
+  for (const [addr, session] of delegatedSessions) {
+    if (session.expiresAt <= now) {
+      delegatedSessions.delete(addr);
+    }
+  }
+}
+
+export function registerSessionKey(params: {
+  address: string;
+  sessionPublicKey: string;
+  expiresAt: number;
+}): { address: string; sessionPublicKey: string; expiresAt: number } {
+  const { address, sessionPublicKey, expiresAt } = params;
+  if (!isValidStellarAddress(address)) {
+    throw new Error('Invalid Stellar address for session delegation');
+  }
+  if (!isValidStellarAddress(sessionPublicKey)) {
+    throw new Error('Invalid sessionPublicKey (expected G... Ed25519 public key)');
+  }
+  const now = Date.now();
+  const expNum = Number(expiresAt);
+  if (!Number.isFinite(expNum) || expNum <= now) {
+    throw new Error('expiresAt must be a future Unix timestamp in milliseconds');
+  }
+  const cappedExpiresAt = Math.min(Math.trunc(expNum), now + MAX_SESSION_TTL_MS);
+  pruneCaches(now);
+  delegatedSessions.set(address, { sessionPublicKey, expiresAt: cappedExpiresAt });
+  return { address, sessionPublicKey, expiresAt: cappedExpiresAt };
+}
+
+export function getActiveSessionKey(address: string): string | undefined {
+  const session = delegatedSessions.get(address);
+  if (!session) return undefined;
+  if (session.expiresAt <= Date.now()) {
+    delegatedSessions.delete(address);
+    return undefined;
+  }
+  return session.sessionPublicKey;
+}
+
+function decodeSignature(signature: string): Buffer | null {
+  const trimmed = signature.trim();
+  if (!trimmed) return null;
+  const buf = /^[0-9a-fA-F]{128}$/.test(trimmed)
+    ? Buffer.from(trimmed, 'hex')
+    : Buffer.from(trimmed, 'base64');
+  return buf.length === 64 ? buf : null;
+}
+
+export interface VerifySignedActionParams {
+  address: unknown;
+  timestamp: unknown;
+  signature: unknown;
+  body: unknown;
+  sessionKey?: string;
+  allowDelegation?: boolean;
+  requireAddressMatch?: boolean;
+}
+
+export type VerifySignedActionResult =
+  | {
+      ok: true;
+      address: string;
+      signerAddress: string;
+      delegated: boolean;
+    }
+  | {
+      ok: false;
+      status: 401 | 403;
+      error: string;
+    };
+
 /**
- * Verifies Ed25519 Stellar request signatures when `x-stellar-signature` is provided.
- * Format signed by clients: `${timestamp}:${JSON.stringify(req.body)}`
- *
- * When no signature header is supplied (e.g. Freighter/browser demo signing mode),
- * the request is allowed through cleanly while still validating `body.address`.
+ * Verifies an Ed25519 Stellar signed action over `${timestamp}:${JSON.stringify(body ?? {})}`.
+ * Supports optional session key delegation and enforces a 5-minute replay protection cache.
  */
-export function verifyOptionalStellarAuth(
+export function verifySignedAction(params: VerifySignedActionParams): VerifySignedActionResult {
+  const now = Date.now();
+  pruneCaches(now);
+
+  const { address, timestamp, signature, body, sessionKey } = params;
+  const allowDelegation = params.allowDelegation ?? true;
+  const requireAddressMatch = params.requireAddressMatch ?? true;
+
+  if (!isValidStellarAddress(address)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Invalid or missing Stellar Ed25519 address (x-stellar-address)',
+    };
+  }
+
+  if (timestamp === undefined || timestamp === null || String(timestamp).trim() === '') {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Missing x-stellar-timestamp header for signed request',
+    };
+  }
+
+  const tsStr = String(timestamp).trim();
+  const tsNum = Number(tsStr);
+  if (!Number.isFinite(tsNum) || Math.abs(now - tsNum) > MAX_CLOCK_SKEW_MS) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Expired or invalid x-stellar-timestamp',
+    };
+  }
+
+  if (typeof signature !== 'string' || !signature.trim()) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Missing x-stellar-signature header for signed request',
+    };
+  }
+
+  const sigStr = signature.trim();
+  const sigBuf = decodeSignature(sigStr);
+  if (!sigBuf) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Invalid Stellar Ed25519 signature format',
+    };
+  }
+
+  if (requireAddressMatch && body && typeof body === 'object' && !Array.isArray(body)) {
+    const rec = body as Record<string, unknown>;
+    if (rec.address !== undefined && rec.address !== null && String(rec.address).trim() !== '') {
+      if (String(rec.address).trim() !== address) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Address mismatch: body.address does not match authenticated address',
+        };
+      }
+    }
+    if (rec.recipient !== undefined && rec.recipient !== null && String(rec.recipient).trim() !== '') {
+      if (String(rec.recipient).trim() !== address) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Address mismatch: body.recipient does not match authenticated address',
+        };
+      }
+    }
+  }
+
+  const payload = Buffer.from(`${tsStr}:${JSON.stringify(body ?? {})}`, 'utf8');
+
+  let signerAddress: string | null = null;
+  let delegated = false;
+
+  try {
+    if (Keypair.fromPublicKey(address).verify(payload, sigBuf)) {
+      signerAddress = address;
+    } else if (allowDelegation) {
+      const candidateSession = sessionKey ?? getActiveSessionKey(address);
+      if (candidateSession && isValidStellarAddress(candidateSession)) {
+        if (Keypair.fromPublicKey(candidateSession).verify(payload, sigBuf)) {
+          signerAddress = candidateSession;
+          delegated = true;
+        }
+      }
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      status: 401,
+      error: `Stellar signature verification failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  if (!signerAddress) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Invalid Stellar Ed25519 signature',
+    };
+  }
+
+  const replayKey = `${signerAddress}:${tsStr}:${sigStr}`;
+  if (seenSignatures.has(replayKey)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Replay detected',
+    };
+  }
+  seenSignatures.set(replayKey, now);
+
+  return { ok: true, address, signerAddress, delegated };
+}
+
+/**
+ * Strict Express middleware enforcing Ed25519 request signatures on all
+ * Lord-mutating `/api/action/*` routes (unless `ALLOW_UNSIGNED_DEV === '1'`).
+ */
+export function requireStellarAuth(
   req: Request,
   res: Response,
   next: NextFunction,
 ): void {
-  const signatureHeader = req.header('x-stellar-signature');
-  if (!signatureHeader) {
+  const actionName = req.path.replace(/^\/+/, '').split('/')[0] ?? '';
+  if (EXEMPT_ACTION_ROUTES.has(actionName)) {
     next();
     return;
   }
 
-  const addressHeader = req.header('x-stellar-address') ?? (req.body?.address as string | undefined);
+  const signatureHeader = req.header('x-stellar-signature');
+  if (!signatureHeader && process.env.ALLOW_UNSIGNED_DEV === '1') {
+    next();
+    return;
+  }
+
+  const addressHeader = req.header('x-stellar-address');
   const timestampHeader = req.header('x-stellar-timestamp');
 
-  if (!isValidStellarAddress(addressHeader)) {
-    res.status(401).json({
+  const result = verifySignedAction({
+    address: addressHeader,
+    timestamp: timestampHeader,
+    signature: signatureHeader,
+    body: req.body ?? {},
+  });
+
+  if (!result.ok) {
+    res.status(result.status).json({
       ok: false,
-      error: 'Invalid or missing x-stellar-address for signed request',
+      error: result.error,
     });
     return;
   }
 
-  if (!timestampHeader) {
-    res.status(401).json({
-      ok: false,
-      error: 'Missing x-stellar-timestamp header for signed request',
-    });
-    return;
-  }
-
-  const tsNum = Number(timestampHeader);
-  if (!Number.isFinite(tsNum) || Math.abs(Date.now() - tsNum) > MAX_CLOCK_SKEW_MS) {
-    res.status(401).json({
-      ok: false,
-      error: 'Expired or invalid x-stellar-timestamp',
-    });
-    return;
-  }
-
-  if (req.body?.address && req.body.address !== addressHeader) {
-    res.status(401).json({
-      ok: false,
-      error: 'x-stellar-address does not match body.address',
-    });
-    return;
-  }
-
-  try {
-    const kp = Keypair.fromPublicKey(addressHeader);
-    const payload = Buffer.from(`${timestampHeader}:${JSON.stringify(req.body ?? {})}`, 'utf8');
-    const sigBuf =
-      /^[0-9a-fA-F]{128}$/.test(signatureHeader)
-        ? Buffer.from(signatureHeader, 'hex')
-        : Buffer.from(signatureHeader, 'base64');
-
-    const valid = kp.verify(payload, sigBuf);
-    if (!valid) {
-      res.status(401).json({
-        ok: false,
-        error: 'Invalid Stellar Ed25519 signature',
-      });
-      return;
-    }
-    next();
-  } catch (err) {
-    res.status(401).json({
-      ok: false,
-      error: `Stellar signature verification failed: ${err instanceof Error ? err.message : String(err)}`,
-    });
-  }
+  (req as Request & { stellarAuth?: VerifySignedActionResult }).stellarAuth = result;
+  next();
 }
+

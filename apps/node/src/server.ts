@@ -18,7 +18,12 @@ import {
   type SnarkjsVerifyingKey,
 } from '@hex-and-dagger/stellar-bridge';
 import { startLiveAgentArenaDemo } from './arenaDemo.js';
-import { verifyOptionalStellarAuth } from './auth.js';
+import {
+  EXEMPT_ACTION_ROUTES,
+  registerSessionKey,
+  requireStellarAuth,
+  verifySignedAction,
+} from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { ActionError, WorldEngine, type WorldEngineOptions } from './engine.js';
 import {
@@ -268,9 +273,82 @@ const ALLOWED_TESTNET_TX_ACTIONS = new Set<TestnetBuildTxParams['action']>([
   'upgrade_structure',
 ]);
 
-type ActionHandler = (engine: WorldEngine, body: Record<string, any>) => Promise<unknown> | unknown;
+interface ActionAuthMeta {
+  address?: unknown;
+  timestamp?: unknown;
+  signature?: unknown;
+}
+
+const mintingRelics = new Set<string>();
+
+type ActionHandler = (
+  engine: WorldEngine,
+  body: Record<string, any>,
+  authMeta?: ActionAuthMeta,
+) => Promise<unknown> | unknown;
 
 const ACTION_HANDLERS: Record<string, ActionHandler> = {
+  'register-session': (_engine, body, authMeta) => {
+    const address = typeof body.address === 'string' ? body.address.trim() : '';
+    const sessionPublicKey =
+      typeof body.sessionPublicKey === 'string' ? body.sessionPublicKey.trim() : '';
+    const expiresAt = Number(body.expiresAt);
+    if (!address || !sessionPublicKey || !Number.isFinite(expiresAt)) {
+      throw new ActionError('address, sessionPublicKey, and expiresAt are required', 400);
+    }
+
+    const headerSig =
+      typeof authMeta?.signature === 'string' && authMeta.signature.trim()
+        ? authMeta.signature.trim()
+        : undefined;
+    const bodySig =
+      typeof body.signature === 'string' && body.signature.trim()
+        ? body.signature.trim()
+        : undefined;
+
+    if (headerSig) {
+      const verified = verifySignedAction({
+        address: authMeta?.address ?? address,
+        timestamp: authMeta?.timestamp,
+        signature: headerSig,
+        body,
+        allowDelegation: false,
+      });
+      if (!verified.ok) {
+        throw new ActionError(verified.error, verified.status);
+      }
+      if (verified.address !== address) {
+        throw new ActionError('Address mismatch: cannot delegate session for another wallet', 403);
+      }
+    } else if (bodySig) {
+      const { signature: _sig, timestamp: bodyTs, ...unsignedBody } = body;
+      const verified = verifySignedAction({
+        address,
+        timestamp: bodyTs ?? authMeta?.timestamp,
+        signature: bodySig,
+        body: unsignedBody,
+        allowDelegation: false,
+      });
+      if (!verified.ok) {
+        throw new ActionError(verified.error, verified.status);
+      }
+    } else if (process.env.ALLOW_UNSIGNED_DEV !== '1') {
+      throw new ActionError(
+        'Session delegation requires a valid Ed25519 signature from the wallet address',
+        401,
+      );
+    }
+
+    try {
+      const session = registerSessionKey({ address, sessionPublicKey, expiresAt });
+      return { ok: true, session };
+    } catch (err) {
+      throw new ActionError(
+        err instanceof Error ? err.message : 'Invalid session delegation parameters',
+        400,
+      );
+    }
+  },
   register: (engine, body) => engine.register(body as Parameters<WorldEngine['register']>[0]),
   'claim-stronghold': (engine, body) =>
     engine.claimStronghold(body as Parameters<WorldEngine['claimStronghold']>[0]),
@@ -303,6 +381,10 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     engine.joinWarband(body as Parameters<WorldEngine['joinWarband']>[0]),
   'sign-treaty': (engine, body) =>
     engine.signTreaty(body as Parameters<WorldEngine['signTreaty']>[0]),
+  'accept-treaty': (engine, body) =>
+    engine.acceptTreaty(body as Parameters<WorldEngine['acceptTreaty']>[0]),
+  'decline-treaty': (engine, body) =>
+    engine.declineTreaty(body as Parameters<WorldEngine['declineTreaty']>[0]),
   'post-bounty': (engine, body) =>
     engine.postBounty(body as Parameters<WorldEngine['postBounty']>[0]),
   'claim-bounty': (engine, body) =>
@@ -453,30 +535,40 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     if (!recipient) {
       throw new ActionError('recipient (or address) is required', 400);
     }
-    const relicKind =
-      typeof body.relicKind === 'number' || typeof body.relicKind === 'string'
-        ? body.relicKind
-        : 0;
-    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
-    const bonusDesc =
-      typeof body.bonusDesc === 'string' && body.bonusDesc.trim() ? body.bonusDesc.trim() : undefined;
-    const powerBonus =
-      typeof body.powerBonus === 'number' && Number.isInteger(body.powerBonus)
-        ? body.powerBonus
-        : undefined;
-    const rarity =
-      typeof body.rarity === 'number' && Number.isInteger(body.rarity) ? body.rarity : undefined;
 
+    const relicTokenId = Number(body.relicTokenId);
+    if (!Number.isInteger(relicTokenId) || relicTokenId <= 0) {
+      throw new ActionError('relicTokenId (positive integer) is required to mint a Relic NFT', 400);
+    }
+
+    const relic = engine.getRelicById(relicTokenId);
+    if (!relic || relic.owner !== recipient) {
+      throw new ActionError(`You do not own SEP-50 Relic #${relicTokenId}`, 403);
+    }
+    if (relic.onChainTxHash) {
+      throw new ActionError(
+        `SEP-50 Relic #${relicTokenId} has already been minted on-chain (tx ${relic.onChainTxHash})`,
+        409,
+      );
+    }
+
+    const mintLockKey = `${engine.realmId}:${relicTokenId}`;
+    if (mintingRelics.has(mintLockKey)) {
+      throw new ActionError(`SEP-50 Relic #${relicTokenId} is already being minted on-chain`, 409);
+    }
+
+    mintingRelics.add(mintLockKey);
     try {
+      // Strictly use server-authoritative Relic attributes (never trust client-forged stats!)
       const result = await mintTestnetRelicNft({
         recipient,
-        relicKind,
-        name,
-        bonusDesc,
+        relicKind: relic.kind,
+        name: relic.name,
+        bonusDesc: relic.bonusText,
         realmId: engine.realmId,
-        powerBonus,
-        rarity,
+        powerBonus: Math.max(1, Math.round(relic.powerBonusBps / 100)),
       });
+      engine.markRelicMintedOnChain(relic.tokenId, result.txHash, result.tokenId);
       const receipt = engine.recordOnChainTx({
         txHash: result.txHash,
         network: 'testnet',
@@ -488,6 +580,7 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
       });
       return {
         ...result,
+        relicTokenId: relic.tokenId,
         receipt,
         snapshot: engine.getSnapshot(),
       };
@@ -496,6 +589,8 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
         err instanceof Error ? err.message : 'Failed to mint SEP-50 Relic NFT on Stellar Testnet',
         502,
       );
+    } finally {
+      mintingRelics.delete(mintLockKey);
     }
   },
   'arena-demo': (engine, body) => {
@@ -517,6 +612,7 @@ async function dispatchAction(
   actionName: string,
   payload: Record<string, unknown>,
   fallbackRealmId?: unknown,
+  authMeta?: ActionAuthMeta,
 ): Promise<{ realmId: number; result: unknown }> {
   const handler = ACTION_HANDLERS[actionName];
   if (!handler) {
@@ -524,7 +620,7 @@ async function dispatchAction(
   }
   const realmId = parseRealmId(payload.realmId ?? fallbackRealmId);
   const engine = getRealmEngine(realmId);
-  const result = await handler(engine, payload);
+  const result = await handler(engine, payload, authMeta);
   return { realmId, result };
 }
 
@@ -652,12 +748,40 @@ wss.on('connection', (ws) => {
       msg.payload && typeof msg.payload === 'object' && !Array.isArray(msg.payload)
         ? (msg.payload as Record<string, unknown>)
         : {};
+    const authMeta =
+      msg.auth && typeof msg.auth === 'object' && !Array.isArray(msg.auth)
+        ? (msg.auth as ActionAuthMeta)
+        : undefined;
+
+    if (!EXEMPT_ACTION_ROUTES.has(action)) {
+      const hasSig =
+        typeof authMeta?.signature === 'string' && authMeta.signature.trim().length > 0;
+      if (hasSig || process.env.ALLOW_UNSIGNED_DEV !== '1') {
+        const verified = verifySignedAction({
+          address: authMeta?.address,
+          timestamp: authMeta?.timestamp,
+          signature: authMeta?.signature,
+          body: payload,
+        });
+        if (!verified.ok) {
+          sendReply({
+            type: 'action_result',
+            requestId,
+            ok: false,
+            status: verified.status,
+            error: verified.error,
+          });
+          return;
+        }
+      }
+    }
 
     try {
       const { realmId, result } = await dispatchAction(
         action,
         payload,
         msg.realmId ?? clientRealms.get(ws),
+        authMeta,
       );
       sendReply({
         type: 'action_result',
@@ -971,16 +1095,22 @@ app.use('/api/action', (req, res, next) => {
   actionLimiter(req, res, next);
 });
 
-// Authenticated action endpoints (optional Stellar Ed25519 signature verification)
-app.use('/api/action', verifyOptionalStellarAuth);
+// Authenticated action endpoints (strict Stellar Ed25519 signature verification + replay protection)
+app.use('/api/action', requireStellarAuth);
 
 app.post(
   '/api/action/:name',
   wrap(async (req) => {
+    const authMeta: ActionAuthMeta = {
+      address: req.header('x-stellar-address'),
+      timestamp: req.header('x-stellar-timestamp'),
+      signature: req.header('x-stellar-signature'),
+    };
     const { result } = await dispatchAction(
       String(req.params.name),
       (req.body ?? {}) as Record<string, unknown>,
       req.query.realmId,
+      authMeta,
     );
     return result;
   }),
