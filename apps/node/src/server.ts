@@ -20,6 +20,19 @@ import {
 import { verifyOptionalStellarAuth } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { ActionError, WorldEngine, type WorldEngineOptions } from './engine.js';
+import {
+  PersistenceManager,
+  loadPersistedRealms,
+  type PersistedRealmState,
+  type PersistedWorldFile,
+} from './persistence.js';
+import {
+  buildTestnetTx,
+  fundTestnetAccount,
+  getTestnetXlmBalance,
+  submitSignedTestnetXdr,
+  type TestnetBuildTxParams,
+} from './sorobanExec.js';
 import { verifyProofOnSorobanTestnet } from './sorobanVerify.js';
 import { loadVkey, type CircuitName } from './zk.js';
 
@@ -138,6 +151,47 @@ function scheduleBroadcast(realmId: number): void {
   }
 }
 
+const persistence = new PersistenceManager();
+
+function buildPersistedWorldFile(): PersistedWorldFile {
+  return {
+    version: 1,
+    savedAt: Date.now(),
+    nextRealmId,
+    realms: Array.from(realms.values())
+      .sort((a, b) => a.realmId - b.realmId)
+      .map((r) => r.exportState()),
+  };
+}
+
+function handleRealmStateChange(id: number): void {
+  scheduleBroadcast(id);
+  persistence.scheduleSave();
+}
+
+function restoreRealmFromState(saved: PersistedRealmState): WorldEngine {
+  const realmId = saved.realmId;
+  if (realmId >= nextRealmId) {
+    nextRealmId = realmId + 1;
+  }
+  const engine = new WorldEngine({
+    realmId,
+    name: saved.name,
+    gridSize: saved.gridSize,
+    speedMultiplier: saved.speedMultiplier,
+    bondCost: saved.bondCost,
+    riftTierBias: saved.riftTierBias,
+    stakesLabel: saved.stakesLabel,
+    maxActiveRifts: saved.maxActiveRifts,
+    crownTargetEssence: saved.crownTargetEssence,
+    onStateChange: handleRealmStateChange,
+  });
+  engine.importState(saved);
+  engine.start();
+  realms.set(realmId, engine);
+  return engine;
+}
+
 async function createAndBootRealm(opts: Omit<WorldEngineOptions, 'onStateChange'>): Promise<WorldEngine> {
   const realmId = opts.realmId ?? nextRealmId++;
   if (realmId >= nextRealmId) {
@@ -146,17 +200,26 @@ async function createAndBootRealm(opts: Omit<WorldEngineOptions, 'onStateChange'
   const engine = new WorldEngine({
     ...opts,
     realmId,
-    onStateChange: (id) => scheduleBroadcast(id),
+    onStateChange: handleRealmStateChange,
   });
   await engine.init();
   realms.set(realmId, engine);
   broadcastRealmsNow(true);
+  persistence.scheduleSave();
   return engine;
 }
 
 // ============================================================================
 // Unified HTTP + WS Action Dispatcher
 // ============================================================================
+
+const ALLOWED_TESTNET_TX_ACTIONS = new Set<TestnetBuildTxParams['action']>([
+  'verify_proof',
+  'claim_stronghold',
+  'commit_garrison',
+  'launch_stealth_march',
+  'upgrade_structure',
+]);
 
 type ActionHandler = (engine: WorldEngine, body: Record<string, any>) => Promise<unknown> | unknown;
 
@@ -225,6 +288,100 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     } catch (err) {
       throw new ActionError(
         err instanceof Error ? err.message : 'Soroban Testnet RPC verification failed',
+        502,
+      );
+    }
+  },
+  'testnet-balance': async (_engine, body) => {
+    const address = typeof body.address === 'string' ? body.address.trim() : '';
+    if (!address) {
+      throw new ActionError('address is required', 400);
+    }
+    try {
+      const xlmBalance = await getTestnetXlmBalance(address);
+      return { ok: true, address, xlmBalance };
+    } catch (err) {
+      throw new ActionError(
+        err instanceof Error ? err.message : 'Failed to fetch Stellar Testnet XLM balance',
+        502,
+      );
+    }
+  },
+  'testnet-fund': async (_engine, body) => {
+    const address = typeof body.address === 'string' ? body.address.trim() : '';
+    if (!address) {
+      throw new ActionError('address is required', 400);
+    }
+    try {
+      return await fundTestnetAccount(address);
+    } catch (err) {
+      throw new ActionError(
+        err instanceof Error ? err.message : 'Failed to fund Stellar Testnet account via Friendbot',
+        502,
+      );
+    }
+  },
+  'testnet-build-tx': async (_engine, body) => {
+    const address = typeof body.address === 'string' ? body.address.trim() : '';
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+    const args =
+      body.args && typeof body.args === 'object' && !Array.isArray(body.args)
+        ? (body.args as Record<string, unknown>)
+        : {};
+    if (!address) {
+      throw new ActionError('address is required', 400);
+    }
+    if (!ALLOWED_TESTNET_TX_ACTIONS.has(action as TestnetBuildTxParams['action'])) {
+      throw new ActionError(
+        `Invalid testnet TX action "${action}". Expected one of: ${Array.from(ALLOWED_TESTNET_TX_ACTIONS).join(', ')}`,
+        400,
+      );
+    }
+    try {
+      return await buildTestnetTx({
+        action: action as TestnetBuildTxParams['action'],
+        address,
+        args,
+      });
+    } catch (err) {
+      throw new ActionError(
+        err instanceof Error ? err.message : 'Failed to build Stellar Testnet transaction',
+        400,
+      );
+    }
+  },
+  'testnet-submit-tx': async (engine, body) => {
+    const signedXdr = typeof body.signedXdr === 'string' ? body.signedXdr.trim() : '';
+    const address = typeof body.address === 'string' ? body.address.trim() : '';
+    const action = typeof body.action === 'string' && body.action.trim() ? body.action.trim() : undefined;
+    const contractId =
+      typeof body.contractId === 'string' && body.contractId.trim() ? body.contractId.trim() : undefined;
+
+    if (!signedXdr) {
+      throw new ActionError('signedXdr is required', 400);
+    }
+    if (!address) {
+      throw new ActionError('address is required', 400);
+    }
+    try {
+      const result = await submitSignedTestnetXdr(signedXdr, { action, contractId });
+      const receipt = engine.recordOnChainTx({
+        txHash: result.txHash,
+        network: 'testnet',
+        action: result.action ?? action ?? 'soroban_tx',
+        address,
+        contractId: result.contractId ?? contractId,
+        ledger: result.ledger,
+        explorerUrl: result.explorerUrl,
+      });
+      return {
+        ...result,
+        receipt,
+        snapshot: engine.getSnapshot(),
+      };
+    } catch (err) {
+      throw new ActionError(
+        err instanceof Error ? err.message : 'Failed to submit signed Stellar Testnet transaction',
         502,
       );
     }
@@ -704,40 +861,65 @@ if (fs.existsSync(webIndexHtml)) {
 }
 
 async function main(): Promise<void> {
-  await createAndBootRealm({
-    realmId: 1,
-    name: 'Shard I: Shattered Meadows',
-    gridSize: 16,
-    speedMultiplier: 2,
-    bondCost: 60,
-    riftTierBias: 'balanced',
-    stakesLabel: 'Blitz (60g Bond)',
-    maxActiveRifts: 6,
-  });
+  persistence.setProvider(buildPersistedWorldFile);
 
-  await createAndBootRealm({
-    realmId: 2,
-    name: 'Shard II: Abyssal Frontier',
-    gridSize: 16,
-    speedMultiplier: 2,
-    bondCost: 90,
-    riftTierBias: 'high_stakes',
-    stakesLabel: 'High-Stakes (90g Bond)',
-    maxActiveRifts: 6,
-  });
+  const saved = loadPersistedRealms();
+  if (saved && saved.realms.length > 0) {
+    for (const savedRealm of saved.realms) {
+      restoreRealmFromState(savedRealm);
+    }
+    if (saved.nextRealmId > nextRealmId) {
+      nextRealmId = saved.nextRealmId;
+    }
+    broadcastRealmsNow(true);
+    console.log(
+      `[HEX & DAGGER Node] Restored ${realms.size} persisted shard(s) from ${persistence.filePath} (savedAt=${new Date(saved.savedAt).toISOString()})`,
+    );
+  } else {
+    if (process.env.RESET_PERSISTENCE === '1') {
+      console.log('[HEX & DAGGER Node] RESET_PERSISTENCE=1 set — booting fresh shards');
+    }
+    await createAndBootRealm({
+      realmId: 1,
+      name: 'Shard I: Shattered Meadows',
+      gridSize: 16,
+      speedMultiplier: 2,
+      bondCost: 60,
+      riftTierBias: 'balanced',
+      stakesLabel: 'Blitz (60g Bond)',
+      maxActiveRifts: 6,
+    });
+
+    await createAndBootRealm({
+      realmId: 2,
+      name: 'Shard II: Abyssal Frontier',
+      gridSize: 16,
+      speedMultiplier: 2,
+      bondCost: 90,
+      riftTierBias: 'high_stakes',
+      stakesLabel: 'High-Stakes (90g Bond)',
+      maxActiveRifts: 6,
+    });
+    persistence.flushNow();
+  }
 
   server.listen(PORT, () => {
-    const drand = getRealmEngine(1).getLatestDrand();
+    const firstRealm = realms.get(1) ?? realms.values().next().value;
+    const drand = firstRealm?.getLatestDrand();
     console.log(
       `[HEX & DAGGER Node] Authoritative Multi-Shard World Node listening on http://localhost:${PORT} (WS /ws)`,
     );
     console.log(
-      `[HEX & DAGGER Node] ${realms.size}× 16×16 Shards live | drand=${drand.source} round=#${drand.round} | Groth16 BN254 vkeys preloaded`,
+      `[HEX & DAGGER Node] ${realms.size}× 16×16 Shards live | drand=${drand?.source ?? 'unknown'} round=#${drand?.round ?? 0} | Groth16 BN254 vkeys preloaded | persistence=${persistence.filePath}`,
     );
   });
 }
 
 function shutdown(): void {
+  const saved = persistence.flushNow();
+  if (saved) {
+    console.log(`[HEX & DAGGER Node] Flushed ${realms.size} shard(s) to ${persistence.filePath}`);
+  }
   for (const r of realms.values()) {
     r.stop();
   }

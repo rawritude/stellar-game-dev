@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
 import { shortAddress } from '../lib/wallet';
+import type { PinnedZkIntel } from '../lib/api';
 import {
   BADGE_OATHBREAKER,
   BADGE_WARBAND,
@@ -57,6 +58,10 @@ import {
   UNIT_PORTRAITS,
   UNIT_SPRITES,
 } from '../lib/sprites';
+
+type ExtendedSnapshotWithIntel = RealmSnapshot & {
+  pinnedIntel?: PinnedZkIntel[];
+};
 
 interface TileDrawerProps {
   snapshot: RealmSnapshot | null;
@@ -384,7 +389,10 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   const myLord = myAddress && snapshot ? snapshot.lords[myAddress] : null;
   const ownerLord = selectedTile?.owner && snapshot ? snapshot.lords[selectedTile.owner] : null;
   const isWarbandAlly = Boolean(
-    myLord?.warbandId && ownerLord?.warbandId && myLord.warbandId === ownerLord.warbandId,
+    !isMine &&
+      myLord?.warbandId &&
+      ownerLord?.warbandId &&
+      myLord.warbandId === ownerLord.warbandId,
   );
   const isMyClaimedRift = Boolean(
     myAddress && selectedRift && selectedRift.status === 'claimed' && selectedRift.claimer === myAddress,
@@ -399,6 +407,32 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     selectedTile?.equippedRelicId != null && snapshot
       ? snapshot.relics.find((r) => r.tokenId === selectedTile.equippedRelicId) ?? null
       : null;
+
+  const tilePinnedIntel = useMemo(() => {
+    if (!snapshot || !selectedTile || !myAddress) return [];
+    const extSnap = snapshot as ExtendedSnapshotWithIntel;
+    const allIntel = extSnap.pinnedIntel ?? [];
+    const myWb = myLord?.warbandId ?? null;
+    return allIntel
+      .filter((intel) => {
+        if (intel.q !== selectedTile.q || intel.r !== selectedTile.r) return false;
+        return intel.scoutedBy === myAddress || (myWb !== null && intel.warbandId === myWb);
+      })
+      .sort((a, b) => b.verifiedAt - a.verifiedAt);
+  }, [snapshot, selectedTile, myAddress, myLord?.warbandId]);
+
+  const warbandRallyAllyTile = useMemo(() => {
+    if (!snapshot || !selectedTile || !myAddress || !myLord?.warbandId) return null;
+    if (!selectedRift || selectedRift.tier < 2) return null;
+    return (
+      snapshot.tiles.find((t) => {
+        if (!t.owner || t.owner === myAddress) return false;
+        const lord = snapshot.lords[t.owner];
+        if (!lord?.warbandId || lord.warbandId !== myLord.warbandId) return false;
+        return hexDistance(selectedTile.q, selectedTile.r, t.q, t.r) <= 2;
+      }) ?? null
+    );
+  }, [snapshot, selectedTile, selectedRift, myAddress, myLord?.warbandId]);
 
   // Strongest owned origin tile within Circom stealth_march range (1 <= hexDistance <= 4) with reserve >= 2
   const strongestInRangeOrigin = useMemo(() => {
@@ -722,20 +756,41 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         {Math.min(3, domainLinks)} Link{domainLinks === 1 ? '' : 's'} +{Math.min(3, domainLinks) * 10}%g
                       </span>
                     )}
-                    {isMine && savedWitness && savedWitness.trap > 0 && TRAP_ICONS[savedWitness.trap] && (
+                    {isMine && savedWitness && savedWitness.trap === 3 ? (
                       <span
-                        className="badge"
-                        style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6' }}
-                        title={TRAP_SPECS[savedWitness.trap].desc}
+                        className="decoy-bluff-pill"
+                        title={TRAP_SPECS[3].desc}
                       >
                         <img
-                          src={TRAP_ICONS[savedWitness.trap]}
-                          alt={TRAP_SPECS[savedWitness.trap].name}
+                          src={TRAP_ICONS[3]}
+                          alt={TRAP_SPECS[3].name}
                           className="pixel-art"
-                          style={{ width: 15, height: 15 }}
+                          style={{ width: 15, height: 15, flexShrink: 0 }}
                         />
-                        {TRAP_SPECS[savedWitness.trap].name}
+                        <span>
+                          Bluff Active — Rivals see Threat T{selectedTile.threatTier} (Real: T
+                          {computeThreatTier(savedWitness.squad, 0)})
+                        </span>
                       </span>
+                    ) : (
+                      isMine &&
+                      savedWitness &&
+                      savedWitness.trap > 0 &&
+                      TRAP_ICONS[savedWitness.trap] && (
+                        <span
+                          className="badge"
+                          style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6' }}
+                          title={TRAP_SPECS[savedWitness.trap].desc}
+                        >
+                          <img
+                            src={TRAP_ICONS[savedWitness.trap]}
+                            alt={TRAP_SPECS[savedWitness.trap].name}
+                            className="pixel-art"
+                            style={{ width: 15, height: 15 }}
+                          />
+                          {TRAP_SPECS[savedWitness.trap].name}
+                        </span>
+                      )
                     )}
                     {equippedRelic && (
                       <span
@@ -986,6 +1041,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   </div>
                 </div>
 
+                {warbandRallyAllyTile && (
+                  <div className="warband-rally-badge" title={`Warband ally owns (${warbandRallyAllyTile.q},${warbandRallyAllyTile.r}) within 2 hexes!`}>
+                    <img src={BADGE_WARBAND} alt="Warband Rally" className="badge-sprite" />
+                    <span>Warband Rally +20% ATK</span>
+                    <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#a5f3fc' }}>
+                      Ally ({warbandRallyAllyTile.q},{warbandRallyAllyTile.r})
+                    </span>
+                  </div>
+                )}
+
                 <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 8 }}>
                   {selectedRift.claimer ? (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1231,7 +1296,51 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
               </div>
             )}
 
-            {/* === RIVAL TILE ACTIONS (ZK Scout + Conquer) === */}
+            {/* === WARBAND ALLY SHARED VISION INTEL === */}
+            {isWarbandAlly && selectedTile.owner && (
+              <div className="game-card warband-ally-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#67e8f9', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <img src={BADGE_WARBAND} alt="Warband Ally" className="pixel-art" style={{ width: 20, height: 20 }} />
+                    Warband Ally Intel
+                  </span>
+                  <span className="badge" style={{ background: '#0e7490', color: '#cffafe', borderColor: '#22d3ee', fontSize: 9.5 }}>
+                    ALLY · SHARED VISION
+                  </span>
+                </div>
+                <div style={{ fontSize: 11.5, color: '#e0f2fe', lineHeight: 1.4 }}>
+                  Your Warband shares live vision on <b>{ownerLord?.callsign || shortAddress(selectedTile.owner)}</b>&apos;s Keep — no fog-of-war veil!
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                  <div className="ally-stat-box">
+                    <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: '#67e8f9' }}>
+                      Lv{selectedTile.structures.keep}
+                    </div>
+                    <div style={{ fontSize: 9.5, color: '#94a3b8' }}>Keep</div>
+                  </div>
+                  <div className="ally-stat-box">
+                    <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: '#fde047' }}>
+                      T{selectedTile.threatTier}
+                    </div>
+                    <div style={{ fontSize: 9.5, color: '#94a3b8' }}>Threat</div>
+                  </div>
+                  <div className="ally-stat-box">
+                    <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: '#5eead4' }}>
+                      {selectedTile.reserveUnits}
+                    </div>
+                    <div style={{ fontSize: 9.5, color: '#94a3b8' }}>Reserve</div>
+                  </div>
+                </div>
+                {selectedTile.garrisonCommitment && (
+                  <div style={{ fontSize: 10.5, color: '#a5f3fc', display: 'flex', alignItems: 'center', gap: 5 }}>
+                    <img src={FX_ZK_SHIELD} alt="ZK" className="badge-sprite" />
+                    <span>ZK Garrison sealed (Grants +20% Rally ATK to nearby Tier II–III Rifts!)</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* === RIVAL TILE ACTIONS (ZK Scout + Verified Dossier + Conquer) === */}
             {isRival && (
               <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -1243,6 +1352,60 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     Keep Lv{selectedTile.structures.keep}
                   </span>
                 </div>
+
+                {/* Verified ZK Scout Dossier (pinned partial facts visible to you or your Warband!) */}
+                {tilePinnedIntel.length > 0 && (
+                  <div className="zk-dossier-card">
+                    <div className="zk-dossier-title font-display">
+                      <img src={FX_ZK_SHIELD} alt="ZK Intel" className="badge-sprite" />
+                      <span>Verified ZK Scout Dossier</span>
+                      <span className="badge" style={{ marginLeft: 'auto', background: '#065f46', color: '#a7f3d0', fontSize: 9, padding: '0 6px' }}>
+                        {tilePinnedIntel.length} PINNED
+                      </span>
+                    </div>
+                    <div className="zk-dossier-list">
+                      {tilePinnedIntel.map((intel) => {
+                        const fromAlly = intel.scoutedBy !== myAddress;
+                        const shortFact =
+                          intel.queryType === 4
+                            ? intel.meetsThreshold
+                              ? 'Hidden Trap ARMED'
+                              : 'No Trap Armed'
+                            : `${SCOUT_LABELS[intel.queryType]} ${intel.threshold}`;
+                        return (
+                          <div key={intel.id} className={`zk-dossier-pill ${intel.meetsThreshold ? 'yes' : 'no'}`}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                              <CheckCircle2
+                                size={12}
+                                color={intel.meetsThreshold ? '#6ee7b7' : '#fda4af'}
+                                style={{ flexShrink: 0 }}
+                              />
+                              <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {shortFact}
+                              </span>
+                            </div>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                              <span className="mono" style={{ fontSize: 9, opacity: 0.78 }}>
+                                {fromAlly ? 'ALLY' : 'YOU'}
+                              </span>
+                              <span
+                                className="badge"
+                                style={{
+                                  fontSize: 9,
+                                  padding: '0 5px',
+                                  background: intel.meetsThreshold ? '#047857' : '#9f1239',
+                                  color: '#fff',
+                                }}
+                              >
+                                {intel.meetsThreshold ? 'YES' : 'NO'}
+                              </span>
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {selectedTile.garrisonCommitment && (
                   <div className="mono" style={{ fontSize: 10.5, color: '#94a3b8', wordBreak: 'break-all' }}>

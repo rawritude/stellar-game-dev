@@ -1,10 +1,14 @@
 import React from 'react';
-import { ShieldCheck, Sparkles } from 'lucide-react';
+import { ExternalLink, ShieldCheck, Sparkles } from 'lucide-react';
 
 export interface ToastItem {
   id: number;
   kind: 'success' | 'error' | 'info';
   message: string;
+  link?: {
+    label: string;
+    href: string;
+  };
 }
 
 interface ZkProvingToastProps {
@@ -42,13 +46,26 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
         >
           {toasts.map((t) => (
             <div key={t.id} className={`toast-item toast-${t.kind}`}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
                 <ShieldCheck
                   size={15}
                   color={t.kind === 'error' ? '#fb7185' : t.kind === 'success' ? '#2dd4bf' : '#fbbf24'}
-                  style={{ flexShrink: 0 }}
+                  style={{ flexShrink: 0, marginTop: 2 }}
                 />
-                <span>{t.message}</span>
+                <div style={{ minWidth: 0 }}>
+                  <span>{t.message}</span>
+                  {t.link && (
+                    <a
+                      href={t.link.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="toast-tx-link mono"
+                    >
+                      <span>{t.link.label}</span>
+                      <ExternalLink size={10} />
+                    </a>
+                  )}
+                </div>
               </div>
             </div>
           ))}

@@ -1,4 +1,4 @@
-import { Keypair } from '@stellar/stellar-sdk';
+import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
 
 export interface WalletIdentity {
   address: string;
@@ -13,6 +13,10 @@ interface FreighterWindowApi {
   requestAccess?: () => Promise<string | { address?: string; publicKey?: string }>;
   getAddress?: () => Promise<string | { address?: string }>;
   getPublicKey?: () => Promise<string>;
+  signTransaction?: (
+    xdr: string,
+    opts?: { networkPassphrase?: string; address?: string },
+  ) => Promise<string | { signedTxXdr?: string; signedXdr?: string; xdr?: string; error?: string }>;
 }
 
 const STORAGE_KEY = 'hex_dagger_wallet_v1';
@@ -143,4 +147,43 @@ export async function connectFreighterWallet(customCallsign?: string): Promise<W
   };
   saveWallet(wallet);
   return wallet;
+}
+
+export async function signStellarXdr(
+  unsignedXdr: string,
+  networkPassphrase: string,
+): Promise<string> {
+  const wallet = loadSavedWallet();
+  if (!wallet) {
+    throw new Error('No Stellar wallet connected — click Play or Connect Freighter first.');
+  }
+
+  // Prefer ephemeral Quick Play Ed25519 keypair when available
+  if (wallet.secret) {
+    const kp = Keypair.fromSecret(wallet.secret);
+    const tx = TransactionBuilder.fromXDR(unsignedXdr, networkPassphrase);
+    tx.sign(kp);
+    return tx.toXDR();
+  }
+
+  // Otherwise sign via Freighter / compatible Stellar browser extension
+  const w = typeof window !== 'undefined'
+    ? (window as unknown as { freighterApi?: FreighterWindowApi })
+    : null;
+  const api = w?.freighterApi;
+  if (api?.signTransaction) {
+    const res = await api.signTransaction(unsignedXdr, {
+      networkPassphrase,
+      address: wallet.address,
+    });
+    if (typeof res === 'string' && res.length > 0) return res;
+    if (res && typeof res === 'object') {
+      if (res.error) throw new Error(res.error);
+      const signed = res.signedTxXdr || res.signedXdr || res.xdr;
+      if (signed) return signed;
+    }
+    throw new Error('Freighter did not return a signed transaction XDR.');
+  }
+
+  throw new Error('Wallet cannot sign XDR — reconnect Freighter or create a Quick Play Lord.');
 }

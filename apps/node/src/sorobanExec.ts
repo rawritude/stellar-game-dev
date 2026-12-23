@@ -1,0 +1,875 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  Account,
+  Address,
+  Contract,
+  Keypair,
+  Networks,
+  StrKey,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  xdr,
+} from '@stellar/stellar-sdk';
+import {
+  encodeGroth16ProofForSoroban,
+  type NumericString,
+  type SnarkjsProof,
+} from '@hex-and-dagger/stellar-bridge';
+import { loadDeployedContracts, loadSorobanZkVeilConfig } from './deployments.js';
+import { CIRCUIT_ID_MAP } from './sorobanVerify.js';
+import type { CircuitName } from './zk.js';
+
+export interface TestnetFundResult {
+  ok: true;
+  address: string;
+  funded: boolean;
+  alreadyFunded?: boolean;
+  xlmBalance: string;
+  goldFaucetTxHash?: string;
+  explorerAccountUrl: string;
+}
+
+export interface TestnetBuildTxParams {
+  action:
+    | 'verify_proof'
+    | 'claim_stronghold'
+    | 'commit_garrison'
+    | 'launch_stealth_march'
+    | 'upgrade_structure';
+  address: string;
+  args: Record<string, unknown>;
+}
+
+export interface TestnetBuildTxResult {
+  ok: true;
+  network: 'testnet';
+  networkPassphrase: string;
+  unsignedXdr: string;
+  contractId: string;
+  action: string;
+  latestLedger: number;
+  minResourceFee: string;
+  cpuInstructions?: number;
+}
+
+export interface TestnetSubmitTxResult {
+  ok: true;
+  network: 'testnet';
+  txHash: string;
+  ledger: number;
+  status: string;
+  explorerUrl: string;
+  action?: string;
+  contractId?: string;
+}
+
+const DEFAULT_TESTNET_RPC_URL = 'https://soroban-testnet.stellar.org';
+const HORIZON_TESTNET_URL = 'https://horizon-testnet.stellar.org';
+const FRIENDBOT_URL = 'https://friendbot.stellar.org';
+const DEFAULT_EXPLORER_BASE = 'https://stellar.expert/explorer/testnet';
+const DEFAULT_REALM_ID = 1;
+const DEFAULT_BASE_FEE = '10000';
+const TX_TIMEOUT_SECONDS = 180;
+const SUBMIT_POLL_INTERVAL_MS = 1200;
+const SUBMIT_POLL_TIMEOUT_MS = 30_000;
+const FAUCET_GOLD_AMOUNT = 500_0000000n; // 500 GLD (7 decimals)
+const FAUCET_GOLD_LOW_THRESHOLD = 150_0000000n; // 150 GLD
+
+const STRUCTURE_KIND_MAP: Record<string, number> = {
+  keep: 0,
+  barracks: 1,
+  watchtower: 2,
+  vault: 3,
+};
+
+const ACTION_DEFAULT_CIRCUIT: Partial<Record<TestnetBuildTxParams['action'], CircuitName>> = {
+  verify_proof: 'garrison_commit',
+  claim_stronghold: 'garrison_commit',
+  commit_garrison: 'garrison_commit',
+  launch_stealth_march: 'stealth_march',
+};
+
+function validateTestnetAddress(address: string): string {
+  const trimmed = typeof address === 'string' ? address.trim() : '';
+  if (!trimmed || !StrKey.isValidEd25519PublicKey(trimmed)) {
+    throw new Error(
+      `Invalid Stellar public key "${trimmed}" (expected a G... Ed25519 address)`,
+    );
+  }
+  return trimmed;
+}
+
+function getTestnetContext() {
+  const deployed = loadDeployedContracts('testnet');
+  const zkCfg = loadSorobanZkVeilConfig('testnet');
+  if (!deployed || !zkCfg) {
+    throw new Error(
+      'Missing deployments/testnet.json configuration (requires public deployer and deployed contract IDs)',
+    );
+  }
+  return {
+    rpcUrl: zkCfg.rpcUrl || DEFAULT_TESTNET_RPC_URL,
+    explorerBase: deployed.explorerBase || DEFAULT_EXPLORER_BASE,
+    deployer: zkCfg.deployer,
+    contracts: deployed.contracts,
+  };
+}
+
+function getRpcServer(rpcUrl: string): rpc.Server {
+  return new rpc.Server(rpcUrl, { allowHttp: false });
+}
+
+function extractCpuInstructions(sim: rpc.Api.SimulateTransactionSuccessResponse): number | undefined {
+  try {
+    const rawCost = (sim as unknown as { cost?: { cpuInsns?: string | number } }).cost;
+    if (rawCost?.cpuInsns !== undefined) {
+      const n = Number(rawCost.cpuInsns);
+      if (Number.isFinite(n)) return n;
+    }
+    const resources = sim.transactionData?.build?.().resources?.();
+    const insns = resources?.instructions?.();
+    if (typeof insns === 'number' && Number.isFinite(insns)) {
+      return insns;
+    }
+  } catch {
+    // Optional telemetry field
+  }
+  return undefined;
+}
+
+function encodeProofStructScVal(
+  proof: SnarkjsProof,
+  publicSignals: readonly NumericString[],
+): { proofVal: xdr.ScVal; publicInputsVal: xdr.ScVal; encoded: ReturnType<typeof encodeGroth16ProofForSoroban> } {
+  const encoded = encodeGroth16ProofForSoroban(proof, publicSignals);
+
+  const proofVal = xdr.ScVal.scvMap([
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('a'),
+      val: xdr.ScVal.scvBytes(Buffer.from(encoded.a.bytes)),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('b'),
+      val: xdr.ScVal.scvBytes(Buffer.from(encoded.b.bytes)),
+    }),
+    new xdr.ScMapEntry({
+      key: xdr.ScVal.scvSymbol('c'),
+      val: xdr.ScVal.scvBytes(Buffer.from(encoded.c.bytes)),
+    }),
+  ]);
+
+  const publicInputsVal = xdr.ScVal.scvVec(
+    encoded.publicSignals.map((sig) =>
+      nativeToScVal(BigInt(`0x${sig.hex}`), { type: 'u256' }),
+    ),
+  );
+
+  return { proofVal, publicInputsVal, encoded };
+}
+
+function toBytes32Buffer(value: unknown, label: string): Buffer {
+  if (value instanceof Uint8Array) {
+    if (value.byteLength !== 32) {
+      throw new Error(`${label} must be 32 bytes (got ${value.byteLength})`);
+    }
+    return Buffer.from(value);
+  }
+  if (typeof value === 'bigint') {
+    const hex = value.toString(16).padStart(64, '0');
+    if (hex.length > 64) {
+      throw new Error(`${label} exceeds 32 bytes`);
+    }
+    return Buffer.from(hex, 'hex');
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      throw new Error(`${label} is empty`);
+    }
+    if (/^0x[0-9a-fA-F]+$/.test(trimmed)) {
+      const hex = trimmed.slice(2).padStart(64, '0');
+      if (hex.length !== 64) {
+        throw new Error(`${label} hex string exceeds 32 bytes`);
+      }
+      return Buffer.from(hex, 'hex');
+    }
+    if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+      return Buffer.from(trimmed, 'hex');
+    }
+    if (/^\d+$/.test(trimmed)) {
+      const hex = BigInt(trimmed).toString(16).padStart(64, '0');
+      if (hex.length > 64) {
+        throw new Error(`${label} integer exceeds 32 bytes`);
+      }
+      return Buffer.from(hex, 'hex');
+    }
+  }
+  throw new Error(`Cannot encode ${label} as BytesN<32>`);
+}
+
+function toU32(value: unknown, fallback: number | undefined, label: string): number {
+  const raw = value === undefined || value === null ? fallback : Number(value);
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0 || raw > 0xffff_ffff) {
+    throw new Error(`Invalid u32 value for ${label}: ${String(value)}`);
+  }
+  return raw;
+}
+
+function parseStructureKind(value: unknown): number {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized in STRUCTURE_KIND_MAP) {
+      return STRUCTURE_KIND_MAP[normalized]!;
+    }
+    const parsed = Number(normalized);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 3) {
+      return parsed;
+    }
+  }
+  throw new Error(
+    `Invalid structureKind "${String(value)}" (expected 0..3 or keep|barracks|watchtower|vault)`,
+  );
+}
+
+function parseCircuitName(
+  args: Record<string, unknown>,
+  action: TestnetBuildTxParams['action'],
+): CircuitName {
+  if (typeof args.circuit === 'string' && args.circuit in CIRCUIT_ID_MAP) {
+    return args.circuit as CircuitName;
+  }
+  if (args.circuitId !== undefined) {
+    const cid = Number(args.circuitId);
+    const match = (Object.entries(CIRCUIT_ID_MAP) as Array<[CircuitName, number]>).find(
+      ([, id]) => id === cid,
+    );
+    if (match) return match[0];
+  }
+  const fallback = ACTION_DEFAULT_CIRCUIT[action];
+  if (fallback) return fallback;
+  return 'garrison_commit';
+}
+
+function extractProofArgs(args: Record<string, unknown>): {
+  proof: SnarkjsProof;
+  publicSignals: NumericString[];
+} | null {
+  const proof = args.proof;
+  const publicSignals = args.publicSignals;
+  if (!proof || typeof proof !== 'object' || !Array.isArray(publicSignals) || publicSignals.length === 0) {
+    return null;
+  }
+  return {
+    proof: proof as SnarkjsProof,
+    publicSignals: publicSignals.map((s) => String(s)),
+  };
+}
+
+function findNativeBalance(balances: unknown): string {
+  if (!Array.isArray(balances)) return '0';
+  const native = balances.find(
+    (entry): entry is { asset_type?: string; balance?: string } =>
+      Boolean(entry) &&
+      typeof entry === 'object' &&
+      (entry as { asset_type?: string }).asset_type === 'native',
+  );
+  return typeof native?.balance === 'string' ? native.balance : '0';
+}
+
+function resolveStellarBinary(): string | null {
+  const candidates = [
+    path.join(os.homedir(), '.local', 'bin', 'stellar'),
+    'stellar',
+  ];
+  for (const bin of candidates) {
+    if (bin.includes(path.sep)) {
+      if (fs.existsSync(bin)) return bin;
+      continue;
+    }
+    try {
+      execFileSync('which', [bin], { stdio: 'ignore' });
+      return bin;
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
+}
+
+function loadLocalDeployerKeypair(expectedPublicKey: string): Keypair | null {
+  const identityDir = path.join(os.homedir(), '.config', 'stellar', 'identity');
+  if (!fs.existsSync(identityDir)) return null;
+
+  const candidateNames = [
+    process.env.STELLAR_IDENTITY,
+    'hex-dagger-deployer',
+    'testnet-deployer',
+  ].filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
+
+  const stellarBin = resolveStellarBinary();
+
+  for (const name of candidateNames) {
+    const tomlPath = path.join(identityDir, `${name}.toml`);
+    if (!fs.existsSync(tomlPath)) continue;
+
+    // Option 1: secret_key directly in identity TOML (never logged or returned)
+    try {
+      const content = fs.readFileSync(tomlPath, 'utf8');
+      const match = content.match(/^\s*secret_key\s*=\s*"([^"]+)"/m);
+      if (match?.[1] && StrKey.isValidEd25519SecretSeed(match[1])) {
+        const kp = Keypair.fromSecret(match[1]);
+        if (kp.publicKey() === expectedPublicKey) return kp;
+      }
+    } catch {
+      // Continue to CLI resolution
+    }
+
+    // Option 2: seed_phrase resolved via local `stellar keys secret <name>` CLI
+    if (stellarBin) {
+      try {
+        const secret = execFileSync(stellarBin, ['keys', 'secret', name], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeout: 8000,
+        }).trim();
+        if (StrKey.isValidEd25519SecretSeed(secret)) {
+          const kp = Keypair.fromSecret(secret);
+          if (kp.publicKey() === expectedPublicKey) return kp;
+        }
+      } catch {
+        // Ignore and try next identity candidate
+      }
+    }
+  }
+
+  return null;
+}
+
+async function readGoldBalance(
+  rpcServer: rpc.Server,
+  deployerPublicKey: string,
+  goldContractId: string,
+  accountAddress: string,
+): Promise<bigint | null> {
+  try {
+    const gold = new Contract(goldContractId);
+    const op = gold.call('balance', new Address(accountAddress).toScVal());
+    const tx = new TransactionBuilder(new Account(deployerPublicKey, '0'), {
+      fee: '100',
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(op)
+      .setTimeout(30)
+      .build();
+    const sim = await rpcServer.simulateTransaction(tx);
+    if (rpc.Api.isSimulationSuccess(sim) && sim.result) {
+      const val = scValToNative(sim.result.retval);
+      if (typeof val === 'bigint') return val;
+      if (typeof val === 'number' && Number.isFinite(val)) return BigInt(Math.trunc(val));
+      if (typeof val === 'string' && /^-?\d+$/.test(val)) return BigInt(val);
+    }
+  } catch {
+    // Non-fatal read error
+  }
+  return null;
+}
+
+async function maybeMintStarterGold(address: string): Promise<string | undefined> {
+  try {
+    const ctx = getTestnetContext();
+    const deployerKp = loadLocalDeployerKeypair(ctx.deployer);
+    if (!deployerKp) return undefined;
+
+    const rpcServer = getRpcServer(ctx.rpcUrl);
+    const currentBalance = await readGoldBalance(
+      rpcServer,
+      ctx.deployer,
+      ctx.contracts.realm_gold,
+      address,
+    );
+    if (currentBalance !== null && currentBalance >= FAUCET_GOLD_LOW_THRESHOLD) {
+      return undefined;
+    }
+
+    const deployerAccount = await rpcServer.getAccount(ctx.deployer);
+    const gold = new Contract(ctx.contracts.realm_gold);
+    const op = gold.call(
+      'mint',
+      new Address(ctx.deployer).toScVal(),
+      new Address(address).toScVal(),
+      nativeToScVal(FAUCET_GOLD_AMOUNT, { type: 'i128' }),
+    );
+    const tx = new TransactionBuilder(deployerAccount, {
+      fee: DEFAULT_BASE_FEE,
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(op)
+      .setTimeout(60)
+      .build();
+
+    const sim = await rpcServer.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim) || !rpc.Api.isSimulationSuccess(sim)) {
+      return undefined;
+    }
+
+    const prepared = rpc.assembleTransaction(tx, sim).build();
+    prepared.sign(deployerKp);
+    const res = await submitSignedTestnetXdr(prepared.toXDR(), {
+      action: 'realm_gold::mint',
+      contractId: ctx.contracts.realm_gold,
+    });
+    return res.txHash;
+  } catch {
+    // Graceful degradation: Friendbot XLM funding still succeeds without GLD faucet
+    return undefined;
+  }
+}
+
+async function fetchAccountRecord(
+  address: string,
+): Promise<{ exists: boolean; xlmBalance: string }> {
+  const url = `${HORIZON_TESTNET_URL}/accounts/${encodeURIComponent(address)}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  if (res.status === 404) {
+    return { exists: false, xlmBalance: '0' };
+  }
+  if (!res.ok) {
+    throw new Error(`Horizon Testnet account lookup failed (HTTP ${res.status})`);
+  }
+  const data = (await res.json()) as { balances?: unknown };
+  return {
+    exists: true,
+    xlmBalance: findNativeBalance(data.balances),
+  };
+}
+
+/**
+ * Returns the native XLM balance on Stellar Testnet via Horizon (`'0'` if unfunded).
+ */
+export async function getTestnetXlmBalance(address: string): Promise<string> {
+  const addr = validateTestnetAddress(address);
+  const record = await fetchAccountRecord(addr);
+  return record.xlmBalance;
+}
+
+/**
+ * Funds a Stellar Testnet account via Friendbot (10,000 XLM) if it does not yet exist.
+ * When a local deployer identity is available and the player's RealmGold balance is low,
+ * also mints 500 GLD via `realm_gold::mint` (degrades gracefully if unavailable).
+ */
+export async function fundTestnetAccount(address: string): Promise<TestnetFundResult> {
+  const addr = validateTestnetAddress(address);
+  const ctx = getTestnetContext();
+  const explorerAccountUrl = `${ctx.explorerBase}/account/${addr}`;
+
+  let funded = false;
+  let alreadyFunded = false;
+  let xlmBalance = '0';
+
+  const existing = await fetchAccountRecord(addr);
+  if (existing.exists) {
+    alreadyFunded = true;
+    xlmBalance = existing.xlmBalance;
+  } else {
+    const fbRes = await fetch(`${FRIENDBOT_URL}/?addr=${encodeURIComponent(addr)}`, {
+      signal: AbortSignal.timeout(25_000),
+    });
+    if (!fbRes.ok) {
+      const body = await fbRes.text().catch(() => '');
+      throw new Error(
+        `Friendbot funding failed (HTTP ${fbRes.status})${body ? `: ${body.slice(0, 240)}` : ''}`,
+      );
+    }
+    funded = true;
+    const updated = await fetchAccountRecord(addr);
+    xlmBalance = updated.xlmBalance;
+  }
+
+  const goldFaucetTxHash = await maybeMintStarterGold(addr);
+
+  return {
+    ok: true,
+    address: addr,
+    funded,
+    ...(alreadyFunded ? { alreadyFunded: true } : {}),
+    xlmBalance,
+    ...(goldFaucetTxHash ? { goldFaucetTxHash } : {}),
+    explorerAccountUrl,
+  };
+}
+
+function isAccountNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /account not found|not found|404/i.test(msg);
+}
+
+async function simulateAndAssemble(params: {
+  rpcServer: rpc.Server;
+  sourceAccount: Account;
+  operation: xdr.Operation;
+  contractId: string;
+  action: string;
+}): Promise<TestnetBuildTxResult> {
+  const { rpcServer, sourceAccount, operation, contractId, action } = params;
+  const freshSource = new Account(sourceAccount.accountId(), sourceAccount.sequenceNumber());
+  const tx = new TransactionBuilder(freshSource, {
+    fee: DEFAULT_BASE_FEE,
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(operation)
+    .setTimeout(TX_TIMEOUT_SECONDS)
+    .build();
+
+  const sim = await rpcServer.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new Error(`Soroban simulation failed for ${action}: ${sim.error}`);
+  }
+  if (!rpc.Api.isSimulationSuccess(sim)) {
+    throw new Error(`Soroban simulation returned an unexpected response for ${action}`);
+  }
+
+  const assembled = rpc.assembleTransaction(tx, sim).build();
+  const cpuInstructions = extractCpuInstructions(sim);
+
+  return {
+    ok: true,
+    network: 'testnet',
+    networkPassphrase: Networks.TESTNET,
+    unsignedXdr: assembled.toXDR(),
+    contractId,
+    action,
+    latestLedger: sim.latestLedger,
+    minResourceFee: sim.minResourceFee ?? '0',
+    ...(cpuInstructions !== undefined ? { cpuInstructions } : {}),
+  };
+}
+
+function buildVerifyProofOperation(params: {
+  zkVeilContractId: string;
+  circuit: CircuitName;
+  proof: SnarkjsProof;
+  publicSignals: readonly NumericString[];
+}): xdr.Operation {
+  const circuitId = CIRCUIT_ID_MAP[params.circuit];
+  if (circuitId === undefined) {
+    throw new Error(`Unsupported ZK circuit "${String(params.circuit)}"`);
+  }
+  const { proofVal, publicInputsVal } = encodeProofStructScVal(
+    params.proof,
+    params.publicSignals,
+  );
+  const zkVeil = new Contract(params.zkVeilContractId);
+  return zkVeil.call(
+    'verify_proof',
+    xdr.ScVal.scvU32(circuitId),
+    proofVal,
+    publicInputsVal,
+  );
+}
+
+/**
+ * Builds, simulates, and assembles an unsigned Soroban Testnet transaction XDR
+ * ready for client-side wallet signing (e.g. Freighter or ephemeral Ed25519 keypair).
+ */
+export async function buildTestnetTx(
+  params: TestnetBuildTxParams,
+): Promise<TestnetBuildTxResult> {
+  const addr = validateTestnetAddress(params.address);
+  const ctx = getTestnetContext();
+  const rpcServer = getRpcServer(ctx.rpcUrl);
+  const args = params.args ?? {};
+  const allowVerifyFallback = args.allowVerifyFallback !== false;
+
+  let sourceAccount: Account;
+  try {
+    sourceAccount = await rpcServer.getAccount(addr);
+  } catch (err) {
+    if (isAccountNotFoundError(err)) {
+      throw new Error(
+        'Account not funded on Stellar Testnet yet — click Fund via Friendbot first!',
+      );
+    }
+    throw err;
+  }
+
+  const realmCoreId = ctx.contracts.realm_core;
+  const zkVeilId = ctx.contracts.zk_veil;
+  const realmCore = new Contract(realmCoreId);
+  const proofBundle = extractProofArgs(args);
+  const circuit = parseCircuitName(args, params.action);
+
+  const runVerifyFallback = async (): Promise<TestnetBuildTxResult> => {
+    if (!proofBundle) {
+      throw new Error(
+        `Cannot fall back to zk_veil::verify_proof for ${params.action}: missing proof/publicSignals`,
+      );
+    }
+    const op = buildVerifyProofOperation({
+      zkVeilContractId: zkVeilId,
+      circuit,
+      proof: proofBundle.proof,
+      publicSignals: proofBundle.publicSignals,
+    });
+    return simulateAndAssemble({
+      rpcServer,
+      sourceAccount,
+      operation: op,
+      contractId: zkVeilId,
+      action: 'verify_proof (anchored)',
+    });
+  };
+
+  if (params.action === 'verify_proof') {
+    if (!proofBundle) {
+      throw new Error('verify_proof requires args.proof and args.publicSignals');
+    }
+    const op = buildVerifyProofOperation({
+      zkVeilContractId: zkVeilId,
+      circuit,
+      proof: proofBundle.proof,
+      publicSignals: proofBundle.publicSignals,
+    });
+    return simulateAndAssemble({
+      rpcServer,
+      sourceAccount,
+      operation: op,
+      contractId: zkVeilId,
+      action: 'verify_proof',
+    });
+  }
+
+  const realmId = toU32(args.realmId ?? args.realm_id, DEFAULT_REALM_ID, 'realmId');
+
+  try {
+    let op: xdr.Operation;
+
+    if (params.action === 'claim_stronghold') {
+      if (!proofBundle) {
+        throw new Error('claim_stronghold requires args.proof and args.publicSignals');
+      }
+      const q = toU32(args.q, undefined, 'q');
+      const r = toU32(args.r, undefined, 'r');
+      const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
+      const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
+      const commitmentBytes = toBytes32Buffer(commitmentSource, 'commitment');
+      const threatTier = toU32(
+        args.threatTier ?? args.threat_tier ?? proofBundle.publicSignals[1],
+        undefined,
+        'threatTier',
+      );
+
+      op = realmCore.call(
+        'claim_stronghold',
+        new Address(addr).toScVal(),
+        xdr.ScVal.scvU32(realmId),
+        xdr.ScVal.scvU32(q),
+        xdr.ScVal.scvU32(r),
+        xdr.ScVal.scvBytes(commitmentBytes),
+        xdr.ScVal.scvU32(threatTier),
+        proofVal,
+      );
+    } else if (params.action === 'commit_garrison') {
+      if (!proofBundle) {
+        throw new Error('commit_garrison requires args.proof and args.publicSignals');
+      }
+      const q = toU32(args.q, undefined, 'q');
+      const r = toU32(args.r, undefined, 'r');
+      const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
+      const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
+      const commitmentBytes = toBytes32Buffer(commitmentSource, 'commitment');
+      const threatTier = toU32(
+        args.threatTier ?? args.threat_tier ?? proofBundle.publicSignals[1],
+        undefined,
+        'threatTier',
+      );
+
+      op = realmCore.call(
+        'commit_garrison',
+        new Address(addr).toScVal(),
+        xdr.ScVal.scvU32(realmId),
+        xdr.ScVal.scvU32(q),
+        xdr.ScVal.scvU32(r),
+        xdr.ScVal.scvBytes(commitmentBytes),
+        xdr.ScVal.scvU32(threatTier),
+        proofVal,
+      );
+    } else if (params.action === 'launch_stealth_march') {
+      if (!proofBundle) {
+        throw new Error('launch_stealth_march requires args.proof and args.publicSignals');
+      }
+      const fromQ = toU32(
+        args.fromQ ?? args.from_q ?? args.originQ ?? proofBundle.publicSignals[2],
+        undefined,
+        'fromQ',
+      );
+      const fromR = toU32(
+        args.fromR ?? args.from_r ?? args.originR ?? proofBundle.publicSignals[3],
+        undefined,
+        'fromR',
+      );
+      const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
+      const commitmentSource =
+        args.marchCommitment ?? args.march_commitment ?? args.commitment ?? proofBundle.publicSignals[0];
+      const commitmentBytes = toBytes32Buffer(commitmentSource, 'marchCommitment');
+      const squadSize = toU32(
+        args.squadSize ?? args.squad_size ?? proofBundle.publicSignals[1],
+        undefined,
+        'squadSize',
+      );
+
+      op = realmCore.call(
+        'launch_stealth_march',
+        new Address(addr).toScVal(),
+        xdr.ScVal.scvU32(realmId),
+        xdr.ScVal.scvU32(fromQ),
+        xdr.ScVal.scvU32(fromR),
+        xdr.ScVal.scvBytes(commitmentBytes),
+        xdr.ScVal.scvU32(squadSize),
+        proofVal,
+      );
+    } else if (params.action === 'upgrade_structure') {
+      const q = toU32(args.q, undefined, 'q');
+      const r = toU32(args.r, undefined, 'r');
+      const structureKind = parseStructureKind(
+        args.structureKind ?? args.structure_kind ?? args.structure,
+      );
+
+      op = realmCore.call(
+        'upgrade_structure',
+        new Address(addr).toScVal(),
+        xdr.ScVal.scvU32(realmId),
+        xdr.ScVal.scvU32(q),
+        xdr.ScVal.scvU32(r),
+        xdr.ScVal.scvU32(structureKind),
+      );
+    } else {
+      throw new Error(`Unsupported Testnet transaction action "${String(params.action)}"`);
+    }
+
+    return await simulateAndAssemble({
+      rpcServer,
+      sourceAccount,
+      operation: op,
+      contractId: realmCoreId,
+      action: params.action,
+    });
+  } catch (err) {
+    if (allowVerifyFallback && proofBundle) {
+      return runVerifyFallback();
+    }
+    throw err;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+interface RawRpcGetTransactionResult {
+  status: 'SUCCESS' | 'FAILED' | 'NOT_FOUND' | string;
+  ledger?: number;
+  resultXdr?: string;
+}
+
+/**
+ * Calls Soroban RPC `getTransaction` directly over JSON-RPC so Protocol 25
+ * `TransactionMetaV4` (union switch 4) does not crash `@stellar/stellar-sdk@13.3.0`'s
+ * `TransactionMeta` XDR parser (`Bad union switch: 4`).
+ */
+async function fetchRawTransactionStatus(
+  rpcUrl: string,
+  txHash: string,
+): Promise<RawRpcGetTransactionResult> {
+  const res = await fetch(rpcUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'getTransaction',
+      params: { hash: txHash },
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) {
+    throw new Error(`Soroban RPC getTransaction HTTP ${res.status} for tx ${txHash}`);
+  }
+  const payload = (await res.json()) as {
+    result?: RawRpcGetTransactionResult;
+    error?: { code?: number; message?: string };
+  };
+  if (payload.error) {
+    throw new Error(
+      `Soroban RPC getTransaction error (${payload.error.code ?? 'unknown'}): ${payload.error.message ?? 'unknown error'}`,
+    );
+  }
+  return payload.result ?? { status: 'NOT_FOUND' };
+}
+
+/**
+ * Submits a signed Stellar Testnet transaction XDR via Soroban RPC and polls until confirmation.
+ */
+export async function submitSignedTestnetXdr(
+  signedXdr: string,
+  meta?: { action?: string; contractId?: string },
+): Promise<TestnetSubmitTxResult> {
+  const xdrTrimmed = typeof signedXdr === 'string' ? signedXdr.trim() : '';
+  if (!xdrTrimmed) {
+    throw new Error('signedXdr must be a non-empty base64 XDR string');
+  }
+
+  const ctx = getTestnetContext();
+  const rpcServer = getRpcServer(ctx.rpcUrl);
+  const parsedTx = TransactionBuilder.fromXDR(xdrTrimmed, Networks.TESTNET);
+
+  const sendRes = await rpcServer.sendTransaction(parsedTx);
+  const txHash = sendRes.hash;
+
+  if (sendRes.status === 'ERROR') {
+    const errXdr = sendRes.errorResult ? sendRes.errorResult.toXDR('base64') : '';
+    throw new Error(
+      `Soroban sendTransaction rejected tx ${txHash}${errXdr ? ` (result: ${errXdr})` : ''}`,
+    );
+  }
+  if (sendRes.status === 'TRY_AGAIN_LATER') {
+    throw new Error(
+      `Soroban RPC is busy (TRY_AGAIN_LATER) for tx ${txHash} — please retry shortly`,
+    );
+  }
+
+  const deadline = Date.now() + SUBMIT_POLL_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    const txRes = await fetchRawTransactionStatus(ctx.rpcUrl, txHash);
+    if (txRes.status === 'SUCCESS') {
+      return {
+        ok: true,
+        network: 'testnet',
+        txHash,
+        ledger: Number(txRes.ledger ?? 0),
+        status: 'SUCCESS',
+        explorerUrl: `${ctx.explorerBase}/tx/${txHash}`,
+        ...(meta?.action ? { action: meta.action } : {}),
+        ...(meta?.contractId ? { contractId: meta.contractId } : {}),
+      };
+    }
+    if (txRes.status === 'FAILED') {
+      const resultXdr = typeof txRes.resultXdr === 'string' ? txRes.resultXdr : '';
+      throw new Error(
+        `Stellar Testnet transaction ${txHash} FAILED on ledger ${txRes.ledger ?? 'unknown'}${resultXdr ? ` (${resultXdr})` : ''}`,
+      );
+    }
+    await sleep(SUBMIT_POLL_INTERVAL_MS);
+  }
+
+  throw new Error(
+    `Timed out waiting for Stellar Testnet confirmation of tx ${txHash} after ${SUBMIT_POLL_TIMEOUT_MS / 1000}s`,
+  );
+}

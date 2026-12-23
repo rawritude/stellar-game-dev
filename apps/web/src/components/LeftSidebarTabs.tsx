@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { shortAddress } from '../lib/wallet';
 import { verifyProofLiveBrowser } from '../lib/zkClient';
-import { realmApi, type CrownWinnerInfo } from '../lib/api';
+import { realmApi, type CrownWinnerInfo, type OnChainTxReceipt } from '../lib/api';
 import {
   BADGE_OATHBREAKER,
   BADGE_WARBAND,
@@ -51,6 +51,7 @@ type ExtendedRealmSnapshot = RealmSnapshot & {
   seasonNumber?: number;
   deployedContracts?: DeployedContractsInfo | null;
   futurenetContracts?: DeployedContractsInfo | null;
+  recentOnChainTxs?: OnChainTxReceipt[];
 };
 
 function formatCpuInstructions(raw?: string | number): string {
@@ -119,6 +120,13 @@ interface LeftSidebarTabsProps {
     rewardGold: number,
   ) => Promise<void>;
   onClaimBounty: (bountyId: string) => Promise<void>;
+  onAnchorProofOnChain?: (
+    proofId: string,
+    circuit: ProofCircuit,
+    publicSignals: string[],
+    proof: Record<string, unknown>,
+  ) => Promise<void>;
+  anchoringProofId?: string | null;
   onCollapsedChange?: (collapsed: boolean) => void;
 }
 
@@ -136,6 +144,8 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   onSignTreaty,
   onPostBounty,
   onClaimBounty,
+  onAnchorProofOnChain,
+  anchoringProofId,
   onCollapsedChange,
 }) => {
   const [collapsed, setCollapsedState] = useState(false);
@@ -1142,7 +1152,7 @@ await agent.claimStronghold(4, 4);`;
                             ) : (
                               <span style={{ fontSize: 9.5, color: '#94a3b8' }}>Proof attached</span>
                             )}
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                               <button
                                 className="btn-chunky btn-mint btn-sm"
                                 style={{ padding: '2px 7px', fontSize: 9.5 }}
@@ -1162,6 +1172,20 @@ await agent.claimStronghold(4, 4);`;
                               >
                                 {rState?.status === 'verifying' ? 'RPC…' : 'Testnet RPC'}
                               </button>
+                              {onAnchorProofOnChain && (
+                                <button
+                                  type="button"
+                                  className="btn-chunky btn-sky btn-sm"
+                                  style={{ padding: '2px 7px', fontSize: 9.5 }}
+                                  disabled={Boolean(anchoringProofId)}
+                                  title="Build, sign, and submit zk_veil::verify_proof LIVE to Stellar Testnet"
+                                  onClick={() =>
+                                    void onAnchorProofOnChain(pr.id, pr.circuit, pr.publicSignals, proofObj)
+                                  }
+                                >
+                                  {anchoringProofId === pr.id ? 'Anchoring…' : 'Anchor On-Chain'}
+                                </button>
+                              )}
                             </div>
                           </div>
 
@@ -1197,6 +1221,73 @@ await agent.claimStronghold(4, 4);`;
                 )}
               </div>
             </div>
+
+            {/* Live On-Chain Stellar Testnet TX Receipts */}
+            {(() => {
+              const extSnap = snapshot as ExtendedRealmSnapshot | null;
+              const onChainTxs = extSnap?.recentOnChainTxs ?? [];
+              return (
+                <div className="game-card onchain-receipts-card" style={{ padding: 11 }}>
+                  <div
+                    className="font-display"
+                    style={{
+                      fontSize: 13.5,
+                      fontWeight: 700,
+                      color: '#67e8f9',
+                      marginBottom: 6,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <ShieldCheck size={14} color="#22d3ee" />
+                      Live On-Chain TX Receipts
+                    </span>
+                    <span className="badge" style={{ background: '#0e7490', color: '#cffafe', fontSize: 9.5, padding: '1px 6px' }}>
+                      {onChainTxs.length}
+                    </span>
+                  </div>
+                  {onChainTxs.length === 0 ? (
+                    <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.4 }}>
+                      No anchored Testnet transactions yet. Fund via Friendbot in your Wallet pill, then enable <b>On-Chain Testnet Mode</b> or click <b>Anchor On-Chain</b> on any proof!
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      {onChainTxs.slice(0, 10).map((tx) => (
+                        <div key={tx.id || tx.txHash} className="onchain-tx-row">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: '#67e8f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {tx.action}
+                            </span>
+                            <span className="mono" style={{ fontSize: 9.5, color: '#fde68a', flexShrink: 0 }}>
+                              #{tx.ledger}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                            <span className="mono" style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                              {shortAddress(tx.address)} · {new Date(tx.timestamp).toLocaleTimeString()}
+                            </span>
+                            <a
+                              href={tx.explorerUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mono testnet-contract-link"
+                              style={{ fontSize: 9.5 }}
+                              title={`Inspect TX ${tx.txHash} on Stellar Expert`}
+                            >
+                              <span>{tx.txHash.slice(0, 6)}…{tx.txHash.slice(-4)}</span>
+                              <ExternalLink size={9.5} />
+                            </a>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </>
         )}
 

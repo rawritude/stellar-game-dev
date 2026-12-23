@@ -75,6 +75,80 @@ export interface VerifyOnTestnetResponse {
   message?: string;
 }
 
+export interface PinnedZkIntel {
+  id: string;
+  q: number;
+  r: number;
+  defender: string;
+  scoutedBy: string;
+  warbandId: string | null;
+  queryType: ScoutQueryType;
+  threshold: number;
+  meetsThreshold: boolean;
+  commitmentAtScout: string;
+  verifiedAt: number;
+}
+
+export interface OnChainTxReceipt {
+  id: string;
+  txHash: string;
+  network: 'testnet';
+  action: string;
+  address: string;
+  contractId?: string;
+  ledger: number;
+  explorerUrl: string;
+  timestamp: number;
+}
+
+export interface TestnetBalanceResponse {
+  ok?: boolean;
+  address: string;
+  xlmBalance: string;
+  error?: string;
+  message?: string;
+}
+
+export interface TestnetFundResponse {
+  ok?: boolean;
+  address: string;
+  funded: boolean;
+  alreadyFunded?: boolean;
+  xlmBalance: string;
+  goldFaucetTxHash?: string;
+  explorerAccountUrl: string;
+  error?: string;
+  message?: string;
+}
+
+export interface TestnetBuildTxResponse {
+  ok?: boolean;
+  network: 'testnet';
+  networkPassphrase: string;
+  unsignedXdr: string;
+  contractId: string;
+  action: string;
+  latestLedger: number;
+  minResourceFee: string;
+  cpuInstructions?: number;
+  error?: string;
+  message?: string;
+}
+
+export interface TestnetSubmitTxResponse {
+  ok?: boolean;
+  network: 'testnet';
+  txHash: string;
+  ledger: number;
+  status: string;
+  explorerUrl: string;
+  action?: string;
+  contractId?: string;
+  snapshot?: RealmSnapshot;
+  error?: string;
+  message?: string;
+}
+
 export interface ActionResponse {
   ok?: boolean;
   error?: string;
@@ -433,6 +507,31 @@ export const realmApi = {
 
   verifyOnTestnet: (payload: { proofId: string; realmId?: number }) =>
     postAction('/api/action/verify-on-testnet', payload, 20000) as Promise<VerifyOnTestnetResponse>,
+
+  testnetBalance: (payload: { address: string }) =>
+    postAction('/api/action/testnet-balance', payload, 15000) as unknown as Promise<TestnetBalanceResponse>,
+
+  testnetFund: (payload: { address: string }) =>
+    postAction('/api/action/testnet-fund', payload, 25000) as unknown as Promise<TestnetFundResponse>,
+
+  testnetBuildTx: (payload: {
+    action:
+      | 'verify_proof'
+      | 'claim_stronghold'
+      | 'commit_garrison'
+      | 'launch_stealth_march'
+      | 'upgrade_structure';
+    address: string;
+    args: Record<string, unknown>;
+  }) => postAction('/api/action/testnet-build-tx', payload, 20000) as unknown as Promise<TestnetBuildTxResponse>,
+
+  testnetSubmitTx: (payload: {
+    signedXdr: string;
+    address: string;
+    action?: string;
+    contractId?: string;
+    realmId?: number;
+  }) => postAction('/api/action/testnet-submit-tx', payload, 35000) as unknown as Promise<TestnetSubmitTxResponse>,
 };
 
 export function connectRealmSocket(

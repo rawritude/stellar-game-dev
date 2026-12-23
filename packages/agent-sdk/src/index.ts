@@ -359,6 +359,8 @@ export class HexDaggerAgent {
     ok: true;
     harvestedGold: number;
     harvestedEssence: number;
+    upkeepDeducted?: number;
+    domainLinks?: number;
     lord: LordProfile;
     snapshot: RealmSnapshot;
   }> {
@@ -369,6 +371,7 @@ export class HexDaggerAgent {
     ok: true;
     totalGold: number;
     totalEssence: number;
+    upkeepDeducted?: number;
     tilesHarvested: Array<{
       q: number;
       r: number;

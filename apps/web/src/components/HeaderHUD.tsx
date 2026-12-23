@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { CataclysmEvent, RealmSnapshot } from '@hex-and-dagger/game-core';
+import type { CataclysmEvent, LordProfile, RealmSnapshot } from '@hex-and-dagger/game-core';
 import {
   ChevronDown,
   Coins,
+  Droplets,
+  ExternalLink,
   Globe,
   HelpCircle,
+  Info,
   KeyRound,
   MapPin,
   Plus,
@@ -21,6 +24,12 @@ import {
 import { hasFreighterExtension, shortAddress, type WalletIdentity } from '../lib/wallet';
 import { CATACLYSM_ICONS, EMBLEM_SPRITE } from '../lib/sprites';
 import type { RealmSummary } from '../lib/api';
+
+type ExtendedLordProfile = LordProfile & {
+  upkeepPerMin?: number;
+  grossYieldPerMin?: number;
+  netIncomePerMin?: number;
+};
 
 interface HeaderHUDProps {
   snapshot: RealmSnapshot | null;
@@ -39,6 +48,13 @@ interface HeaderHUDProps {
   onSpawnRealm: (name?: string, highStakes?: boolean) => Promise<void>;
   autoReveal: boolean;
   onToggleAutoReveal: () => void;
+  onChainMode: boolean;
+  onToggleOnChainMode: () => void;
+  testnetXlmBalance: string | null;
+  testnetBalanceLoading: boolean;
+  fundingTestnet: boolean;
+  onFundTestnet: () => void;
+  onRefreshTestnetBalance: () => void;
   nowMs?: number;
   busy?: boolean;
 }
@@ -72,18 +88,28 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   onSpawnRealm,
   autoReveal,
   onToggleAutoReveal,
+  onChainMode,
+  onToggleOnChainMode,
+  testnetXlmBalance,
+  testnetBalanceLoading,
+  fundingTestnet,
+  onFundTestnet,
+  onRefreshTestnetBalance,
   nowMs,
   busy,
 }) => {
   const [showWalletPop, setShowWalletPop] = useState(false);
   const [showShardPop, setShowShardPop] = useState(false);
+  const [showUpkeepHover, setShowUpkeepHover] = useState(false);
+  const [showUpkeepPinned, setShowUpkeepPinned] = useState(false);
   const [spawnHighStakes, setSpawnHighStakes] = useState(false);
   const [spawningShard, setSpawningShard] = useState(false);
   const shardPopRef = useRef<HTMLDivElement | null>(null);
   const walletPopRef = useRef<HTMLDivElement | null>(null);
+  const upkeepRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!showShardPop && !showWalletPop) return;
+    if (!showShardPop && !showWalletPop && !showUpkeepPinned) return;
     const onDocDown = (e: MouseEvent) => {
       if (shardPopRef.current && !shardPopRef.current.contains(e.target as Node)) {
         setShowShardPop(false);
@@ -91,12 +117,15 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
       if (walletPopRef.current && !walletPopRef.current.contains(e.target as Node)) {
         setShowWalletPop(false);
       }
+      if (upkeepRef.current && !upkeepRef.current.contains(e.target as Node)) {
+        setShowUpkeepPinned(false);
+      }
     };
     window.addEventListener('mousedown', onDocDown);
     return () => window.removeEventListener('mousedown', onDocDown);
-  }, [showShardPop, showWalletPop]);
+  }, [showShardPop, showWalletPop, showUpkeepPinned]);
 
-  const me = wallet && snapshot ? snapshot.lords[wallet.address] : null;
+  const me = (wallet && snapshot ? snapshot.lords[wallet.address] : null) as ExtendedLordProfile | null;
   const myTiles = useMemo(
     () => (wallet && snapshot ? snapshot.tiles.filter((t) => t.owner === wallet.address) : []),
     [wallet, snapshot],
@@ -108,25 +137,55 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   );
 
   // Estimate accrued harvestable RealmGold across owned tiles so +Collect appears cleanly
-  const accruedGold = useMemo(() => {
-    if (!snapshot || !wallet || myTiles.length === 0) return 0;
+  const { accruedGold, grossYieldPerMin, upkeepPerMin, netIncomePerMin } = useMemo(() => {
+    if (!snapshot || !wallet || myTiles.length === 0) {
+      return {
+        accruedGold: 0,
+        grossYieldPerMin: Math.round(me?.grossYieldPerMin ?? 0),
+        upkeepPerMin: Math.round(me?.upkeepPerMin ?? 0),
+        netIncomePerMin: Math.round(me?.netIncomePerMin ?? 0),
+      };
+    }
     const refNow = nowMs ?? snapshot.serverTime ?? Date.now();
     const hasCrown = snapshot.relics.some((r) => r.owner === wallet.address && r.kind === 'crown_of_shards');
     const isHighStakes = Boolean(snapshot.stakesLabel && /high/i.test(snapshot.stakesLabel));
     const yieldMult = isHighStakes ? 1.35 : 1;
     let total = 0;
+    let grossTotal = 0;
+    let totalReserve = 0;
     for (const tile of myTiles) {
-      const elapsedSec = Math.max(0, (refNow - tile.lastHarvestAt) / 1000);
-      if (elapsedSec < 2) continue;
+      totalReserve += tile.reserveUnits;
       let goldPerMin = (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * yieldMult;
       if (tile.biome === 'meadow') goldPerMin *= 1.25;
       if (snapshot.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
       if (hasCrown) goldPerMin *= 1.2;
-      const netPerMin = Math.max(6, goldPerMin - tile.reserveUnits * 0.15);
-      total += Math.floor((netPerMin * elapsedSec) / 60);
+      grossTotal += goldPerMin;
+
+      const elapsedSec = Math.max(0, (refNow - tile.lastHarvestAt) / 1000);
+      if (elapsedSec < 2) continue;
+      const netTilePerMin = Math.max(6, goldPerMin - tile.reserveUnits * 0.15);
+      total += Math.floor((netTilePerMin * elapsedSec) / 60);
     }
-    return total;
-  }, [snapshot, wallet, myTiles, nowMs]);
+
+    const fallbackGross = Math.round(grossTotal);
+    const fallbackUpkeep =
+      myTiles.length <= 2 ? 0 : (myTiles.length - 2) * 3 + Math.floor(totalReserve * 0.2);
+    const gross =
+      typeof me?.grossYieldPerMin === 'number' ? Math.round(me.grossYieldPerMin) : fallbackGross;
+    const upkeep =
+      typeof me?.upkeepPerMin === 'number' ? Math.round(me.upkeepPerMin) : fallbackUpkeep;
+    const net =
+      typeof me?.netIncomePerMin === 'number' ? Math.round(me.netIncomePerMin) : gross - upkeep;
+
+    return {
+      accruedGold: total,
+      grossYieldPerMin: gross,
+      upkeepPerMin: upkeep,
+      netIncomePerMin: net,
+    };
+  }, [snapshot, wallet, myTiles, nowMs, me?.grossYieldPerMin, me?.upkeepPerMin, me?.netIncomePerMin]);
+
+  const showUpkeepTip = showUpkeepHover || showUpkeepPinned;
 
   const canCollectAll = myDeeds >= 1 && accruedGold >= 1;
   const freighterAvailable = hasFreighterExtension();
@@ -310,22 +369,71 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
 
       {/* Center Unified Resource & World Pulse Pills (3 Crisp Pills!) */}
       <div className="hud-pills">
-        {/* Pill 2: Unified Treasury Pill (Gold + Essence + glowing +Collect button) */}
-        <div className="stat-pill treasury-pill" title="SEP-41 RealmGold & Rift Essence">
-          <Coins size={13} color="#fbbf24" />
-          <span style={{ color: '#fde047' }}>{me ? `${Math.floor(me.gold)}g` : '—'}</span>
-          <span className="pill-sep">·</span>
-          <Sparkles size={12} color="#f472b6" />
-          <span style={{ color: '#f9a8d4' }}>{me ? `${Math.floor(me.essence)}e` : '—'}</span>
-          {canCollectAll && (
+        {/* Pill 2: Unified Treasury Pill (Gold + Essence + Upkeep Tooltip + glowing +Collect button) */}
+        <div
+          ref={upkeepRef}
+          style={{ position: 'relative' }}
+          onMouseEnter={() => setShowUpkeepHover(true)}
+          onMouseLeave={() => setShowUpkeepHover(false)}
+        >
+          <div className="stat-pill treasury-pill" title="SEP-41 RealmGold, Rift Essence & Empire Upkeep">
+            <Coins size={13} color="#fbbf24" />
+            <span style={{ color: '#fde047' }}>{me ? `${Math.floor(me.gold)}g` : '—'}</span>
+            <span className="pill-sep">·</span>
+            <Sparkles size={12} color="#f472b6" />
+            <span style={{ color: '#f9a8d4' }}>{me ? `${Math.floor(me.essence)}e` : '—'}</span>
             <button
-              className="collect-pill-btn"
-              disabled={busy}
-              onClick={onHarvestAll}
-              title={`Harvest ~+${accruedGold}g across all ${myDeeds} owned tile${myDeeds === 1 ? '' : 's'}!`}
+              type="button"
+              className={`treasury-info-btn ${showUpkeepPinned ? 'active' : ''}`}
+              onClick={() => setShowUpkeepPinned((v) => !v)}
+              title="Toggle Empire Upkeep breakdown"
+              aria-label="Empire Upkeep breakdown"
             >
-              +Collect
+              <Info size={11} />
             </button>
+            {canCollectAll && (
+              <button
+                className="collect-pill-btn"
+                disabled={busy}
+                onClick={onHarvestAll}
+                title={`Harvest ~+${accruedGold}g across all ${myDeeds} owned tile${myDeeds === 1 ? '' : 's'}!`}
+              >
+                +Collect
+              </button>
+            )}
+          </div>
+
+          {showUpkeepTip && (
+            <div className="game-panel upkeep-tooltip" role="tooltip">
+              <div className="font-display upkeep-tooltip-title">
+                <Coins size={12} color="#fbbf24" />
+                <span>Empire Economy</span>
+                <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#94a3b8' }}>
+                  {myDeeds} {myDeeds === 1 ? 'Tile' : 'Tiles'}
+                </span>
+              </div>
+              <div className="upkeep-row">
+                <span className="upkeep-label">Gross Yield</span>
+                <span className="mono upkeep-val gross">+{grossYieldPerMin}g / min</span>
+              </div>
+              <div className="upkeep-row">
+                <span className="upkeep-label">Empire Upkeep</span>
+                <span className="mono upkeep-val upkeep">-{upkeepPerMin}g / min</span>
+              </div>
+              <div className="upkeep-divider" />
+              <div className="upkeep-row">
+                <span className="upkeep-label" style={{ color: '#fff9f0', fontWeight: 700 }}>Net Income</span>
+                <span className={`mono upkeep-val ${netIncomePerMin >= 0 ? 'net-pos' : 'net-neg'}`}>
+                  {netIncomePerMin >= 0 ? '+' : ''}
+                  {netIncomePerMin}g / min
+                </span>
+              </div>
+              <div className="upkeep-footnote">
+                {myDeeds <= 2
+                  ? 'Upkeep is 0g for ≤2 tiles (scales at 3+ tiles).'
+                  : 'Anti-snowball upkeep scales with 3+ tiles & army size.'}
+              </div>
+            </div>
           )}
         </div>
 
@@ -428,29 +536,37 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
         ) : (
           <div style={{ position: 'relative', flexShrink: 0 }}>
             <button
-              className="wallet-pill"
+              className={`wallet-pill ${onChainMode ? 'onchain-active' : ''}`}
               onClick={() => {
-                setShowWalletPop((v) => !v);
+                const opening = !showWalletPop;
+                setShowWalletPop(opening);
                 setShowShardPop(false);
+                if (opening) onRefreshTestnetBalance();
               }}
-              style={{ borderColor: wallet.color }}
-              title={`${me?.callsign || wallet.callsign} (${shortAddress(wallet.address)})`}
+              style={{ borderColor: onChainMode ? '#22d3ee' : wallet.color }}
+              title={`${me?.callsign || wallet.callsign} (${shortAddress(wallet.address)})${onChainMode ? ' · On-Chain Testnet Mode ON' : ''}`}
             >
               <span
                 className="wallet-dot"
                 style={{ background: wallet.color }}
               />
               <span className="wallet-name">{me?.callsign || wallet.callsign}</span>
+              {onChainMode && (
+                <span className="wallet-onchain-chip" title="Anchoring actions live on Stellar Testnet">
+                  <span className="wallet-onchain-dot" />
+                  ON-CHAIN
+                </span>
+              )}
             </button>
 
             {showWalletPop && (
               <div
-                className="game-panel"
+                className="game-panel wallet-popover"
                 style={{
                   position: 'absolute',
                   right: 0,
                   top: 'calc(100% + 8px)',
-                  width: 270,
+                  width: 296,
                   padding: 12,
                   zIndex: 60,
                   whiteSpace: 'normal',
@@ -463,7 +579,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   className="mono"
                   style={{
                     marginTop: 6,
-                    fontSize: 11,
+                    fontSize: 10.5,
                     wordBreak: 'break-all',
                     background: 'rgba(10,7,24,0.75)',
                     padding: 8,
@@ -473,7 +589,79 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 >
                   {wallet.address}
                 </div>
-                <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+
+                {/* Wave 8: On-Chain Stellar Testnet Mode + Balance + 1-Click Friendbot */}
+                <div className={`onchain-panel ${onChainMode ? 'active' : ''}`}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: onChainMode ? '#67e8f9' : '#e2e8f0', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <span className={`onchain-status-dot ${onChainMode ? 'on' : ''}`} />
+                        <span>On-Chain Testnet Mode</span>
+                      </div>
+                      <div style={{ fontSize: 9.5, color: '#94a3b8', marginTop: 1 }}>
+                        Auto-anchor ZK proofs &amp; Keeps live
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={onChainMode}
+                      aria-label="Toggle On-Chain Testnet Mode"
+                      className={`toggle-switch ${onChainMode ? 'on' : ''}`}
+                      onClick={onToggleOnChainMode}
+                    >
+                      <span className="toggle-knob" />
+                    </button>
+                  </div>
+
+                  <div className="onchain-balance-row">
+                    <span style={{ fontSize: 10.5, color: '#cbd5e1' }}>Testnet XLM:</span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: testnetXlmBalance && Number(testnetXlmBalance) > 0 ? '#67e8f9' : '#fde68a' }}>
+                        {testnetBalanceLoading
+                          ? 'Loading…'
+                          : testnetXlmBalance !== null
+                            ? `${Number(testnetXlmBalance).toLocaleString(undefined, { maximumFractionDigits: 2 })} XLM`
+                            : 'Not funded'}
+                      </span>
+                      <button
+                        type="button"
+                        className="onchain-mini-icon-btn"
+                        disabled={testnetBalanceLoading}
+                        onClick={onRefreshTestnetBalance}
+                        title="Refresh Testnet XLM balance"
+                        aria-label="Refresh Testnet XLM balance"
+                      >
+                        <RefreshCw size={10} className={testnetBalanceLoading ? 'spin-slow' : ''} />
+                      </button>
+                      <a
+                        href={`https://stellar.expert/explorer/testnet/account/${wallet.address}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="onchain-mini-icon-btn"
+                        title="View account on Stellar Expert Testnet"
+                        aria-label="View account on Stellar Expert Testnet"
+                      >
+                        <ExternalLink size={10} />
+                      </a>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="btn-chunky btn-sky btn-sm"
+                    style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+                    disabled={fundingTestnet || busy}
+                    onClick={onFundTestnet}
+                  >
+                    <Droplets size={13} />
+                    {fundingTestnet
+                      ? 'Funding via Friendbot…'
+                      : 'Fund via Friendbot (10,000 XLM)'}
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', gap: 6, marginTop: 9 }}>
                   <button
                     className="btn-chunky btn-mint btn-sm"
                     style={{ flex: 1 }}

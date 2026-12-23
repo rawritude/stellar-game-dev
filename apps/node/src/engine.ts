@@ -20,6 +20,8 @@ import {
   type DrandPulse,
   type GameEvent,
   type LordProfile,
+  type OnChainTxReceipt,
+  type PinnedZkIntel,
   type ProofReceipt,
   type RealmSnapshot,
   type RealmSummary,
@@ -41,6 +43,7 @@ import {
 import { isValidStellarAddress } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { fetchLatestDrandPulse, getCachedDrandPulse } from './drand.js';
+import type { PersistedRealmState } from './persistence.js';
 import {
   preloadAllVkeys,
   verifyGarrisonPoseidon,
@@ -118,6 +121,7 @@ const CATACLYSM_ROTATE_MS = 90_000;
 const MAX_RECENT_EVENTS = 120;
 const MAX_RECENT_PROOFS = 50;
 const MAX_PROOFS_WITH_BODY = 15;
+const MAX_RECENT_ONCHAIN_TXS = 50;
 
 export type RiftTierBias = 'balanced' | 'high_stakes';
 
@@ -203,6 +207,8 @@ export class WorldEngine {
   private bounties: Bounty[] = [];
   private events: GameEvent[] = [];
   private proofs: ProofReceipt[] = [];
+  private pinnedIntel: PinnedZkIntel[] = [];
+  private onChainTxs: OnChainTxReceipt[] = [];
 
   private nextEventId = 1;
   private nextDeedTokenId = 1001;
@@ -554,6 +560,75 @@ export class WorldEngine {
     return this.relics.some((r) => r.owner === address && r.kind === 'crown_of_shards');
   }
 
+  private computeTileGrossYieldPerMin(tile: TileState, lordAddress: string): number {
+    const domainLinks = this.countDomainLinks(tile);
+    const effectiveDomainLinks = Math.min(3, domainLinks);
+    const hasCrown = this.hasCrownOfShards(lordAddress, tile);
+
+    let goldPerMin =
+      (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * this.yieldMultiplier;
+    if (tile.biome === 'meadow') goldPerMin *= 1.25;
+    if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
+    if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
+    if (hasCrown) goldPerMin *= 1.2;
+    return goldPerMin;
+  }
+
+  private computeLordEconomy(address: string): {
+    ownedTileCount: number;
+    totalReserveUnits: number;
+    grossYieldPerMin: number;
+    upkeepPerMin: number;
+    netIncomePerMin: number;
+  } {
+    let ownedTileCount = 0;
+    let totalReserveUnits = 0;
+    let grossYieldPerMin = 0;
+
+    for (const tile of this.tiles) {
+      if (tile.owner !== address) continue;
+      ownedTileCount += 1;
+      totalReserveUnits += tile.reserveUnits;
+      grossYieldPerMin += this.computeTileGrossYieldPerMin(tile, address);
+    }
+
+    const upkeepPerMin =
+      ownedTileCount <= 2
+        ? 0
+        : (ownedTileCount - 2) * 3 + Math.floor(totalReserveUnits * 0.2);
+    const roundedGross = Math.round(grossYieldPerMin);
+    const netIncomePerMin = roundedGross - upkeepPerMin;
+
+    return {
+      ownedTileCount,
+      totalReserveUnits,
+      grossYieldPerMin: roundedGross,
+      upkeepPerMin,
+      netIncomePerMin,
+    };
+  }
+
+  private pruneStalePinnedIntel(q: number, r: number, newCommitment: string | null): number {
+    const before = this.pinnedIntel.length;
+    this.pinnedIntel = this.pinnedIntel.filter((entry) => {
+      if (entry.q !== q || entry.r !== r) return true;
+      if (!newCommitment) return false;
+      return entry.commitmentAtScout === newCommitment;
+    });
+    return before - this.pinnedIntel.length;
+  }
+
+  private hasWarbandRallySupport(attackerAddress: string, targetQ: number, targetR: number): boolean {
+    const attacker = this.lords[attackerAddress];
+    if (!attacker?.warbandId) return false;
+    return this.tiles.some((t) => {
+      if (!t.owner || t.owner === attackerAddress) return false;
+      const ownerLord = this.lords[t.owner];
+      if (!ownerLord || ownerLord.warbandId !== attacker.warbandId) return false;
+      return hexDistance(t.q, t.r, targetQ, targetR) <= 2;
+    });
+  }
+
   getLatestDrand(): DrandPulse {
     return this.latestDrand;
   }
@@ -564,6 +639,124 @@ export class WorldEngine {
 
   getProofById(proofId: string): ProofReceipt | undefined {
     return this.proofs.find((p) => p.id === proofId);
+  }
+
+  recordOnChainTx(params: {
+    txHash: string;
+    action: string;
+    address: string;
+    contractId?: string;
+    ledger: number;
+    explorerUrl: string;
+    network?: 'testnet';
+    timestamp?: number;
+  }): OnChainTxReceipt {
+    const receipt: OnChainTxReceipt = {
+      id: makeId('tx'),
+      txHash: params.txHash,
+      network: params.network ?? 'testnet',
+      action: params.action,
+      address: params.address,
+      ...(params.contractId ? { contractId: params.contractId } : {}),
+      ledger: params.ledger,
+      explorerUrl: params.explorerUrl,
+      timestamp: params.timestamp ?? Date.now(),
+    };
+    this.onChainTxs.push(receipt);
+    if (this.onChainTxs.length > MAX_RECENT_ONCHAIN_TXS) {
+      this.onChainTxs.splice(0, this.onChainTxs.length - MAX_RECENT_ONCHAIN_TXS);
+    }
+
+    const lord = this.lords[params.address];
+    const actor = lord?.callsign ?? `${params.address.slice(0, 6)}…`;
+    this.emit(
+      'onchain_tx_confirmed',
+      `${actor} confirmed "${params.action}" on Stellar Testnet (Ledger #${params.ledger}, ${params.txHash.slice(0, 8)}…)`,
+      { receipt },
+    );
+    this.notify();
+    return receipt;
+  }
+
+  start(): void {
+    this.startTicker();
+  }
+
+  exportState(): PersistedRealmState {
+    const clone = <T>(val: T): T => JSON.parse(JSON.stringify(val)) as T;
+    return {
+      version: 1,
+      realmId: this.realmId,
+      name: this.name,
+      gridSize: this.gridSize,
+      speedMultiplier: this.speedMultiplier,
+      bondCost: this.bondCost,
+      riftTierBias: this.riftTierBias,
+      stakesLabel: this.stakesLabel,
+      maxActiveRifts: this.maxActiveRifts,
+      crownTargetEssence: this.crownTargetEssence,
+      crownWinner: clone(this.crownWinner),
+      seasonNumber: this.seasonNumber,
+      latestDrand: clone(this.latestDrand),
+      activeCataclysm: clone(this.activeCataclysm),
+      tiles: clone(this.tiles),
+      rifts: clone(this.rifts),
+      marches: clone(this.marches),
+      scouts: clone(this.scouts),
+      lords: clone(this.lords),
+      relics: clone(this.relics),
+      warbands: clone(this.warbands),
+      treaties: clone(this.treaties),
+      bounties: clone(this.bounties),
+      pinnedIntel: clone(this.pinnedIntel),
+      recentEvents: clone(this.events),
+      recentProofs: clone(this.proofs),
+      recentOnChainTxs: clone(this.onChainTxs),
+      nextEventId: this.nextEventId,
+      nextDeedTokenId: this.nextDeedTokenId,
+      nextRelicTokenId: this.nextRelicTokenId,
+      nextRiftSeedCounter: this.nextRiftSeedCounter,
+      lastRiftSpawnAt: this.lastRiftSpawnAt,
+      lastDrandRefreshAt: this.lastDrandRefreshAt,
+      collapseNotified: Array.from(this.collapseNotified),
+    };
+  }
+
+  importState(saved: PersistedRealmState): void {
+    preloadAllVkeys();
+    const clone = <T>(val: T): T => JSON.parse(JSON.stringify(val)) as T;
+
+    this.crownWinner = saved.crownWinner ? clone(saved.crownWinner) : null;
+    this.seasonNumber = typeof saved.seasonNumber === 'number' ? saved.seasonNumber : 1;
+    if (saved.latestDrand) {
+      this.latestDrand = clone(saved.latestDrand);
+    }
+    this.activeCataclysm = saved.activeCataclysm ? clone(saved.activeCataclysm) : null;
+    this.tiles = Array.isArray(saved.tiles) ? clone(saved.tiles) : [];
+    this.rifts = Array.isArray(saved.rifts) ? clone(saved.rifts) : [];
+    this.marches = Array.isArray(saved.marches) ? clone(saved.marches) : [];
+    this.scouts = Array.isArray(saved.scouts) ? clone(saved.scouts) : [];
+    this.lords = saved.lords ? clone(saved.lords) : {};
+    this.relics = Array.isArray(saved.relics) ? clone(saved.relics) : [];
+    this.warbands = Array.isArray(saved.warbands) ? clone(saved.warbands) : [];
+    this.treaties = Array.isArray(saved.treaties) ? clone(saved.treaties) : [];
+    this.bounties = Array.isArray(saved.bounties) ? clone(saved.bounties) : [];
+    this.pinnedIntel = Array.isArray(saved.pinnedIntel) ? clone(saved.pinnedIntel) : [];
+    this.events = Array.isArray(saved.recentEvents) ? clone(saved.recentEvents) : [];
+    this.proofs = Array.isArray(saved.recentProofs) ? clone(saved.recentProofs) : [];
+    this.onChainTxs = Array.isArray(saved.recentOnChainTxs) ? clone(saved.recentOnChainTxs) : [];
+
+    this.nextEventId = typeof saved.nextEventId === 'number' ? saved.nextEventId : this.events.length + 1;
+    this.nextDeedTokenId =
+      typeof saved.nextDeedTokenId === 'number' ? saved.nextDeedTokenId : this.realmId * 1000 + 1;
+    this.nextRelicTokenId =
+      typeof saved.nextRelicTokenId === 'number' ? saved.nextRelicTokenId : this.realmId * 5000 + 1;
+    this.nextRiftSeedCounter =
+      typeof saved.nextRiftSeedCounter === 'number' ? saved.nextRiftSeedCounter : 1;
+    this.lastRiftSpawnAt = typeof saved.lastRiftSpawnAt === 'number' ? saved.lastRiftSpawnAt : Date.now();
+    this.lastDrandRefreshAt =
+      typeof saved.lastDrandRefreshAt === 'number' ? saved.lastDrandRefreshAt : Date.now();
+    this.collapseNotified = new Set(Array.isArray(saved.collapseNotified) ? saved.collapseNotified : []);
   }
 
   private checkCrownVictory(address: string): CrownWinner | null {
@@ -616,6 +809,7 @@ export class WorldEngine {
     this.warbands = [];
     this.treaties = [];
     this.bounties = [];
+    this.pinnedIntel = [];
     this.proofs = [];
     this.collapseNotified.clear();
     this.nextRiftSeedCounter = 1;
@@ -660,6 +854,17 @@ export class WorldEngine {
   }
 
   getSnapshot(): RealmSnapshot {
+    const enrichedLords: Record<string, LordProfile> = {};
+    for (const [address, lord] of Object.entries(this.lords)) {
+      const econ = this.computeLordEconomy(address);
+      enrichedLords[address] = {
+        ...lord,
+        grossYieldPerMin: econ.grossYieldPerMin,
+        upkeepPerMin: econ.upkeepPerMin,
+        netIncomePerMin: econ.netIncomePerMin,
+      };
+    }
+
     return {
       realmId: this.realmId,
       name: this.name,
@@ -678,13 +883,15 @@ export class WorldEngine {
       rifts: this.rifts,
       marches: this.marches,
       scouts: this.scouts,
-      lords: this.lords,
+      lords: enrichedLords,
       relics: this.relics,
       warbands: this.warbands,
       treaties: this.treaties,
       bounties: this.bounties,
       recentEvents: this.events.slice(-40),
       recentProofs: this.proofs.slice(-25),
+      pinnedIntel: this.pinnedIntel,
+      recentOnChainTxs: this.onChainTxs.slice(-30),
       deployedContracts: loadDeployedContracts('testnet'),
       futurenetContracts: loadDeployedContracts('futurenet'),
       standards: {
@@ -958,29 +1165,71 @@ export class WorldEngine {
       return null;
     }
 
+    // Underdog Rift Proximity Bias: when 2+ Lords exist and a Crown Leader has > 0 Essence,
+    // grant 1.8x spawn weight bonus to open neutral tiles within hex distance 2..4 of trailing Lords.
+    const lordList = Object.values(this.lords);
+    let maxEssence = 0;
+    let leaderCount = 0;
+    for (const l of lordList) {
+      if (l.essence > maxEssence) {
+        maxEssence = l.essence;
+        leaderCount = 1;
+      } else if (l.essence === maxEssence) {
+        leaderCount += 1;
+      }
+    }
+    const hasUnderdogBias = lordList.length >= 2 && maxEssence > 0 && leaderCount < lordList.length;
+    const trailingLordTiles = hasUnderdogBias
+      ? this.tiles.filter((t) => {
+          if (!t.owner) return false;
+          const ownerLord = this.lords[t.owner];
+          return Boolean(ownerLord && ownerLord.essence < maxEssence);
+        })
+      : [];
+
     // Strongly prefer ashlands (4x weight), then borderland neutral hexes adjacent to owned tiles (2x weight)
-    const candidates: TileState[] = [];
+    const weighted: Array<{ tile: TileState; weight: number }> = [];
+    let totalWeight = 0;
     for (const tile of neutralFree) {
+      let weight = 10;
       if (tile.biome === 'ashlands') {
-        candidates.push(tile, tile, tile, tile);
+        weight = 40;
       } else {
         const isBorderland = hexNeighbors(tile.q, tile.r, this.gridSize).some((n) => {
           const neighbor = this.tiles[n.r * this.gridSize + n.q];
           return Boolean(neighbor && neighbor.owner !== null);
         });
         if (isBorderland) {
-          candidates.push(tile, tile);
-        } else {
-          candidates.push(tile);
+          weight = 20;
         }
       }
+
+      if (hasUnderdogBias && trailingLordTiles.length > 0) {
+        const nearTrailingLord = trailingLordTiles.some((lt) => {
+          const dist = hexDistance(tile.q, tile.r, lt.q, lt.r);
+          return dist >= 2 && dist <= 4;
+        });
+        if (nearTrailingLord) {
+          weight = Math.round(weight * 1.8);
+        }
+      }
+
+      weighted.push({ tile, weight });
+      totalWeight += weight;
     }
 
-    const pool = candidates.length > 0 ? candidates : neutralFree;
     const riftSeed = this.realmSeedHex(opts.pulse.randomness, `:rift:${seedCounter}`);
     const b1 = deterministicByte(riftSeed, 1);
     const b2 = deterministicByte(riftSeed, 2);
-    const chosenTile = pool[(b1 * 257 + b2 + seedCounter * 17) % pool.length];
+    let pick = (b1 * 257 + b2 + seedCounter * 17) % Math.max(1, totalWeight);
+    let chosenTile = weighted[0].tile;
+    for (const entry of weighted) {
+      pick -= entry.weight;
+      if (pick < 0) {
+        chosenTile = entry.tile;
+        break;
+      }
+    }
 
     const tierRoll = deterministicByte(riftSeed, 3) % 100;
     const tier: RiftTier =
@@ -1269,6 +1518,7 @@ export class WorldEngine {
     tile.garrisonCommitment = provenCommitment;
     tile.threatTier = provenThreatTier;
     tile.lastHarvestAt = Date.now();
+    this.pruneStalePinnedIntel(tile.q, tile.r, provenCommitment);
 
     this.emit(
       'stronghold_claimed',
@@ -1409,16 +1659,22 @@ export class WorldEngine {
     const hasCrown = this.hasCrownOfShards(lord.address, tile);
 
     let harvestedGold = 0;
+    let upkeepDeducted = 0;
     if (ownsTile) {
-      let goldPerMin = (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * this.yieldMultiplier;
-      if (tile.biome === 'meadow') goldPerMin *= 1.25;
-      if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
-      if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
-      if (hasCrown) goldPerMin *= 1.2;
-
-      const upkeepPerMin = tile.reserveUnits * 0.15;
-      const netPerMin = Math.max(6, goldPerMin - upkeepPerMin);
-      harvestedGold = Math.max(1, Math.floor((netPerMin * elapsedSec) / 60));
+      const econ = this.computeLordEconomy(lord.address);
+      const goldPerMin = this.computeTileGrossYieldPerMin(tile, lord.address);
+      const accruedGross = (goldPerMin * elapsedSec) / 60;
+      const grossInt = accruedGross > 0 ? Math.max(1, Math.floor(accruedGross)) : 0;
+      const rawUpkeep =
+        econ.upkeepPerMin > 0 && econ.ownedTileCount > 0
+          ? ((econ.upkeepPerMin / econ.ownedTileCount) * elapsedSec) / 60
+          : 0;
+      const maxDeductible = Math.max(0, grossInt - 1);
+      upkeepDeducted = Math.min(maxDeductible, Math.round(rawUpkeep));
+      harvestedGold = accruedGross > 0 ? Math.max(1, grossInt - upkeepDeducted) : 0;
+      if (lord.gold + harvestedGold < 0) {
+        harvestedGold = -lord.gold;
+      }
       lord.gold += harvestedGold;
       tile.lastHarvestAt = now;
     }
@@ -1434,24 +1690,44 @@ export class WorldEngine {
     }
 
     const domainSuffix = effectiveDomainLinks > 0 ? ` [${effectiveDomainLinks * 10}% domain synergy]` : '';
+    const upkeepSuffix = upkeepDeducted > 0 ? ` (-${upkeepDeducted}g upkeep)` : '';
     this.emit(
       'tile_harvested',
-      `${lord.callsign} harvested (${tile.q},${tile.r}): +${harvestedGold} Gold${harvestedEssence > 0 ? `, +${harvestedEssence} Essence` : ''}${domainSuffix}.`,
-      { address: lord.address, q: tile.q, r: tile.r, harvestedGold, harvestedEssence, domainLinks },
+      `${lord.callsign} harvested (${tile.q},${tile.r}): +${harvestedGold} Gold${harvestedEssence > 0 ? `, +${harvestedEssence} Essence` : ''}${upkeepSuffix}${domainSuffix}.`,
+      {
+        address: lord.address,
+        q: tile.q,
+        r: tile.r,
+        harvestedGold,
+        harvestedEssence,
+        upkeepDeducted,
+        domainLinks,
+      },
     );
     if (harvestedEssence > 0) {
       this.checkCrownVictory(lord.address);
     }
     this.notify();
 
-    return { ok: true, harvestedGold, harvestedEssence, domainLinks, lord, snapshot: this.getSnapshot() };
+    return {
+      ok: true,
+      harvestedGold,
+      harvestedEssence,
+      upkeepDeducted,
+      domainLinks,
+      lord,
+      snapshot: this.getSnapshot(),
+    };
   }
 
   harvestAll(body: { address: string }) {
     const lord = this.getLord(body.address);
     const now = Date.now();
-    let totalGold = 0;
+    const econ = this.computeLordEconomy(lord.address);
+    let totalGrossGold = 0;
+    let totalUpkeepRaw = 0;
     let totalEssence = 0;
+    let ownedHarvestCount = 0;
     const tilesHarvested: Array<{
       q: number;
       r: number;
@@ -1467,23 +1743,19 @@ export class WorldEngine {
       if (!ownsTile && !holdsRift) continue;
 
       const domainLinks = ownsTile ? this.countDomainLinks(tile) : 0;
-      const effectiveDomainLinks = Math.min(3, domainLinks);
       const hasCrown = this.hasCrownOfShards(lord.address, tile);
 
-      let harvestedGold = 0;
+      let tileGrossGold = 0;
       if (ownsTile) {
         const elapsedSec = Math.max(1, (now - tile.lastHarvestAt) / 1000);
-        let goldPerMin =
-          (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * this.yieldMultiplier;
-        if (tile.biome === 'meadow') goldPerMin *= 1.25;
-        if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
-        if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
-        if (hasCrown) goldPerMin *= 1.2;
-
-        const upkeepPerMin = tile.reserveUnits * 0.15;
-        const netPerMin = Math.max(6, goldPerMin - upkeepPerMin);
-        harvestedGold = Math.max(1, Math.floor((netPerMin * elapsedSec) / 60));
-        lord.gold += harvestedGold;
+        const goldPerMin = this.computeTileGrossYieldPerMin(tile, lord.address);
+        const accruedGross = (goldPerMin * elapsedSec) / 60;
+        tileGrossGold = accruedGross > 0 ? Math.max(1, Math.floor(accruedGross)) : 0;
+        if (econ.upkeepPerMin > 0 && econ.ownedTileCount > 0) {
+          totalUpkeepRaw += ((econ.upkeepPerMin / econ.ownedTileCount) * elapsedSec) / 60;
+        }
+        ownedHarvestCount += 1;
+        totalGrossGold += tileGrossGold;
         tile.lastHarvestAt = now;
       }
 
@@ -1495,15 +1767,14 @@ export class WorldEngine {
         }
         rift.accumulatedEssence = 0;
         lord.essence += harvestedEssence;
+        totalEssence += harvestedEssence;
       }
 
-      if (harvestedGold > 0 || harvestedEssence > 0) {
-        totalGold += harvestedGold;
-        totalEssence += harvestedEssence;
+      if (tileGrossGold > 0 || harvestedEssence > 0) {
         tilesHarvested.push({
           q: tile.q,
           r: tile.r,
-          gold: harvestedGold,
+          gold: tileGrossGold,
           essence: harvestedEssence,
           domainLinks,
         });
@@ -1514,13 +1785,44 @@ export class WorldEngine {
       throw new ActionError('You do not control any tiles or claimed Rifts to harvest', 400);
     }
 
+    const minTotalGold = ownedHarvestCount > 0 && totalGrossGold > 0 ? 1 : 0;
+    const maxDeductible = Math.max(0, totalGrossGold - minTotalGold);
+    const upkeepDeducted = Math.min(maxDeductible, Math.round(totalUpkeepRaw));
+    let totalGold = Math.max(minTotalGold, totalGrossGold - upkeepDeducted);
+    if (lord.gold + totalGold < 0) {
+      totalGold = -lord.gold;
+    }
+    lord.gold += totalGold;
+
+    // Distribute upkeep deduction across harvested gold entries so per-tile totals match totalGold
+    let remainingToDeduct = upkeepDeducted;
+    if (remainingToDeduct > 0) {
+      for (const entry of tilesHarvested) {
+        if (remainingToDeduct <= 0) break;
+        const canTake = Math.max(0, entry.gold - 1);
+        const take = Math.min(canTake, remainingToDeduct);
+        entry.gold -= take;
+        remainingToDeduct -= take;
+      }
+      if (remainingToDeduct > 0) {
+        for (const entry of tilesHarvested) {
+          if (remainingToDeduct <= 0) break;
+          const take = Math.min(entry.gold, remainingToDeduct);
+          entry.gold -= take;
+          remainingToDeduct -= take;
+        }
+      }
+    }
+
+    const upkeepSuffix = upkeepDeducted > 0 ? ` (-${upkeepDeducted}g empire upkeep)` : '';
     this.emit(
       'domain_harvested',
-      `${lord.callsign} harvested ${tilesHarvested.length} tile${tilesHarvested.length === 1 ? '' : 's'}: +${totalGold} Gold${totalEssence > 0 ? `, +${totalEssence} Essence` : ''}.`,
+      `${lord.callsign} harvested ${tilesHarvested.length} tile${tilesHarvested.length === 1 ? '' : 's'}: +${totalGold} Gold${totalEssence > 0 ? `, +${totalEssence} Essence` : ''}${upkeepSuffix}.`,
       {
         lord: lord.address,
         totalGold,
         totalEssence,
+        upkeepDeducted,
         tiles: tilesHarvested,
       },
     );
@@ -1533,6 +1835,7 @@ export class WorldEngine {
       ok: true,
       totalGold,
       totalEssence,
+      upkeepDeducted,
       tilesHarvested,
       lord,
       snapshot: this.getSnapshot(),
@@ -1650,6 +1953,7 @@ export class WorldEngine {
       rift.claimerCommitment = provenCommitment;
       rift.claimerThreatTier = provenThreatTier;
     }
+    const prunedIntelCount = this.pruneStalePinnedIntel(tile.q, tile.r, provenCommitment);
 
     this.emit(
       'garrison_committed',
@@ -1660,6 +1964,7 @@ export class WorldEngine {
         r: tile.r,
         threatTier: provenThreatTier,
         proofId: proofReceipt.id,
+        ...(prunedIntelCount > 0 ? { prunedIntelCount } : {}),
       },
     );
     this.notify();
@@ -1804,6 +2109,31 @@ export class WorldEngine {
     scout.zkProofVerified = true;
     defender.gold += SCOUT_DEFENDER_REWARD;
 
+    const attackerLord = this.lords[scout.attacker];
+    const intelEntry: PinnedZkIntel = {
+      id: makeId('intel'),
+      q: scout.q,
+      r: scout.r,
+      defender: defender.address,
+      scoutedBy: scout.attacker,
+      warbandId: attackerLord?.warbandId ?? null,
+      queryType: scout.queryType,
+      threshold: scout.threshold,
+      meetsThreshold: provenMeets,
+      commitmentAtScout: expectedCommitment,
+      verifiedAt: Date.now(),
+    };
+    this.pinnedIntel = this.pinnedIntel.filter(
+      (item) =>
+        !(
+          item.q === scout.q &&
+          item.r === scout.r &&
+          item.scoutedBy === scout.attacker &&
+          item.queryType === scout.queryType
+        ),
+    );
+    this.pinnedIntel.push(intelEntry);
+
     this.autoClaimMatchingBounties(scout.attacker, 'scout_tile', scout.q, scout.r);
 
     this.emit(
@@ -1815,11 +2145,12 @@ export class WorldEngine {
         r: scout.r,
         meetsThreshold: provenMeets,
         proofId: proofReceipt.id,
+        intelId: intelEntry.id,
       },
     );
     this.notify();
 
-    return { ok: true, scoutRequest: scout, proofReceipt, snapshot: this.getSnapshot() };
+    return { ok: true, scoutRequest: scout, proofReceipt, pinnedIntel: intelEntry, snapshot: this.getSnapshot() };
   }
 
   async launchStealthMarch(body: {
@@ -1980,6 +2311,9 @@ export class WorldEngine {
     if (rift && rift.status === 'open') {
       const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
       const defenderSquadSnapshot: Squad = { ...rift.guardians };
+      const warbandRally =
+        rift.tier >= 2 &&
+        this.hasWarbandRallySupport(attacker.address, targetTile.q, targetTile.r);
       const combat = resolveCombat({
         attacker: squad,
         defender: defenderSquadSnapshot,
@@ -1990,12 +2324,14 @@ export class WorldEngine {
         drandHex: this.latestDrand.randomness,
         activeCataclysm: this.activeCataclysm,
         attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'rift_attack', originTile),
+        attackerWarbandRally: warbandRally,
       });
 
       march.status = 'resolved';
       let claimBonusGold = 0;
       let claimBonusEssence = 0;
       let deedTransferred: number | null = null;
+      const rallySuffix = warbandRally ? ' | Warband Rally +20%!' : '';
 
       if (combat.attackerWins) {
         rift.status = 'claimed';
@@ -2019,17 +2355,18 @@ export class WorldEngine {
           targetTile.neutralGuards = { ...ZERO_SQUAD };
           targetTile.reserveUnits = survivorsCount;
           targetTile.lastHarvestAt = now;
+          this.pruneStalePinnedIntel(targetTile.q, targetTile.r, null);
         } else if (targetTile.owner === attacker.address) {
           targetTile.reserveUnits += survivorsCount;
         }
 
-        march.outcomeSummary = `Claimed Rift "${rift.name}" (${combat.attackerPower} vs ${combat.defenderPower} PWR, +${claimBonusGold}g/+${claimBonusEssence}e)`;
+        march.outcomeSummary = `Claimed Rift "${rift.name}" (${combat.attackerPower} vs ${combat.defenderPower} PWR, +${claimBonusGold}g/+${claimBonusEssence}e)${rallySuffix}`;
         this.autoClaimMatchingBounties(attacker.address, 'break_rift', targetTile.q, targetTile.r);
         this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
         this.checkCrownVictory(attacker.address);
       } else {
         rift.guardians = combat.defenderSurvivors;
-        march.outcomeSummary = `Repelled by Rift "${rift.name}" guardians (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
+        march.outcomeSummary = `Repelled by Rift "${rift.name}" guardians (${combat.attackerPower} vs ${combat.defenderPower} PWR)${rallySuffix}`;
       }
 
       const battleReport: BattleReport = {
@@ -2052,6 +2389,7 @@ export class WorldEngine {
         riftClaimed: combat.attackerWins,
         rewardGold: claimBonusGold,
         rewardEssence: claimBonusEssence,
+        ...(warbandRally ? { warbandRally: true } : {}),
       };
 
       const eventPayload = {
@@ -2060,6 +2398,7 @@ export class WorldEngine {
         q: targetTile.q,
         r: targetTile.r,
         attacker: attacker.address,
+        warbandRally,
         combat,
         claimBonusGold,
         claimBonusEssence,
@@ -2075,6 +2414,7 @@ export class WorldEngine {
         march,
         combat,
         battleReport,
+        warbandRally,
         rift,
         tile: targetTile,
         claimBonusGold,
@@ -2228,6 +2568,7 @@ export class WorldEngine {
       targetTile.garrisonCommitment = null;
       targetTile.threatTier = 0;
       targetTile.lastHarvestAt = now;
+      this.pruneStalePinnedIntel(targetTile.q, targetTile.r, null);
       attacker.victories += 1;
       rewardGold = Math.round(15 * this.yieldMultiplier);
       attacker.gold += rewardGold;
@@ -2375,6 +2716,13 @@ export class WorldEngine {
     const defenderLord = this.lords[defenderAddress];
     const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
     const defenderDomainLinks = targetTile.owner === defenderAddress ? this.countDomainLinks(targetTile) : 0;
+    const isHighTierRift = Boolean(rift && rift.status === 'claimed' && rift.tier >= 2);
+    const isRivalKeep = Boolean(
+      targetTile.owner === defenderAddress && (targetTile.isStronghold || targetTile.structures.keep > 0),
+    );
+    const warbandRally =
+      (isHighTierRift || isRivalKeep) &&
+      this.hasWarbandRallySupport(march.attacker, targetTile.q, targetTile.r);
 
     const combat: CombatResult = resolveCombat({
       attacker: march.revealedSquad,
@@ -2392,12 +2740,14 @@ export class WorldEngine {
       ),
       defenderRelicBonusBps: this.getLordRelicBonusBps(defenderAddress, 'defense', targetTile),
       defenderDomainLinks,
+      attackerWarbandRally: warbandRally,
     });
 
     march.status = 'resolved';
     let plunderGold = 0;
     let deedTransferred: number | null = null;
     let riftClaimed = false;
+    const rallySuffix = warbandRally ? ' | Warband Rally +20%!' : '';
 
     if (combat.attackerWins) {
       targetTile.owner = march.attacker;
@@ -2418,6 +2768,7 @@ export class WorldEngine {
       targetTile.garrisonCommitment = null;
       targetTile.threatTier = 0;
       targetTile.lastHarvestAt = now;
+      this.pruneStalePinnedIntel(targetTile.q, targetTile.r, null);
 
       if (rift && rift.status === 'claimed') {
         rift.claimer = march.attacker;
@@ -2432,19 +2783,20 @@ export class WorldEngine {
       this.autoClaimMatchingBounties(march.attacker, 'conquer_tile', targetTile.q, targetTile.r);
       this.checkCrownVictory(march.attacker);
 
-      march.outcomeSummary = `${attackerLord?.callsign ?? march.attacker.slice(0, 6)} conquered (${targetTile.q},${targetTile.r})${defenderRouted ? ' [DEFENDER ROUTED TIMEOUT]' : ''} (${combat.attackerPower} vs ${combat.defenderPower} PWR)${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
+      march.outcomeSummary = `${attackerLord?.callsign ?? march.attacker.slice(0, 6)} conquered (${targetTile.q},${targetTile.r})${defenderRouted ? ' [DEFENDER ROUTED TIMEOUT]' : ''} (${combat.attackerPower} vs ${combat.defenderPower} PWR)${rallySuffix}${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
     } else {
       targetTile.reserveUnits = Math.max(1, totalSquadUnits(combat.defenderSurvivors));
       // Clear commitment after reveal for ZK forward hygiene (defender can re-commit fresh salt)
       targetTile.garrisonCommitment = null;
       targetTile.threatTier = 0;
+      this.pruneStalePinnedIntel(targetTile.q, targetTile.r, null);
       if (rift && rift.status === 'claimed' && rift.claimer === defenderAddress) {
         rift.claimerCommitment = null;
         rift.claimerThreatTier = computeThreatTier(combat.defenderSurvivors, 0);
       }
       if (defenderLord) defenderLord.victories += 1;
 
-      march.outcomeSummary = `${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} defended (${targetTile.q},${targetTile.r}) (${combat.defenderPower} vs ${combat.attackerPower} PWR)${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
+      march.outcomeSummary = `${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} defended (${targetTile.q},${targetTile.r}) (${combat.defenderPower} vs ${combat.attackerPower} PWR)${rallySuffix}${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
     }
 
     const battleReport: BattleReport = {
@@ -2467,6 +2819,7 @@ export class WorldEngine {
       riftClaimed,
       rewardGold: plunderGold,
       rewardEssence: 0,
+      ...(warbandRally ? { warbandRally: true } : {}),
     };
 
     const eventPayload = {
@@ -2478,6 +2831,7 @@ export class WorldEngine {
       defenderRouted,
       defenderTrap: TRAP_SPECS[defenderTrap].name,
       defenderDomainLinks,
+      warbandRally,
       plunderGold,
       combat,
       drandRound: this.latestDrand.round,
@@ -2494,6 +2848,7 @@ export class WorldEngine {
       battleReport,
       defenderRouted,
       defenderDomainLinks,
+      warbandRally,
       plunderGold,
       tile: targetTile,
       rift: rift ?? null,

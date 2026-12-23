@@ -24,6 +24,7 @@ import {
   FX_ZK_SHIELD,
   getDominantUnit,
   getKeepSprite,
+  getNeutralMobKind,
   getNeutralMobSprite,
   getRiftMobKind,
   getRiftSprite,
@@ -35,8 +36,49 @@ import {
   UNIT_PORTRAITS,
   UNIT_SPRITES,
 } from '../lib/sprites';
-import type { BattleReportPayload } from '../lib/api';
+import type { BattleReportPayload, PinnedZkIntel } from '../lib/api';
 import { ChevronUp, Compass, Crosshair, Minus, Plus, RotateCcw } from 'lucide-react';
+
+type ExtendedSnapshotWithIntel = RealmSnapshot & {
+  pinnedIntel?: PinnedZkIntel[];
+};
+
+interface ActiveClashAnim {
+  x: number;
+  y: number;
+  bornAt: number;
+  durationMs: number;
+  attackerUrl: string;
+  defenderUrl: string;
+  attackerWon: boolean;
+  callout: string;
+  subCallout: string | null;
+}
+
+interface ActiveRiftBeamAnim {
+  x: number;
+  y: number;
+  bornAt: number;
+  durationMs: number;
+  seed: number;
+}
+
+function formatPinnedIntelChip(intel: PinnedZkIntel): string {
+  if (intel.queryType === 4) {
+    return intel.meetsThreshold ? 'ZK: TRAP!' : 'ZK: NO TRAP';
+  }
+  const unitTag =
+    intel.queryType === 0
+      ? 'SHL'
+      : intel.queryType === 1
+        ? 'BOW'
+        : intel.queryType === 2
+          ? 'WIZ'
+          : 'DAG';
+  return intel.meetsThreshold
+    ? `ZK: ≥${intel.threshold} ${unitTag}`
+    : `ZK: <${intel.threshold} ${unitTag}`;
+}
 
 interface HexAtlasCanvasProps {
   snapshot: RealmSnapshot | null;
@@ -210,6 +252,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   const minimapDragRef = useRef(false);
   const lastBoardKeyRef = useRef<string | null>(null);
   const reinforceRingsRef = useRef<Array<{ x: number; y: number; bornAt: number; color?: string }>>([]);
+  const clashesRef = useRef<ActiveClashAnim[]>([]);
+  const riftBeamsRef = useRef<ActiveRiftBeamAnim[]>([]);
   const pressedKeysRef = useRef<Set<string>>(new Set());
 
   // Camera state in ref for 60fps silky-smooth animation without React re-renders
@@ -438,23 +482,70 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             sound.playTrapSpring();
           }
           juice.spawnBurst(wx, wy, 'clash', 22);
-          if (typeof combat?.critMultiplierBps === 'number' && combat.critMultiplierBps >= 10600) {
+          const critBps = typeof combat?.critMultiplierBps === 'number' ? combat.critMultiplierBps : 10000;
+          if (critBps >= 10600) {
             juice.spawnPopup(
               wx + 18,
               wy - 10,
-              `CRIT ${(combat.critMultiplierBps / 10000).toFixed(2)}x!`,
+              `CRIT ${(critBps / 10000).toFixed(2)}×!`,
               '#fde047',
               { size: 9.5 },
             );
           }
           const isMineDefender = Boolean(myAddress && p.defender === myAddress);
           const wonForSound = isMineDefender ? !attackerWon : attackerWon;
+          const isRiftBattle = ev.type === 'rift_battle_resolved' || Boolean(report?.isRift);
           const label =
-            (ev.type === 'rift_battle_resolved' || report?.isRift) && attackerWon
+            isRiftBattle && attackerWon
               ? 'RIFT CLAIMED!'
-              : attackerWon
-                ? 'VICTORY!'
-                : 'DEFENDED!';
+              : report?.deedTransferred && attackerWon
+                ? 'DEED CAPTURED!'
+                : attackerWon
+                  ? 'VICTORY!'
+                  : 'DEFENDED!';
+          const subCallout = combat?.trapTriggered
+            ? String(combat.trapTriggered).toUpperCase().includes('SPIKE')
+              ? 'SPIKY PIT!'
+              : String(combat.trapTriggered).toUpperCase().includes('SNARE')
+                ? 'FIZZLE SNARE!'
+                : `${String(combat.trapTriggered).toUpperCase()}!`
+            : critBps >= 10600
+              ? `CRIT ${(critBps / 10000).toFixed(2)}×!`
+              : null;
+
+          // Visceral 1.25s On-Hex Clash Animation (two pixel sprites lunging, rotating star flash, winner bounces!)
+          const atkUnit = report?.attackerSquad
+            ? getDominantUnit(report.attackerSquad, 'raider')
+            : 'raider';
+          const atkUrl = UNIT_SPRITES[atkUnit].idle;
+          let defUrl: string;
+          if (isRiftBattle) {
+            const rf =
+              typeof p.targetQ === 'number' && typeof p.targetR === 'number'
+                ? snapshot.rifts.find((r) => r.q === p.targetQ && r.r === p.targetR)
+                : null;
+            defUrl = MOB_SPRITES[getRiftMobKind(rf?.tier ?? 1)];
+          } else if (ev.type === 'neutral_battle_resolved') {
+            const tq = typeof p.targetQ === 'number' ? p.targetQ : 0;
+            const tr = typeof p.targetR === 'number' ? p.targetR : 0;
+            defUrl = MOB_SPRITES[getNeutralMobKind(tq, tr)];
+          } else if (report?.defenderSquad && totalSquadUnits(report.defenderSquad) > 0) {
+            defUrl = UNIT_SPRITES[getDominantUnit(report.defenderSquad, 'vanguard')].idle;
+          } else {
+            defUrl = UNIT_SPRITES.vanguard.idle;
+          }
+          clashesRef.current.push({
+            x: wx,
+            y: wy,
+            bornAt: performance.now(),
+            durationMs: 1250,
+            attackerUrl: atkUrl,
+            defenderUrl: defUrl,
+            attackerWon,
+            callout: label,
+            subCallout,
+          });
+
           juice.spawnPopup(wx, wy - 28, label, attackerWon ? '#fde047' : '#5eead4', { size: 12 });
           if (attackerWon) {
             juice.spawnBurst(wx, wy, 'confetti', 14);
@@ -498,6 +589,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           sound.playLootBurst();
           break;
         case 'rift_collapsed':
+          riftBeamsRef.current.push({
+            x: wx,
+            y: wy,
+            bornAt: performance.now(),
+            durationMs: 1400,
+            seed: Math.random() * 100,
+          });
           juice.spawnBurst(wx, wy, 'coins', 22);
           juice.spawnBurst(wx, wy, 'confetti', 24);
           juice.spawnPopup(wx, wy - 30, 'RELIC MINTED!', '#fef08a', { size: 12 });
@@ -1049,6 +1147,21 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       for (const tile of snap.tiles) {
         tileByCoord.set(`${tile.q},${tile.r}`, tile);
       }
+      const myLordSnap = myAddr ? snap.lords[myAddr] : null;
+      const myWarbandId = myLordSnap?.warbandId ?? null;
+      const pinnedIntelByCoord = new Map<string, PinnedZkIntel[]>();
+      const allPinnedIntel = (snap as ExtendedSnapshotWithIntel).pinnedIntel ?? [];
+      if (myAddr && allPinnedIntel.length > 0) {
+        for (const intel of allPinnedIntel) {
+          const visible =
+            intel.scoutedBy === myAddr || (myWarbandId !== null && intel.warbandId === myWarbandId);
+          if (!visible) continue;
+          const key = `${intel.q},${intel.r}`;
+          const list = pinnedIntelByCoord.get(key);
+          if (list) list.push(intel);
+          else pinnedIntelByCoord.set(key, [intel]);
+        }
+      }
 
       // Sort tiles top-to-bottom so 3D cliff bevels layer cleanly
       const sortedTiles = [...snap.tiles].sort((a, b) => a.r - b.r || a.q - b.q);
@@ -1464,9 +1577,39 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             }
           }
 
-          // Rival ZK fog-of-war drifting cloud sprite over hidden garrison!
-          if (!isMine && tile.garrisonCommitment) {
+          // Warband teammate detection (shared vision — NO fog cloud!)
+          const isWarbandAllyTile = Boolean(
+            !isMine && myWarbandId !== null && owner.warbandId === myWarbandId,
+          );
+
+          // Rival ZK fog-of-war drifting cloud sprite over hidden garrison (skipped for self & Warband allies!)
+          if (!isMine && !isWarbandAllyTile && tile.garrisonCommitment) {
             drawFogCloud(cx, cy, t, tile.q * 7 + tile.r);
+          }
+
+          // Glowing cyan ALLY ribbon for Warband teammate Keeps!
+          if (isWarbandAllyTile) {
+            const wbImg = getImg(BADGE_WARBAND);
+            const ry = tile.isStronghold ? cy - 52 : cy - 36;
+            ctx.save();
+            drawRoundedRect(ctx, cx - 26, ry, 52, 15, 7.5);
+            ctx.fillStyle = '#0e7490';
+            ctx.shadowColor = '#22d3ee';
+            ctx.shadowBlur = 9;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = '#67e8f9';
+            ctx.stroke();
+            if (wbImg) {
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(wbImg, cx - 22, ry + 1.5, 12, 12);
+            }
+            ctx.fillStyle = '#ecfeff';
+            ctx.font = '700 8.5px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText('ALLY', wbImg ? cx + 5 : cx, ry + 10.5);
+            ctx.restore();
           }
 
           // Crisp ZK-sealed shield badge on fortified tiles
@@ -1500,6 +1643,44 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               ctx.drawImage(obImg, cx + 15, cy - 35, 16, 16);
               ctx.restore();
             }
+          }
+
+          // Pinned On-Map ZK Intel Pill on rival Keeps/tiles with active verified intel!
+          const tileIntel = !isMine && !isWarbandAllyTile
+            ? pinnedIntelByCoord.get(`${tile.q},${tile.r}`)
+            : undefined;
+          if (tileIntel && tileIntel.length > 0) {
+            const latest = tileIntel.reduce((best, cur) =>
+              cur.verifiedAt > best.verifiedAt ? cur : best,
+            );
+            const chipText = formatPinnedIntelChip(latest);
+            const extra = tileIntel.length > 1 ? ` +${tileIntel.length - 1}` : '';
+            const fullText = `${chipText}${extra}`;
+            ctx.save();
+            ctx.font = '700 8px Fredoka, sans-serif';
+            const textW = ctx.measureText(fullText).width;
+            const pillW = Math.max(58, textW + 22);
+            const pillH = 15;
+            const px = cx - pillW / 2;
+            const py = tile.isStronghold ? cy - 53 : cy - 38;
+            drawRoundedRect(ctx, px, py, pillW, pillH, 7.5);
+            ctx.fillStyle = latest.meetsThreshold ? '#065f46' : '#0f3d3e';
+            ctx.shadowColor = '#10b981';
+            ctx.shadowBlur = 8;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = '#34d399';
+            ctx.stroke();
+            const zkPinImg = getImg(FX_ZK_SHIELD);
+            if (zkPinImg) {
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(zkPinImg, px + 3, py + 1.5, 12, 12);
+            }
+            ctx.fillStyle = '#d1fae5';
+            ctx.textAlign = 'left';
+            ctx.fillText(fullText, px + 17, py + 10.2);
+            ctx.restore();
           }
 
           // Keep Lv pill (bottom-left) + Threat Tier shield pill (bottom-right)
@@ -1925,6 +2106,244 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.globalAlpha = (1 - age) * 0.92;
           ctx.lineWidth = 4 * (1 - age) + 1;
           ctx.stroke();
+          ctx.restore();
+          return true;
+        });
+      }
+
+      // 3.6) Visceral 1.25s On-Hex Clash Animations (two pixel sprites lunging, star flash, winner bounces, loser poofs!)
+      if (clashesRef.current.length > 0) {
+        const nowPerf = performance.now();
+        const fxSwords = getImg(FX_SWORDS);
+        clashesRef.current = clashesRef.current.filter((clash) => {
+          const p = (nowPerf - clash.bornAt) / clash.durationMs;
+          if (p >= 1) return false;
+          const cx = clash.x;
+          const cy = clash.y;
+          const atkImg = getImg(clash.attackerUrl);
+          const defImg = getImg(clash.defenderUrl);
+
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+
+          // Subtle spotlight ring under clash hex
+          ctx.beginPath();
+          ctx.arc(cx, cy, 34, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(14, 10, 32, ${(1 - p) * 0.42})`;
+          ctx.fill();
+          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = clash.attackerWon
+            ? `rgba(253, 224, 71, ${(1 - p) * 0.85})`
+            : `rgba(94, 234, 212, ${(1 - p) * 0.85})`;
+          ctx.stroke();
+
+          // Phase math: lunge in (0..0.45), collide flash (0.40..0.72), hero bounce vs poof (0.45..1.0)
+          const lungeT = Math.min(1, p / 0.45);
+          const easeLunge = lungeT * lungeT * (3 - 2 * lungeT);
+          const postT = Math.max(0, (p - 0.45) / 0.55);
+
+          const drawFighter = (
+            img: HTMLImageElement | null,
+            side: -1 | 1,
+            isWinner: boolean,
+          ) => {
+            if (!img) return;
+            let fx = cx;
+            let fy = cy - 4;
+            let scale = 1;
+            let alpha = 1;
+            let rot = 0;
+
+            if (p < 0.45) {
+              // Lunge from opposite sides of hex toward center
+              fx = cx + side * (42 - easeLunge * 29);
+              fy = cy - 4 - Math.sin(lungeT * Math.PI) * 16;
+              scale = 1 + lungeT * 0.12;
+              rot = side * (-0.18 + lungeT * 0.34);
+            } else if (isWinner) {
+              // Heroic victory bounce!
+              const bounce = Math.abs(Math.sin(postT * Math.PI * 2.5)) * (1 - postT * 0.5) * 18;
+              fx = cx + side * (13 - postT * 13);
+              fy = cy - 6 - bounce;
+              scale = 1.18 + Math.sin(postT * Math.PI) * 0.16;
+              alpha = p > 0.86 ? (1 - p) / 0.14 : 1;
+            } else {
+              // Loser tumbles & poofs away!
+              fx = cx + side * (13 + postT * 38);
+              fy = cy - 6 - Math.sin(postT * Math.PI) * 26 + postT * 10;
+              rot = side * postT * 3.4;
+              scale = Math.max(0.2, 1 - postT * 0.72);
+              alpha = Math.max(0, 1 - postT * 1.15);
+            }
+
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(fx, fy);
+            ctx.rotate(rot);
+            if (side === 1) ctx.scale(-scale, scale);
+            else ctx.scale(scale, scale);
+            ctx.drawImage(img, -19, -19, 38, 38);
+            ctx.restore();
+          };
+
+          drawFighter(atkImg, -1, clash.attackerWon);
+          drawFighter(defImg, 1, !clash.attackerWon);
+
+          // Collision star flash + rotating fx-swords.png + sparks at t = 0.45!
+          if (p >= 0.38 && p <= 0.78) {
+            const fp = (p - 0.38) / 0.4;
+            const flashAlpha = Math.sin(fp * Math.PI);
+            const flashSize = 36 + fp * 28;
+            ctx.save();
+            ctx.translate(cx, cy - 6);
+            ctx.globalAlpha = Math.min(1, flashAlpha * 1.25);
+
+            // Radiant gold-white star burst
+            ctx.beginPath();
+            for (let i = 0; i < 8; i++) {
+              const ang = (i * Math.PI) / 4 + fp * 2.1;
+              const rOuter = (i % 2 === 0 ? 34 : 18) * (0.7 + fp * 0.6);
+              const px = Math.cos(ang) * rOuter;
+              const py = Math.sin(ang) * rOuter;
+              if (i === 0) ctx.moveTo(px, py);
+              else ctx.lineTo(px, py);
+            }
+            ctx.closePath();
+            ctx.fillStyle = '#fef08a';
+            ctx.fill();
+
+            // Spark rays flying outward
+            for (let i = 0; i < 8; i++) {
+              const ang = (i * Math.PI) / 4 + 0.35;
+              const r1 = 10 + fp * 22;
+              const r2 = r1 + 9;
+              ctx.strokeStyle = i % 2 === 0 ? '#ffffff' : '#fb923c';
+              ctx.lineWidth = 2.4;
+              ctx.beginPath();
+              ctx.moveTo(Math.cos(ang) * r1, Math.sin(ang) * r1);
+              ctx.lineTo(Math.cos(ang) * r2, Math.sin(ang) * r2);
+              ctx.stroke();
+            }
+
+            if (fxSwords) {
+              ctx.rotate(fp * 5.2);
+              ctx.drawImage(fxSwords, -flashSize / 2, -flashSize / 2, flashSize, flashSize);
+            }
+            ctx.restore();
+          }
+
+          // Dramatic clash callout pill (e.g. DEED CAPTURED!, RIFT CLAIMED!, SPIKY PIT!)
+          if (p >= 0.4) {
+            const cp = (p - 0.4) / 0.6;
+            const callAlpha = cp > 0.78 ? (1 - cp) / 0.22 : 1;
+            const cyOff = cy - 42 - cp * 18;
+            ctx.save();
+            ctx.globalAlpha = callAlpha;
+            ctx.font = '700 10.5px Fredoka, sans-serif';
+            const tw = ctx.measureText(clash.callout).width;
+            const pw = Math.max(76, tw + 16);
+            drawRoundedRect(ctx, cx - pw / 2, cyOff - 9, pw, 18, 9);
+            ctx.fillStyle = '#140f2b';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = clash.attackerWon ? '#fde047' : '#5eead4';
+            ctx.stroke();
+            ctx.fillStyle = clash.attackerWon ? '#fef08a' : '#99f6e4';
+            ctx.textAlign = 'center';
+            ctx.fillText(clash.callout, cx, cyOff + 3.5);
+
+            if (clash.subCallout) {
+              ctx.font = '700 9px Fredoka, sans-serif';
+              const sw = ctx.measureText(clash.subCallout).width;
+              const spw = Math.max(62, sw + 12);
+              drawRoundedRect(ctx, cx - spw / 2, cyOff + 11, spw, 14, 7);
+              ctx.fillStyle = '#be185d';
+              ctx.fill();
+              ctx.lineWidth = 1.5;
+              ctx.strokeStyle = '#fbcfe8';
+              ctx.stroke();
+              ctx.fillStyle = '#ffffff';
+              ctx.fillText(clash.subCallout, cx, cyOff + 21);
+            }
+            ctx.restore();
+          }
+
+          ctx.restore();
+          return true;
+        });
+      }
+
+      // 3.7) Dramatic 1.4s Rift Collapse Pillar Beam + Leaping Loot Chest Confetti Shower!
+      if (riftBeamsRef.current.length > 0) {
+        const nowPerf = performance.now();
+        const chestImg = getImg(LOOT_CHEST_SPRITE);
+        riftBeamsRef.current = riftBeamsRef.current.filter((beam) => {
+          const p = (nowPerf - beam.bornAt) / beam.durationMs;
+          if (p >= 1) return false;
+          const bx = beam.x;
+          const by = beam.y;
+          const fade = p > 0.65 ? (1 - p) / 0.35 : 1;
+          const beamH = 260 * Math.min(1, p * 2.2);
+          const beamW = (46 + Math.sin(p * Math.PI * 6) * 5) * (1 - p * 0.48);
+
+          ctx.save();
+          // Outer violet aura pillar
+          const outerGrad = ctx.createLinearGradient(bx, by + 12, bx, by - beamH);
+          outerGrad.addColorStop(0, `rgba(253, 224, 71, ${fade * 0.85})`);
+          outerGrad.addColorStop(0.35, `rgba(192, 132, 252, ${fade * 0.68})`);
+          outerGrad.addColorStop(1, 'rgba(168, 85, 247, 0)');
+          ctx.fillStyle = outerGrad;
+          ctx.fillRect(bx - beamW / 2, by - beamH, beamW, beamH + 12);
+
+          // Inner bright gold core beam
+          const coreW = beamW * 0.38;
+          const coreGrad = ctx.createLinearGradient(bx, by + 6, bx, by - beamH * 0.9);
+          coreGrad.addColorStop(0, `rgba(255, 251, 235, ${fade * 0.95})`);
+          coreGrad.addColorStop(0.5, `rgba(253, 224, 71, ${fade * 0.65})`);
+          coreGrad.addColorStop(1, 'rgba(253, 224, 71, 0)');
+          ctx.fillStyle = coreGrad;
+          ctx.fillRect(bx - coreW / 2, by - beamH * 0.9, coreW, beamH * 0.9 + 6);
+
+          // Expanding shockwave ground rings
+          ctx.beginPath();
+          ctx.ellipse(bx, by + 4, 18 + p * 54, 8 + p * 22, 0, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(253, 224, 71, ${fade * 0.9})`;
+          ctx.lineWidth = 3 * (1 - p * 0.6);
+          ctx.stroke();
+
+          // Pixel confetti shower rising & scattering from beam
+          const colors = ['#fde047', '#f472b6', '#c084fc', '#5eead4', '#fff7ed'];
+          for (let i = 0; i < 16; i++) {
+            const ang = (i * 2.3999 + beam.seed) % (Math.PI * 2);
+            const spread = 14 + p * (48 + (i % 4) * 16);
+            const px = bx + Math.cos(ang) * spread;
+            const py = by - p * (60 + (i % 5) * 28) + p * p * 44;
+            ctx.fillStyle = colors[i % colors.length];
+            ctx.globalAlpha = fade;
+            ctx.fillRect(Math.round(px - 2.5), Math.round(py - 2.5), 5, 5);
+          }
+
+          // Leaping loot-chest.png sprites arcing out of the pillar!
+          if (chestImg) {
+            ctx.imageSmoothingEnabled = false;
+            const arcs: Array<{ dx: number; peak: number; size: number }> = [
+              { dx: 0, peak: 62, size: 34 },
+              { dx: -38, peak: 44, size: 24 },
+              { dx: 38, peak: 48, size: 24 },
+            ];
+            for (let i = 0; i < arcs.length; i++) {
+              const a = arcs[i];
+              const cxPos = bx + a.dx * p;
+              const cyPos = by - Math.sin(Math.min(1, p * 1.15) * Math.PI) * a.peak;
+              ctx.save();
+              ctx.globalAlpha = fade;
+              ctx.translate(cxPos, cyPos);
+              ctx.rotate((i === 1 ? -1 : i === 2 ? 1 : 0) * p * 0.8);
+              ctx.drawImage(chestImg, -a.size / 2, -a.size / 2, a.size, a.size);
+              ctx.restore();
+            }
+          }
+
           ctx.restore();
           return true;
         });

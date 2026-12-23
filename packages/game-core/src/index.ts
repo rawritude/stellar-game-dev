@@ -255,6 +255,32 @@ export interface CataclysmEvent {
   endsAt: number;
 }
 
+export interface PinnedZkIntel {
+  id: string;
+  q: number;
+  r: number;
+  defender: string;
+  scoutedBy: string;
+  warbandId: string | null;
+  queryType: ScoutQueryType;
+  threshold: number;
+  meetsThreshold: boolean;
+  commitmentAtScout: string;
+  verifiedAt: number;
+}
+
+export interface OnChainTxReceipt {
+  id: string;
+  txHash: string;
+  network: 'testnet';
+  action: string;
+  address: string;
+  contractId?: string;
+  ledger: number;
+  explorerUrl: string;
+  timestamp: number;
+}
+
 export interface LordProfile {
   address: string;      // Stellar G... public key
   callsign: string;     // Display label chosen by wallet/agent
@@ -268,6 +294,9 @@ export interface LordProfile {
   victories: number;
   riftsClaimed: number;
   joinedAt: number;
+  upkeepPerMin?: number;
+  grossYieldPerMin?: number;
+  netIncomePerMin?: number;
 }
 
 export interface DrandPulse {
@@ -367,6 +396,8 @@ export interface RealmSnapshot {
   bounties: Bounty[];
   recentEvents: GameEvent[];
   recentProofs: ProofReceipt[];
+  pinnedIntel?: PinnedZkIntel[];
+  recentOnChainTxs?: OnChainTxReceipt[];
   deployedContracts?: DeployedContractsInfo | null;
   futurenetContracts?: DeployedContractsInfo | null;
   standards: {
@@ -527,6 +558,7 @@ export interface BattleReport {
   riftClaimed?: boolean;
   rewardGold?: number;
   rewardEssence?: number;
+  warbandRally?: boolean;
 }
 
 export interface CombatResult {
@@ -537,6 +569,7 @@ export interface CombatResult {
   defenderSurvivors: Squad;
   trapTriggered: string | null;
   critMultiplierBps: number;
+  warbandRallyApplied?: boolean;
 }
 
 export function resolveCombat(params: {
@@ -551,6 +584,7 @@ export function resolveCombat(params: {
   attackerRelicBonusBps?: number;
   defenderRelicBonusBps?: number;
   defenderDomainLinks?: number;
+  attackerWarbandRally?: boolean;
 }): CombatResult {
   const {
     attacker,
@@ -564,6 +598,7 @@ export function resolveCombat(params: {
     attackerRelicBonusBps = 0,
     defenderRelicBonusBps = 0,
     defenderDomainLinks = 0,
+    attackerWarbandRally = false,
   } = params;
 
   let trapTriggered: string | null = null;
@@ -618,9 +653,10 @@ export function resolveCombat(params: {
   const fortBonus = Math.max(0, defenderKeepLevel * 0.18 * (1 - arcanistSiegeReduction));
   const biomeDefBonus = defenderBiome === 'peaks' ? 0.2 : 0;
   const domainDefBonus = Math.min(3, Math.max(0, defenderDomainLinks)) * 0.08;
+  const warbandRallyBps = attackerWarbandRally ? 2000 : 0;
 
   defPow *= 1 + fortBonus + biomeDefBonus + domainDefBonus + defenderRelicBonusBps / 10000;
-  atkPow *= 1 + attackerRelicBonusBps / 10000;
+  atkPow *= 1 + (attackerRelicBonusBps + warbandRallyBps) / 10000;
 
   // Offline / Failed-Reveal Anti-Griefing Penalty!
   if (defenderRouted) {
@@ -655,6 +691,7 @@ export function resolveCombat(params: {
     defenderSurvivors: attackerWins ? empty : scaleSquad(defender, ratio),
     trapTriggered,
     critMultiplierBps,
+    ...(attackerWarbandRally ? { warbandRallyApplied: true } : {}),
   };
 }
 

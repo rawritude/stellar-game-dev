@@ -36,6 +36,7 @@ import {
   connectFreighterWallet,
   createQuickPlayWallet,
   loadSavedWallet,
+  signStellarXdr,
   type WalletIdentity,
 } from './lib/wallet';
 import {
@@ -50,6 +51,7 @@ import {
 import { Check, ChevronDown, ChevronUp, Crosshair, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
+const ON_CHAIN_MODE_KEY = 'hex_dagger_onchain_mode';
 
 export function App() {
   const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
@@ -69,6 +71,19 @@ export function App() {
       return true;
     }
   });
+
+  // On-Chain Stellar Testnet Mode (persisted in localStorage, default OFF)
+  const [onChainMode, setOnChainMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ON_CHAIN_MODE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [testnetXlmBalance, setTestnetXlmBalance] = useState<string | null>(null);
+  const [testnetBalanceLoading, setTestnetBalanceLoading] = useState(false);
+  const [fundingTestnet, setFundingTestnet] = useState(false);
+  const [anchoringProofId, setAnchoringProofId] = useState<string | null>(null);
 
   // Panel layout & onboarding Quest Strip state
   const [leftCollapsed, setLeftCollapsed] = useState(false);
@@ -95,13 +110,93 @@ export function App() {
   const wsHydratedRef = useRef(false);
   const inFlightRevealsRef = useRef<Set<string>>(new Set());
 
-  const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
-    const id = toastIdRef.current++;
-    setToasts((prev) => [...prev.slice(-3), { id, kind, message }]);
-    window.setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4400);
-  }, []);
+  const pushToast = useCallback(
+    (kind: ToastItem['kind'], message: string, link?: ToastItem['link']) => {
+      const id = toastIdRef.current++;
+      setToasts((prev) => [...prev.slice(-3), { id, kind, message, link }]);
+      const durationMs = link ? 8500 : 4400;
+      window.setTimeout(() => {
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, durationMs);
+    },
+    [],
+  );
+
+  const refreshTestnetBalance = useCallback(async (address?: string) => {
+    const targetAddr = address || wallet?.address;
+    if (!targetAddr) {
+      setTestnetXlmBalance(null);
+      return;
+    }
+    setTestnetBalanceLoading(true);
+    try {
+      const res = await realmApi.testnetBalance({ address: targetAddr });
+      setTestnetXlmBalance(res.xlmBalance ?? '0');
+    } catch {
+      setTestnetXlmBalance(null);
+    } finally {
+      setTestnetBalanceLoading(false);
+    }
+  }, [wallet?.address]);
+
+  // Refresh Testnet XLM balance when wallet changes or On-Chain mode is enabled
+  useEffect(() => {
+    if (!wallet?.address) {
+      setTestnetXlmBalance(null);
+      return;
+    }
+    if (onChainMode) {
+      void refreshTestnetBalance(wallet.address);
+    }
+  }, [wallet?.address, onChainMode, refreshTestnetBalance]);
+
+  const handleToggleOnChainMode = useCallback(() => {
+    sound.play('click');
+    setOnChainMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ON_CHAIN_MODE_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      pushToast(
+        'info',
+        next
+          ? 'On-Chain Testnet Mode ON: actions auto-anchor live on Stellar Testnet!'
+          : 'On-Chain Testnet Mode OFF: fast local mode active.',
+      );
+      if (next && wallet?.address) {
+        void refreshTestnetBalance(wallet.address);
+      }
+      return next;
+    });
+  }, [pushToast, wallet?.address, refreshTestnetBalance]);
+
+  const handleFundTestnet = useCallback(async () => {
+    if (!wallet?.address) {
+      pushToast('info', 'Connect a wallet or click Play first!');
+      return;
+    }
+    sound.play('click');
+    setFundingTestnet(true);
+    try {
+      const res = await realmApi.testnetFund({ address: wallet.address });
+      setTestnetXlmBalance(res.xlmBalance);
+      sound.play('loot');
+      pushToast(
+        'success',
+        res.alreadyFunded
+          ? `Testnet account already funded (${Number(res.xlmBalance).toLocaleString()} XLM)!`
+          : `Friendbot funded +10,000 Testnet XLM! Balance: ${Number(res.xlmBalance).toLocaleString()} XLM`,
+        res.explorerAccountUrl ? { label: 'Stellar Expert Account', href: res.explorerAccountUrl } : undefined,
+      );
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Friendbot funding failed');
+    } finally {
+      setFundingTestnet(false);
+    }
+  }, [wallet?.address, pushToast]);
 
   const handleToggleAutoReveal = useCallback(() => {
     sound.play('click');
@@ -447,6 +542,77 @@ export function App() {
     }
   };
 
+  // === ON-CHAIN STELLAR TESTNET ANCHOR PIPELINE (NON-BLOCKING) ===
+  const anchorActionOnTestnet = useCallback(
+    async (params: {
+      action:
+        | 'verify_proof'
+        | 'claim_stronghold'
+        | 'commit_garrison'
+        | 'launch_stealth_march'
+        | 'upgrade_structure';
+      address: string;
+      args: Record<string, unknown>;
+      label: string;
+    }): Promise<boolean> => {
+      try {
+        pushToast('info', `Anchoring ${params.label} on Stellar Testnet…`);
+        const built = await realmApi.testnetBuildTx({
+          action: params.action,
+          address: params.address,
+          args: params.args,
+        });
+        const signedXdr = await signStellarXdr(built.unsignedXdr, built.networkPassphrase);
+        const submitted = await realmApi.testnetSubmitTx({
+          signedXdr,
+          address: params.address,
+          action: built.action || params.action,
+          contractId: built.contractId,
+          realmId: activeRealmIdRef.current,
+        });
+        if (submitted.snapshot) {
+          setSnapshot(submitted.snapshot);
+        }
+        sound.play('zkSeal');
+        pushToast(
+          'success',
+          `${params.label} confirmed on Testnet Ledger #${submitted.ledger}!`,
+          { label: `TX ${submitted.txHash.slice(0, 6)}…${submitted.txHash.slice(-4)}`, href: submitted.explorerUrl },
+        );
+        void refreshTestnetBalance(params.address);
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Testnet TX failed';
+        pushToast('error', `Testnet anchor skipped (${params.label}): ${msg}`);
+        return false;
+      }
+    },
+    [pushToast, refreshTestnetBalance],
+  );
+
+  const handleAnchorProofOnChain = useCallback(
+    async (
+      proofId: string,
+      circuit: 'garrison_commit' | 'scout_response' | 'stealth_march',
+      publicSignals: string[],
+      proof: Record<string, unknown>,
+    ) => {
+      setAnchoringProofId(proofId);
+      try {
+        const activeWallet = await ensureWallet();
+        await anchorActionOnTestnet({
+          action: 'verify_proof',
+          address: activeWallet.address,
+          args: { circuit, proof, publicSignals, proofId },
+          label: `${circuit} proof`,
+        });
+      } finally {
+        setAnchoringProofId(null);
+      }
+    },
+    [ensureWallet, anchorActionOnTestnet],
+  );
+
   // === GAMEPLAY & ZK ACTIONS ===
 
   const handleClaimStronghold = async (q: number, r: number) => {
@@ -490,6 +656,24 @@ export function App() {
 
       sound.play('claim');
       pushToast('success', `Critter Keep planted at (${q},${r})! Groth16 proved in ${proved.provingMs}ms.`);
+
+      if (onChainMode) {
+        void anchorActionOnTestnet({
+          action: 'claim_stronghold',
+          address: activeWallet.address,
+          args: {
+            realmId: activeRealmIdRef.current,
+            q,
+            r,
+            commitment: proved.commitment,
+            threatTier: proved.threatTier,
+            circuit: 'garrison_commit',
+            proof: proved.proof,
+            publicSignals: proved.publicSignals,
+          },
+          label: `Keep (${q},${r})`,
+        });
+      }
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Claim Stronghold failed');
@@ -508,6 +692,15 @@ export function App() {
       else await refreshRealm();
       sound.play('upgrade');
       pushToast('success', `Upgraded ${structure} at (${q},${r})!`);
+
+      if (onChainMode) {
+        void anchorActionOnTestnet({
+          action: 'upgrade_structure',
+          address: activeWallet.address,
+          args: { realmId: activeRealmIdRef.current, q, r, structure },
+          label: `Upgrade ${structure} (${q},${r})`,
+        });
+      }
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Upgrade failed');
@@ -616,6 +809,24 @@ export function App() {
       else await refreshRealm();
       sound.play('zkSeal');
       pushToast('success', `ZK Garrison sealed (Tier ${proved.threatTier}) in ${proved.provingMs}ms!`);
+
+      if (onChainMode) {
+        void anchorActionOnTestnet({
+          action: 'commit_garrison',
+          address: activeWallet.address,
+          args: {
+            realmId: activeRealmIdRef.current,
+            q,
+            r,
+            commitment: proved.commitment,
+            threatTier: proved.threatTier,
+            circuit: 'garrison_commit',
+            proof: proved.proof,
+            publicSignals: proved.publicSignals,
+          },
+          label: `ZK Garrison (${q},${r})`,
+        });
+      }
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Commit ZK Garrison failed');
@@ -681,6 +892,24 @@ export function App() {
         'success',
         `Stealth March launched (${proved.squadSize} critters)! Target hidden via Groth16 (${proved.provingMs}ms).`,
       );
+
+      if (onChainMode) {
+        void anchorActionOnTestnet({
+          action: 'launch_stealth_march',
+          address: activeWallet.address,
+          args: {
+            realmId: activeRealmIdRef.current,
+            fromQ,
+            fromR,
+            marchCommitment: proved.marchCommitment,
+            squadSize: proved.squadSize,
+            circuit: 'stealth_march',
+            proof: proved.proof,
+            publicSignals: proved.publicSignals,
+          },
+          label: `Stealth March (${fromQ},${fromR})`,
+        });
+      }
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Stealth March failed');
@@ -1225,6 +1454,13 @@ export function App() {
         onSpawnRealm={handleSpawnRealm}
         autoReveal={autoReveal}
         onToggleAutoReveal={handleToggleAutoReveal}
+        onChainMode={onChainMode}
+        onToggleOnChainMode={handleToggleOnChainMode}
+        testnetXlmBalance={testnetXlmBalance}
+        testnetBalanceLoading={testnetBalanceLoading}
+        fundingTestnet={fundingTestnet}
+        onFundTestnet={() => void handleFundTestnet()}
+        onRefreshTestnetBalance={() => void refreshTestnetBalance()}
         nowMs={nowMs}
         busy={busy}
       />
@@ -1330,6 +1566,8 @@ export function App() {
         onSignTreaty={handleSignTreaty}
         onPostBounty={handlePostBounty}
         onClaimBounty={handleClaimBounty}
+        onAnchorProofOnChain={handleAnchorProofOnChain}
+        anchoringProofId={anchoringProofId}
         onCollapsedChange={setLeftCollapsed}
       />
 
