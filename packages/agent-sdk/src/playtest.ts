@@ -119,22 +119,15 @@ export async function runPlaytest(
 
     // Ensure there is an open Rift Dungeon to battle (prefer easiest open Rift)
     let realm = regB.snapshot;
-    let openRift = realm.rifts
-      .filter((r) => r.status === 'open')
-      .sort(
-        (a, b) =>
-          a.guardians.vanguard +
-          a.guardians.ranger +
-          a.guardians.arcanist +
-          a.guardians.raider -
-          (b.guardians.vanguard +
-            b.guardians.ranger +
-            b.guardians.arcanist +
-            b.guardians.raider),
-      )[0];
+    const allOpenRifts = realm.rifts.filter((r) => r.status === 'open');
+    const riftGuardians = (r: (typeof allOpenRifts)[number]) =>
+      r.guardians.vanguard + r.guardians.ranger + r.guardians.arcanist + r.guardians.raider;
+    let openRift = allOpenRifts
+      .filter((r) => r.collapsesAt - Date.now() >= 45_000)
+      .sort((a, b) => riftGuardians(a) - riftGuardians(b))[0];
     if (!openRift) {
       const spawned = await agentA.spawnRift();
-      openRift = spawned.rift;
+      openRift = spawned.rift ?? allOpenRifts.sort((a, b) => b.collapsesAt - a.collapsesAt)[0];
       realm = spawned.snapshot;
     }
     assert(openRift && openRift.status === 'open', 'Expected an open Rift Dungeon');
@@ -153,7 +146,7 @@ export async function runPlaytest(
     const claimA = await agentA.claimStronghold(
       tileA.q,
       tileA.r,
-      { vanguard: 4, ranger: 3, arcanist: 2, raider: 3 },
+      { vanguard: 3, ranger: 3, arcanist: 2, raider: 2 },
       0,
     );
     proofLog.push({
@@ -166,7 +159,7 @@ export async function runPlaytest(
     const claimB = await agentB.claimStronghold(
       tileB.q,
       tileB.r,
-      { vanguard: 4, ranger: 4, arcanist: 2, raider: 2 },
+      { vanguard: 3, ranger: 3, arcanist: 2, raider: 2 },
       3, // Goofy Decoy Banner bluff!
     );
     proofLog.push({
@@ -196,8 +189,8 @@ export async function runPlaytest(
     realm = await agentB.getRealm();
     const updatedTileB = realm.tiles.find((t) => t.q === tileB.q && t.r === tileB.r)!;
     assert(
-      updatedTileB.reserveUnits >= 12 + recruitCount,
-      `Expected Agent B reserveUnits >= ${12 + recruitCount} after recruit completion, got ${updatedTileB.reserveUnits}`,
+      updatedTileB.reserveUnits >= 10 + recruitCount,
+      `Expected Agent B reserveUnits >= ${10 + recruitCount} after recruit completion, got ${updatedTileB.reserveUnits}`,
     );
     console.log(
       `       • Recruitment completed! ${agentB.callsign} reserveUnits @ (${tileB.q},${tileB.r}) = ${updatedTileB.reserveUnits}`,
@@ -207,7 +200,7 @@ export async function runPlaytest(
     const commitB = await agentB.commitGarrison(
       tileB.q,
       tileB.r,
-      { vanguard: 6, ranger: 4, arcanist: 2, raider: 3 },
+      { vanguard: 5, ranger: 4, arcanist: 2, raider: 2 },
       1, // Spiky Pit trap
       updatedTileB.reserveUnits,
     );

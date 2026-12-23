@@ -179,6 +179,155 @@ const ACTION_DEFAULT_CIRCUIT: Partial<Record<TestnetBuildTxParams['action'], Cir
   launch_stealth_march: 'stealth_march',
 };
 
+export type SorobanContractName =
+  | 'realm_core'
+  | 'realm_assets'
+  | 'zk_veil'
+  | 'realm_gold'
+  | 'rift_oracle';
+
+const REALM_CORE_ERRORS: Record<number, string> = {
+  1: 'Not authorized for this on-chain action (NotAuthorized)',
+  2: 'Realm core contract is not initialized yet (NotInitialized)',
+  3: 'Shard is already initialized on-chain (RealmAlreadyExists)',
+  4: 'Shard not initialized on-chain yet (RealmNotFound)',
+  5: 'Invalid hex coordinates for on-chain map (InvalidCoords)',
+  6: 'Hex already claimed on-chain (TileAlreadyOwned)',
+  7: 'Hex is not owned on-chain (TileNotOwned)',
+  8: 'Wallet does not own this hex on-chain (NotTileOwner)',
+  9: 'ZK proof unit cap mismatch or invalid proof (InvalidZkProof)',
+  10: 'Invalid structure kind for upgrade (InvalidStructureKind)',
+  11: 'Structure is already at max level on-chain (MaxLevelReached)',
+  12: 'Invalid unit count specified (InvalidCount)',
+  13: 'Hex unit capacity exceeded on-chain (UnitCapExceeded)',
+  14: 'A Rift is already spawned on this hex (RiftAlreadySpawned)',
+  15: 'Rift not found on-chain (RiftNotFound)',
+  16: 'Rift is not ready for extraction yet (RiftNotReady)',
+  17: 'Rift has already collapsed on-chain (RiftAlreadyCollapsed)',
+  18: 'Wallet does not control this Rift on-chain (NotRiftController)',
+  19: 'Invalid ZK scout query type (InvalidQueryType)',
+  20: 'ZK scout request not found on-chain (ScoutReqNotFound)',
+  21: 'ZK scout request already answered on-chain (ScoutAlreadyAnswered)',
+  22: 'ZK scout request has expired on-chain (ScoutExpired)',
+  23: 'Stealth march not found on-chain (MarchNotFound)',
+  24: 'March is not in a valid state for this action (InvalidMarchState)',
+  25: 'March has not arrived on-chain yet (MarchNotArrived)',
+  26: 'March target is out of range (MarchOutOfRange)',
+  27: 'ZK commitment preimage mismatch (InvalidCommitmentPreimage)',
+  28: 'Invalid trap kind (InvalidTrapKind)',
+  29: 'Warband not found on-chain (WarbandNotFound)',
+  30: 'Active treaty already exists on-chain (TreatyAlreadyExists)',
+  31: 'Treaty not found on-chain (TreatyNotFound)',
+  32: 'Treaty has not expired yet (TreatyNotExpired)',
+  33: 'Invalid token amount (InvalidAmount)',
+  34: 'Bounty not found on-chain (BountyNotFound)',
+  35: 'Bounty already claimed on-chain (BountyAlreadyClaimed)',
+  36: 'Not eligible to claim this bounty (BountyNotEligible)',
+  37: 'Cataclysm already triggered for this drand round (CataclysmAlreadyTriggered)',
+  38: 'Invalid realm speed setting (InvalidSpeed)',
+  39: 'Cannot sign a treaty with yourself (SelfTreatyNotAllowed)',
+  40: 'Insufficient available units on this hex (InsufficientUnits)',
+};
+
+const REALM_ASSETS_ERRORS: Record<number, string> = {
+  1: 'Not authorized to mint or modify this asset (NotAuthorized)',
+  2: 'Realm assets admin is not configured (AdminNotSet)',
+  3: 'NFT token ID already exists on-chain (TokenAlreadyExists)',
+  4: 'On-chain asset metadata not found (MetadataNotFound)',
+  5: 'Asset is not a Land Deed NFT (NotALandDeed)',
+  6: 'Wallet does not own this Land Deed NFT (InvalidOwner)',
+};
+
+const ZK_VEIL_ERRORS: Record<number, string> = {
+  1: 'ZK verifier admin is not configured (AdminNotSet)',
+  2: 'Groth16 verification key not set for circuit (VkNotSet)',
+  3: 'Invalid Groth16 verification key (InvalidVk)',
+  4: 'ZK proof public input count mismatch (PublicInputLengthMismatch)',
+  5: 'ZK public signal is out of BN254 scalar field range (ScalarOutOfRange)',
+  6: 'Invalid Groth16 proof curve point (InvalidProofPoint)',
+};
+
+const REALM_GOLD_ERRORS: Record<number, string> = {
+  1: 'Not authorized to mint Testnet GLD (NotAuthorized)',
+  2: 'RealmGold admin is not configured (AdminNotSet)',
+};
+
+const RIFT_ORACLE_ERRORS: Record<number, string> = {
+  1: 'Rift oracle admin is not configured (AdminNotSet)',
+  2: 'Rift oracle beacon config is not set (ConfigNotSet)',
+  3: 'drand round already submitted on-chain (RoundAlreadySubmitted)',
+  4: 'Invalid BLS12-381 signature subgroup (InvalidSignatureSubgroup)',
+  5: 'Invalid drand BLS12-381 signature (InvalidBlsSignature)',
+  6: 'drand round not found on-chain (RoundNotFound)',
+  7: 'Invalid BLS12-381 public key (InvalidPublicKey)',
+  8: 'Invalid drand round number (InvalidRound)',
+};
+
+// Shared OpenZeppelin / Stellar Tokens SEP-41 & SEP-50 standard contract error codes
+const STANDARD_TOKEN_ERRORS: Record<number, string> = {
+  100: 'Insufficient Testnet GLD balance (InsufficientBalance)',
+  200: 'NFT token does not exist on-chain yet (NonExistentToken)',
+};
+
+const CONTRACT_ERROR_MAPS: Record<SorobanContractName, Record<number, string>> = {
+  realm_core: REALM_CORE_ERRORS,
+  realm_assets: REALM_ASSETS_ERRORS,
+  zk_veil: ZK_VEIL_ERRORS,
+  realm_gold: REALM_GOLD_ERRORS,
+  rift_oracle: RIFT_ORACLE_ERRORS,
+};
+
+/**
+ * Converts cryptic Soroban RPC/HostError strings (such as `Error(Contract, #4)`)
+ * into concise, human-readable explanations for players and logs.
+ */
+export function formatSorobanError(
+  rawError: string,
+  contractHint: SorobanContractName = 'realm_core',
+): string {
+  const text = typeof rawError === 'string' ? rawError.trim() : String(rawError ?? '');
+  if (!text) return 'Unknown Soroban contract error';
+
+  // Match explicit Soroban contract error codes: Error(Contract, #N)
+  const codeMatch = text.match(/Error\(Contract,\s*#(\d+)\)/i);
+  if (codeMatch?.[1]) {
+    const code = Number(codeMatch[1]);
+    const contractMap = CONTRACT_ERROR_MAPS[contractHint] ?? REALM_CORE_ERRORS;
+    const mapped = STANDARD_TOKEN_ERRORS[code] ?? contractMap[code];
+    if (mapped) {
+      return mapped;
+    }
+    return `Soroban contract rejected action (error #${code})`;
+  }
+
+  // Match named variants if surfaced directly
+  if (/InsufficientBalance|insufficient balance|resulting balance is not within/i.test(text)) {
+    return 'Insufficient Testnet GLD balance';
+  }
+  if (/NonExistentToken/i.test(text)) {
+    return STANDARD_TOKEN_ERRORS[200]!;
+  }
+  if (/InvalidAction|auth.*failed|not authorized|Error\(Auth,/i.test(text)) {
+    return 'Wallet authorization failed for this on-chain action';
+  }
+  if (/ExceededLimit|budget|cpu.*limit|memory.*limit/i.test(text)) {
+    return 'On-chain simulation exceeded Soroban resource budget';
+  }
+  if (/MissingValue|Error\(Storage,/i.test(text)) {
+    return 'Required on-chain ledger state entry was not found';
+  }
+  if (/account not found/i.test(text)) {
+    return 'Account not funded on Stellar Testnet yet — click Fund via Friendbot first!';
+  }
+
+  // Strip verbose diagnostic event logs so callers see only the core error line
+  const cleaned = text
+    .split(/\s+Event log\s+/i)[0]
+    ?.replace(/^HostError:\s*/i, '')
+    .trim();
+  return (cleaned || text).slice(0, 240);
+}
+
 function validateTestnetAddress(address: string): string {
   const trimmed = typeof address === 'string' ? address.trim() : '';
   if (!trimmed || !StrKey.isValidEd25519PublicKey(trimmed)) {
@@ -541,7 +690,9 @@ async function maybeMintStarterGold(address: string): Promise<string | undefined
 
     const sim = await rpcServer.simulateTransaction(tx);
     if (rpc.Api.isSimulationError(sim) || !rpc.Api.isSimulationSuccess(sim)) {
-      const detail = rpc.Api.isSimulationError(sim) ? sim.error : 'unexpected simulation response';
+      const detail = rpc.Api.isSimulationError(sim)
+        ? formatSorobanError(sim.error, 'realm_gold')
+        : 'unexpected simulation response';
       console.warn(`[sorobanExec] Starter GLD mint simulation failed for ${address}: ${detail}`);
       return undefined;
     }
@@ -658,7 +809,9 @@ async function readOnChainRealmStatus(
     if (/Error\(Contract,\s*#4\)|RealmNotFound/i.test(sim.error)) {
       return 'not_found';
     }
-    throw new Error(`realm_core::get_realm(${realmId}) simulation failed: ${sim.error}`);
+    throw new Error(
+      `realm_core::get_realm(${realmId}) simulation failed: ${formatSorobanError(sim.error, 'realm_core')}`,
+    );
   }
   throw new Error(`realm_core::get_realm(${realmId}) returned an unexpected simulation response`);
 }
@@ -730,7 +883,9 @@ export async function ensureOnChainRealmInitialized(realmId: number): Promise<En
         initializedRealms.add(rid);
         return { ok: true, realmId: rid, alreadyInitialized: true };
       }
-      throw new Error(`realm_core::init_realm(${rid}) simulation failed: ${sim.error}`);
+      throw new Error(
+        `realm_core::init_realm(${rid}) simulation failed: ${formatSorobanError(sim.error, 'realm_core')}`,
+      );
     }
     if (!rpc.Api.isSimulationSuccess(sim)) {
       throw new Error(
@@ -896,7 +1051,9 @@ export async function mintTestnetRelicNft(
 
   const sim = await rpcServer.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim)) {
-    throw new Error(`realm_assets::mint_relic simulation failed: ${sim.error}`);
+    throw new Error(
+      `realm_assets::mint_relic simulation failed: ${formatSorobanError(sim.error, 'realm_assets')}`,
+    );
   }
   if (!rpc.Api.isSimulationSuccess(sim)) {
     throw new Error('realm_assets::mint_relic returned an unexpected simulation response');
@@ -967,7 +1124,9 @@ export async function getOnChainAssetOwner(
     if (/Error\(Contract,\s*#200\)|NonExistentToken|MetadataNotFound/i.test(sim.error)) {
       return { tokenId: tid, owner: null };
     }
-    throw new Error(`realm_assets::owner_of(${tid}) simulation failed: ${sim.error}`);
+    throw new Error(
+      `realm_assets::owner_of(${tid}) simulation failed: ${formatSorobanError(sim.error, 'realm_assets')}`,
+    );
   }
   throw new Error(`realm_assets::owner_of(${tid}) returned an unexpected simulation response`);
 }
@@ -1041,8 +1200,9 @@ async function simulateAndAssemble(params: {
   operation: xdr.Operation;
   contractId: string;
   action: string;
+  contractHint?: SorobanContractName;
 }): Promise<TestnetBuildTxResult> {
-  const { rpcServer, sourceAccount, operation, contractId, action } = params;
+  const { rpcServer, sourceAccount, operation, contractId, action, contractHint } = params;
   const freshSource = new Account(sourceAccount.accountId(), sourceAccount.sequenceNumber());
   const tx = new TransactionBuilder(freshSource, {
     fee: DEFAULT_BASE_FEE,
@@ -1054,7 +1214,9 @@ async function simulateAndAssemble(params: {
 
   const sim = await rpcServer.simulateTransaction(tx);
   if (rpc.Api.isSimulationError(sim)) {
-    throw new Error(`Soroban simulation failed for ${action}: ${sim.error}`);
+    throw new Error(
+      `Soroban simulation failed for ${action}: ${formatSorobanError(sim.error, contractHint)}`,
+    );
   }
   if (!rpc.Api.isSimulationSuccess(sim)) {
     throw new Error(`Soroban simulation returned an unexpected response for ${action}`);
@@ -1106,7 +1268,9 @@ function isTileAlreadyOwnedError(err: unknown): boolean {
 
 function isInsufficientGoldError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err);
-  return /Error\(Contract,\s*#100\)|InsufficientBalance|insufficient balance/i.test(msg);
+  return /Error\(Contract,\s*#100\)|InsufficientBalance|insufficient balance|insufficient Testnet GLD/i.test(
+    msg,
+  );
 }
 
 /**
@@ -1163,6 +1327,7 @@ export async function buildTestnetTx(
       operation: op,
       contractId: zkVeilId,
       action: 'verify_proof (anchored)',
+      contractHint: 'zk_veil',
     });
     return {
       ...res,
@@ -1186,6 +1351,7 @@ export async function buildTestnetTx(
       operation: op,
       contractId: zkVeilId,
       action: 'verify_proof',
+      contractHint: 'zk_veil',
     });
   }
 
@@ -1357,13 +1523,14 @@ export async function buildTestnetTx(
       operation: op,
       contractId: realmCoreId,
       action: params.action,
+      contractHint: 'realm_core',
     });
   } catch (err) {
     if (allowVerifyFallback && proofBundle) {
       if (params.action === 'claim_stronghold' && claimCoords) {
         if (isTileAlreadyOwnedError(err)) {
           return runVerifyFallback(
-            `Tile (${claimCoords.q},${claimCoords.r}) on Testnet shard ${realmId} is already claimed (TileAlreadyOwned #6)`,
+            `Hex (${claimCoords.q},${claimCoords.r}) already claimed on-chain (TileAlreadyOwned)`,
           );
         }
         if (isInsufficientGoldError(err)) {
@@ -1375,7 +1542,7 @@ export async function buildTestnetTx(
           );
           const balDetail = gldBal === 0n ? ' (0 GLD)' : gldBal !== null ? ` (${Number(gldBal) / 1e7} GLD)` : '';
           return runVerifyFallback(
-            `Wallet has insufficient RealmGold for the 100 GLD claim bond${balDetail}`,
+            `Insufficient Testnet GLD balance for the 100 GLD claim bond${balDetail}`,
           );
         }
         const gldBal = await readGoldBalance(
@@ -1386,14 +1553,14 @@ export async function buildTestnetTx(
         );
         if (gldBal === 0n) {
           return runVerifyFallback(
-            'Wallet has 0 RealmGold (GLD) on Testnet for the 100 GLD claim bond',
+            'Insufficient Testnet GLD balance (0 GLD) for the 100 GLD claim bond',
           );
         }
         throw err;
       }
 
       const reason = err instanceof Error ? err.message : String(err);
-      return runVerifyFallback(reason.slice(0, 240));
+      return runVerifyFallback(formatSorobanError(reason, 'realm_core'));
     }
     throw err;
   }

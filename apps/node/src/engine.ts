@@ -733,7 +733,10 @@ export class WorldEngine {
     }
     this.activeCataclysm = saved.activeCataclysm ? clone(saved.activeCataclysm) : null;
     this.tiles = Array.isArray(saved.tiles) ? clone(saved.tiles) : [];
-    this.rifts = Array.isArray(saved.rifts) ? clone(saved.rifts) : [];
+    const rawRifts = Array.isArray(saved.rifts) ? clone(saved.rifts) : [];
+    const activeLoaded = rawRifts.filter((rf) => rf.status !== 'collapsed');
+    const collapsedLoaded = rawRifts.filter((rf) => rf.status === 'collapsed').slice(-6);
+    this.rifts = [...activeLoaded, ...collapsedLoaded];
     this.marches = Array.isArray(saved.marches) ? clone(saved.marches) : [];
     this.scouts = Array.isArray(saved.scouts) ? clone(saved.scouts) : [];
     this.lords = saved.lords ? clone(saved.lords) : {};
@@ -1045,8 +1048,15 @@ export class WorldEngine {
       }
     }
 
+    // Keep all active Rifts plus at most the 6 most recent collapsed Rifts so snapshots stay bounded
+    const activeRiftsList = this.rifts.filter((rf) => rf.status !== 'collapsed');
+    if (this.rifts.length - activeRiftsList.length > 6) {
+      const recentCollapsed = this.rifts.filter((rf) => rf.status === 'collapsed').slice(-6);
+      this.rifts = [...activeRiftsList, ...recentCollapsed];
+    }
+
     // 3. Mechanical Rift Spawner (~45s, up to maxActiveRifts per shard)
-    const activeRiftsCount = this.rifts.filter((rf) => rf.status !== 'collapsed').length;
+    const activeRiftsCount = activeRiftsList.length;
     if (activeRiftsCount < this.maxActiveRifts && now - this.lastRiftSpawnAt >= RIFT_SPAWN_INTERVAL_MS) {
       this.lastRiftSpawnAt = now;
       this.spawnMechanicalRift({
@@ -1493,8 +1503,8 @@ export class WorldEngine {
     if (body.threatTier !== undefined && Number(body.threatTier) !== provenThreatTier) {
       throw new ActionError('threatTier does not match Groth16 publicSignals[1]', 400);
     }
-    if (provenMaxUnits > 12) {
-      throw new ActionError(`Stronghold starter reserve is 12 units; proof maxTotalUnits=${provenMaxUnits} exceeds cap`, 400);
+    if (provenMaxUnits > 10) {
+      throw new ActionError(`Stronghold starter reserve is 10 units; proof maxTotalUnits=${provenMaxUnits} exceeds cap`, 400);
     }
 
     const proofReceipt = this.recordProof(
@@ -1514,7 +1524,7 @@ export class WorldEngine {
     tile.isStronghold = true;
     tile.structures = { keep: 1, barracks: 1, watchtower: 0, vault: 1 };
     tile.neutralGuards = { ...ZERO_SQUAD };
-    tile.reserveUnits = 12;
+    tile.reserveUnits = 10;
     tile.garrisonCommitment = provenCommitment;
     tile.threatTier = provenThreatTier;
     tile.lastHarvestAt = Date.now();

@@ -585,7 +585,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
           alignItems: 'center',
           justifyContent: 'space-between',
           gap: 6,
-          padding: '6px 8px 0 12px',
+          padding: '5px 8px 5px 11px',
           flexShrink: 0,
         }}
       >
@@ -598,16 +598,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
         <button
           type="button"
           className="btn-chunky btn-slate btn-sm"
-          style={{ padding: '5px 6px' }}
+          style={{ padding: '4px 6px' }}
           onClick={() => setCollapsed(true)}
           title="Collapse Tile Drawer"
           aria-label="Collapse Tile Drawer"
         >
-          <ChevronRight size={15} />
+          <ChevronRight size={14} />
         </button>
       </div>
-      <div style={{ height: 2, background: 'rgba(14,10,32,0.75)', marginTop: 6, flexShrink: 0 }} />
-      <div style={{ overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
+      <div style={{ height: 1.5, background: 'rgba(14,10,32,0.75)', flexShrink: 0 }} />
+      <div className="sidebar-scroll" style={{ overflowY: 'auto', overflowX: 'hidden', minWidth: 0, padding: '8px 9px 10px', display: 'flex', flexDirection: 'column', gap: 7, flex: 1 }}>
         {/* === URGENT ZK ALERTS (Incoming Scouts, Reveal Marches, Incoming Sieges) === */}
         {pendingIncomingScouts.map((req) => (
           <div key={req.id} className="alert-card alert-card-scout">
@@ -727,31 +727,31 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
             <div
               className="game-card"
               style={{
-                padding: 12,
+                padding: '8px 10px',
                 borderColor: BIOME_META[selectedTile.biome].fill,
                 background: `linear-gradient(135deg, ${BIOME_META[selectedTile.biome].fill}28 0%, rgba(21,17,44,0.92) 70%)`,
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                     <img
                       src={BIOME_PROPS[selectedTile.biome]}
                       alt={selectedTile.biome}
                       className="pixel-art"
-                      style={{ width: 24, height: 24, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
+                      style={{ width: 20, height: 20, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
                     />
                     <span
                       className="font-display"
-                      style={{ fontSize: 17, fontWeight: 700, color: BIOME_META[selectedTile.biome].accent }}
+                      style={{ fontSize: 15, fontWeight: 700, color: BIOME_META[selectedTile.biome].accent, lineHeight: 1.1 }}
                     >
                       {BIOME_META[selectedTile.biome].name}
                     </span>
-                    <span className="badge" style={{ background: '#140f2b', color: '#c4b5fd' }}>
+                    <span className="badge" style={{ background: '#140f2b', color: '#c4b5fd', fontSize: 10, padding: '1px 6px' }}>
                       ({selectedTile.q}, {selectedTile.r})
                     </span>
                   </div>
-                  <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 3 }}>
+                  <div style={{ fontSize: 11, color: '#e2e8f0', marginTop: 2 }}>
                     Bonus: <b>{BIOME_META[selectedTile.biome].bonus}</b>
                   </div>
                 </div>
@@ -760,14 +760,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     src={getKeepSprite(selectedTile.structures.keep)}
                     alt={`Keep Lv${selectedTile.structures.keep}`}
                     className="pixel-art"
-                    style={{ width: 48, height: 48, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                    style={{ width: 38, height: 38, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
                   />
                 ) : (
                   <img
                     src={BIOME_PROPS[selectedTile.biome]}
                     alt={selectedTile.biome}
                     className="pixel-art"
-                    style={{ width: 42, height: 42, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                    style={{ width: 34, height: 34, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
                   />
                 )}
               </div>
@@ -777,11 +777,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   display: 'flex',
                   flexWrap: 'wrap',
                   alignItems: 'center',
-                  gap: 6,
-                  marginTop: 8,
-                  paddingTop: 8,
+                  gap: 4,
+                  marginTop: 6,
+                  paddingTop: 5,
                   borderTop: '1px solid rgba(255,255,255,0.1)',
-                  fontSize: 11.5,
+                  fontSize: 10.5,
                 }}
               >
                 {selectedTile.owner ? (
@@ -1588,24 +1588,27 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
             {isMine && (
               <>
                 {/* 3 Crisp Sub-Tabs for Owned Tile */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'build' ? 'btn-gold' : 'btn-slate'}`}
+                    style={{ padding: '4px 6px', fontSize: 11, gap: 4 }}
                     onClick={() => setOwnedSection('build')}
                   >
-                    <Hammer size={13} /> Keep &amp; Army
+                    <Hammer size={12} /> Keep &amp; Army
                   </button>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'garrison' ? 'btn-purple' : 'btn-slate'}`}
+                    style={{ padding: '4px 6px', fontSize: 11, gap: 4 }}
                     onClick={() => setOwnedSection('garrison')}
                   >
-                    <img src={FX_ZK_SHIELD} alt="ZK" className="badge-sprite" /> ZK Veil
+                    <img src={FX_ZK_SHIELD} alt="ZK" className="badge-sprite" style={{ width: 13, height: 13 }} /> ZK Veil
                   </button>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'march' ? 'btn-orange' : 'btn-slate'}`}
+                    style={{ padding: '4px 6px', fontSize: 11, gap: 4 }}
                     onClick={() => setOwnedSection('march')}
                   >
-                    <Swords size={13} /> March
+                    <Swords size={12} /> March
                   </button>
                 </div>
 
@@ -1613,22 +1616,23 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 {ownedSection === 'build' && (
                   <>
                     {/* Harvest + Supply Bar */}
-                    <div className="game-card" style={{ padding: 10 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                        <div>
-                          <div style={{ fontSize: 11, color: '#b8b0d8', fontWeight: 600 }}>
-                            Reserve Monster Supply Cap
+                    <div className="game-card" style={{ padding: '7px 9px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 9.5, color: '#b8b0d8', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                            Reserve Supply
                           </div>
-                          <div className="font-display" style={{ fontSize: 17, fontWeight: 700, color: '#5eead4' }}>
+                          <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#5eead4', lineHeight: 1.15 }}>
                             {selectedTile.reserveUnits} Critters Ready
                           </div>
                         </div>
                         <button
                           className="btn-chunky btn-gold btn-sm"
+                          style={{ padding: '4px 9px', fontSize: 11, flexShrink: 0 }}
                           disabled={busy}
                           onClick={() => onHarvest(selectedTile.q, selectedTile.r)}
                         >
-                          <Coins size={13} /> Harvest Gold
+                          <Coins size={12} /> Harvest
                         </button>
                       </div>
                       {(() => {
@@ -1644,7 +1648,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         return (
                           <button
                             className="btn-chunky btn-purple btn-sm"
-                            style={{ width: '100%', marginTop: 8, fontSize: 11.5 }}
+                            style={{ width: '100%', marginTop: 6, padding: '4px 8px', fontSize: 11 }}
                             disabled={busy}
                             onClick={() => {
                               const fullSquad = buildSmartSquad(selectedTile.reserveUnits, 1.0);
@@ -1657,18 +1661,18 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               );
                             }}
                           >
-                            <Shield size={13} /> Seal {unsealedCount} Unassigned Critter{unsealedCount === 1 ? '' : 's'} into ZK Veil
+                            <Shield size={12} /> Seal {unsealedCount} Unassigned Critter{unsealedCount === 1 ? '' : 's'} into ZK Veil
                           </button>
                         );
                       })()}
                     </div>
 
                     {/* Structures Upgrade Grid */}
-                    <div className="game-card" style={{ padding: 10 }}>
-                      <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 7, color: '#fef08a' }}>
+                    <div className="game-card" style={{ padding: '7px 9px' }}>
+                      <div className="font-display" style={{ fontSize: 12, fontWeight: 700, marginBottom: 5, color: '#fef08a' }}>
                         Structures (Click to Upgrade)
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
                         {STRUCTURE_META.map((st) => {
                           const lv = selectedTile.structures[st.key];
                           const maxed = lv >= 3;
@@ -1682,8 +1686,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               style={{
                                 alignItems: 'center',
                                 justifyContent: 'flex-start',
-                                gap: 7,
-                                padding: '7px 8px',
+                                gap: 6,
+                                padding: '5px 6px',
                                 textAlign: 'left',
                               }}
                             >
@@ -1691,16 +1695,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 src={getStructureSprite(st.key, lv)}
                                 alt={st.name}
                                 className="pixel-art"
-                                style={{ width: 28, height: 28, flexShrink: 0, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
+                                style={{ width: 24, height: 24, flexShrink: 0, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
                               />
                               <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4 }}>
-                                  <span style={{ fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 3 }}>
+                                  <span style={{ fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                     {st.name.replace('Monster ', '').replace('Peep ', '').replace('Shiny ', '').replace('Critter ', '')}
                                   </span>
-                                  <span style={{ color: '#fde047', fontSize: 10.5, flexShrink: 0 }}>Lv{lv}</span>
+                                  <span style={{ color: '#fde047', fontSize: 10, flexShrink: 0 }}>Lv{lv}</span>
                                 </div>
-                                <div style={{ fontSize: 9.5, color: '#cbd5e1', fontFamily: 'var(--font-body)' }}>
+                                <div style={{ fontSize: 9, color: '#cbd5e1', fontFamily: 'var(--font-body)', lineHeight: 1.2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                   {maxed ? 'MAX ★' : `${st.desc} • ${cost}g`}
                                 </div>
                               </div>
@@ -1715,21 +1719,21 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <div
                         className="game-card"
                         style={{
-                          padding: 10,
+                          padding: '7px 9px',
                           borderColor: equippedRelic ? '#fbbf24' : 'rgba(192, 132, 252, 0.45)',
                           background: 'linear-gradient(135deg, rgba(168,85,247,0.16) 0%, rgba(21,17,44,0.92) 80%)',
                         }}
                       >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                          <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                            <img src={LOOT_CHEST_SPRITE} alt="Relics" className="pixel-art" style={{ width: 20, height: 20 }} />
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
+                          <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: '#fde047', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            <img src={LOOT_CHEST_SPRITE} alt="Relics" className="pixel-art" style={{ width: 18, height: 18 }} />
                             Relic Loadout ({myRelics.length})
                           </span>
-                          <span style={{ fontSize: 10, color: '#d8b4fe' }}>
+                          <span style={{ fontSize: 9.5, color: '#d8b4fe' }}>
                             {equippedRelic ? `Equipped #${equippedRelic.tokenId}` : 'None equipped'}
                           </span>
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                           {myRelics.map((rel) => {
                             const rarity = getRelicRarity(rel);
                             const isHere = selectedTile.equippedRelicId === rel.tokenId;
@@ -1749,18 +1753,18 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                   width: '100%',
                                   justifyContent: 'space-between',
                                   alignItems: 'center',
-                                  padding: '6px 8px',
+                                  padding: '5px 7px',
                                   textAlign: 'left',
-                                  gap: 7,
+                                  gap: 6,
                                 }}
                               >
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                                  <span className="relic-vault-sprite-box" style={{ width: 28, height: 28, borderColor: rarity.border }}>
-                                    <img src={RELIC_ICONS[rel.kind]} alt={rel.name} className="relic-icon" style={{ width: 22, height: 22 }} />
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                  <span className="relic-vault-sprite-box" style={{ width: 26, height: 26, borderColor: rarity.border }}>
+                                    <img src={RELIC_ICONS[rel.kind]} alt={rel.name} className="relic-icon" style={{ width: 20, height: 20 }} />
                                   </span>
                                   <span style={{ minWidth: 0 }}>
                                     <span style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', lineHeight: 1.15 }}>
-                                      <span style={{ fontSize: 11.2, fontWeight: 700 }}>
+                                      <span style={{ fontSize: 11, fontWeight: 700 }}>
                                         #{rel.tokenId} {rel.name}
                                       </span>
                                       <span
@@ -1816,11 +1820,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
                     {/* Live Recruit Queue Progress Bars */}
                     {selectedTile.recruitQueue.length > 0 && (
-                      <div className="game-card" style={{ padding: 10 }}>
-                        <div className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: '#86efac', marginBottom: 6 }}>
+                      <div className="game-card" style={{ padding: '7px 9px' }}>
+                        <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#86efac', marginBottom: 4 }}>
                           Training Queue ({selectedTile.recruitQueue.length})
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {selectedTile.recruitQueue.map((ord) => {
                             const spec = UNIT_SPECS[ord.unit];
                             const total = Math.max(1000, ord.completesAt - ord.startedAt);
@@ -1828,17 +1832,17 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             const secs = Math.max(0, Math.ceil((ord.completesAt - nowMs) / 1000));
                             return (
                               <div key={ord.id}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 3 }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 2 }}>
                                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                     <img
                                       src={UNIT_SPRITES[ord.unit].idle}
                                       alt={spec.name}
                                       className="pixel-art"
-                                      style={{ width: 20, height: 20 }}
+                                      style={{ width: 18, height: 18 }}
                                     />
                                     +{ord.count} <b style={{ color: spec.color }}>{spec.name}</b>
                                   </span>
-                                  <span className="mono" style={{ fontSize: 11, color: '#fde047' }}>
+                                  <span className="mono" style={{ fontSize: 10.5, color: '#fde047' }}>
                                     {secs}s
                                   </span>
                                 </div>
@@ -1853,8 +1857,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     )}
 
                     {/* 4 Monster Squad Recruit Cards */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                      <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#e9d5ff' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#e9d5ff' }}>
                         Recruit Monster Squads
                       </div>
                       {UNIT_KEYS.map((key) => {
@@ -1862,31 +1866,34 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         return (
                           <div
                             key={key}
-                            className="game-card"
+                            className="game-card recruit-card"
                             title={u.tagline}
                             style={{
-                              padding: 9,
+                              padding: '5px 8px',
                               display: 'flex',
                               alignItems: 'center',
-                              gap: 9,
+                              gap: 8,
                               borderColor: `${u.color}66`,
                             }}
                           >
-                            <img src={UNIT_PORTRAITS[key]} alt={u.name} className="monster-avatar" />
+                            <img src={UNIT_PORTRAITS[key]} alt={u.name} className="monster-avatar" style={{ width: 38, height: 38 }} />
                             <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-                                <span className="font-display" style={{ fontWeight: 700, fontSize: 13.5, color: u.color }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                                <span className="font-display" style={{ fontWeight: 700, fontSize: 12.5, color: u.color, lineHeight: 1.15 }}>
                                   {u.name}
                                 </span>
-                                <span style={{ fontSize: 10.5, color: '#b8b0d8' }}>{u.title}</span>
+                                <span style={{ fontSize: 9.5, color: '#b8b0d8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {u.title}
+                                </span>
                               </div>
-                              <div style={{ fontSize: 10.5, color: '#cbd5e1', marginTop: 1 }}>
+                              <div style={{ fontSize: 10, color: '#cbd5e1', marginTop: 1, lineHeight: 1.2 }}>
                                 PWR {u.power} • {u.cost}g • Beats <b>{UNIT_SPECS[u.counters].name}</b>
                               </div>
                             </div>
-                            <div style={{ display: 'flex', gap: 4 }}>
+                            <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
                               <button
                                 className="btn-chunky btn-lime btn-sm"
+                                style={{ padding: '4px 8px', fontSize: 11 }}
                                 disabled={busy}
                                 onClick={() => onRecruit(selectedTile.q, selectedTile.r, key, 1)}
                                 title={`Recruit 1 ${u.name} (${u.cost}g)`}
@@ -1895,6 +1902,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               </button>
                               <button
                                 className="btn-chunky btn-mint btn-sm"
+                                style={{ padding: '4px 8px', fontSize: 11 }}
                                 disabled={busy}
                                 onClick={() => onRecruit(selectedTile.q, selectedTile.r, key, 3)}
                                 title={`Recruit 3 ${u.name} (${u.cost * 3}g)`}
@@ -1911,100 +1919,105 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
                 {/* --- SUB-TAB 2: ZK HIDDEN GARRISON & TRAP EDITOR --- */}
                 {ownedSection === 'garrison' && (
-                  <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#d8b4fe', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <img src={FX_ZK_SHIELD} alt="ZK Shield" className="pixel-art" style={{ width: 22, height: 22 }} />
-                        ZK Hidden Garrison &amp; Trap
+                  <div className="game-card" style={{ padding: '9px 10px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#d8b4fe', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <img src={FX_ZK_SHIELD} alt="ZK Shield" className="pixel-art" style={{ width: 20, height: 20 }} />
+                        ZK Garrison &amp; Trap
                       </span>
                       <span
                         className="badge"
                         style={{
                           background: garrisonTotal > selectedTile.reserveUnits ? '#be123c' : '#3b1c7a',
                           color: '#fff',
+                          fontSize: 10,
+                          padding: '1px 7px',
                         }}
                       >
                         {garrisonTotal} / {selectedTile.reserveUnits} cap
                       </span>
                     </div>
 
-                    <p style={{ fontSize: 11.5, color: '#b8b0d8', lineHeight: 1.4 }}>
-                      Exact counts &amp; trap stay <b>secret in your browser vault</b>. Only your Poseidon(6) hash and public Threat Tier go on-chain via BN254 Groth16!
+                    <p style={{ fontSize: 11, color: '#b8b0d8', lineHeight: 1.35 }}>
+                      Counts &amp; trap stay <b>secret locally</b> — only Poseidon(6) &amp; Threat Tier go on-chain via Groth16.
                     </p>
 
-                    {UNIT_KEYS.map((key) => {
-                      const u = UNIT_SPECS[key];
-                      return (
-                        <div
-                          key={key}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            background: 'rgba(12,9,28,0.65)',
-                            padding: '6px 9px',
-                            borderRadius: 10,
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }} title={u.tagline}>
-                            <img
-                              src={UNIT_PORTRAITS[key]}
-                              alt={u.name}
-                              className="monster-avatar-sm"
-                            />
-                            <span className="font-display" style={{ fontSize: 13, color: u.color }}>
-                              {u.name}
-                            </span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {UNIT_KEYS.map((key) => {
+                        const u = UNIT_SPECS[key];
+                        return (
+                          <div
+                            key={key}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              background: 'rgba(12,9,28,0.65)',
+                              padding: '4px 8px',
+                              borderRadius: 9,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} title={u.tagline}>
+                              <img
+                                src={UNIT_PORTRAITS[key]}
+                                alt={u.name}
+                                className="monster-avatar-sm"
+                                style={{ width: 24, height: 24 }}
+                              />
+                              <span className="font-display" style={{ fontSize: 12.5, color: u.color }}>
+                                {u.name}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                              <button
+                                className="btn-chunky btn-slate btn-sm"
+                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                onClick={() =>
+                                  adjustUnit(setGarrisonSquad, key, -1, selectedTile.reserveUnits)
+                                }
+                              >
+                                -
+                              </button>
+                              <span className="mono" style={{ width: 22, textAlign: 'center', fontWeight: 700, fontSize: 12 }}>
+                                {garrisonSquad[key]}
+                              </span>
+                              <button
+                                className="btn-chunky btn-slate btn-sm"
+                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                onClick={() =>
+                                  adjustUnit(setGarrisonSquad, key, 1, selectedTile.reserveUnits)
+                                }
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <button
-                              className="btn-chunky btn-slate btn-sm"
-                              style={{ padding: '2px 8px' }}
-                              onClick={() =>
-                                adjustUnit(setGarrisonSquad, key, -1, selectedTile.reserveUnits)
-                              }
-                            >
-                              -
-                            </button>
-                            <span className="mono" style={{ width: 24, textAlign: 'center', fontWeight: 700 }}>
-                              {garrisonSquad[key]}
-                            </span>
-                            <button
-                              className="btn-chunky btn-slate btn-sm"
-                              style={{ padding: '2px 8px' }}
-                              onClick={() =>
-                                adjustUnit(setGarrisonSquad, key, 1, selectedTile.reserveUnits)
-                              }
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
 
                     {/* Trap Selector */}
                     <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 5 }}>
-                        <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fde047' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: '#fde047' }}>
                           Hidden Defense Trap
                         </span>
                         {savedWitness && savedWitness.trap > 0 && TRAP_ICONS[savedWitness.trap] && (
                           <span
                             className="badge"
-                            style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6', fontSize: 10 }}
+                            style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6', fontSize: 9.5, padding: '0 6px' }}
                           >
                             <img
                               src={TRAP_ICONS[savedWitness.trap]}
                               alt={TRAP_SPECS[savedWitness.trap].name}
                               className="pixel-art"
-                              style={{ width: 13, height: 13 }}
+                              style={{ width: 12, height: 12 }}
                             />
                             Armed
                           </span>
                         )}
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
                         {([0, 1, 2, 3] as TrapType[]).map((tid) => {
                           const tr = TRAP_SPECS[tid];
                           const active = garrisonTrap === tid;
@@ -2013,7 +2026,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             <button
                               key={tid}
                               className={`btn-chunky btn-sm ${active ? 'btn-pink' : 'btn-slate'}`}
-                              style={{ justifyContent: 'flex-start', alignItems: 'center', gap: 6, padding: '6px 8px', textAlign: 'left' }}
+                              style={{ justifyContent: 'flex-start', alignItems: 'center', gap: 5, padding: '5px 7px', textAlign: 'left' }}
                               onClick={() => setGarrisonTrap(tid)}
                               title={tr.desc}
                             >
@@ -2022,11 +2035,12 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                   src={icon}
                                   alt={tr.name}
                                   className="trap-icon"
+                                  style={{ width: 20, height: 20 }}
                                 />
                               )}
                               <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                                <span style={{ fontSize: 11.5, lineHeight: 1.15 }}>{tr.name}</span>
-                                <span style={{ fontSize: 9.5, opacity: 0.85, fontFamily: 'var(--font-body)' }}>
+                                <span style={{ fontSize: 11, lineHeight: 1.15 }}>{tr.name}</span>
+                                <span style={{ fontSize: 9, opacity: 0.85, fontFamily: 'var(--font-body)' }}>
                                   {tr.cost > 0 ? `${tr.cost}g` : 'Free'}
                                 </span>
                               </div>
@@ -2034,7 +2048,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           );
                         })}
                       </div>
-                      <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 5 }}>
+                      <div style={{ fontSize: 10.5, color: '#cbd5e1', marginTop: 4, lineHeight: 1.3 }}>
                         {TRAP_SPECS[garrisonTrap].desc}
                       </div>
                     </div>
@@ -2044,14 +2058,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
-                        padding: '7px 10px',
-                        borderRadius: 10,
-                        background: 'rgba(168,85,247,0.18)',
-                        border: '1px solid rgba(192,132,252,0.4)',
-                        fontSize: 12,
+                        padding: '5px 9px',
+                        borderRadius: 9,
+                        background: 'rgba(168,85,247,0.16)',
+                        border: '1px solid rgba(192,132,252,0.38)',
+                        fontSize: 11.5,
                       }}
                     >
-                      <span>Public Proven Threat Tier:</span>
+                      <span>Public Threat Tier</span>
                       <span className="font-display" style={{ fontWeight: 700, color: '#fef08a' }}>
                         Tier {previewThreat} {garrisonTrap === 3 ? '(Bluffed +1!)' : ''}
                       </span>
@@ -2059,7 +2073,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
                     <button
                       className="btn-chunky btn-purple"
-                      style={{ width: '100%' }}
+                      style={{ width: '100%', padding: '7px 12px', fontSize: 12.5 }}
                       disabled={busy || garrisonTotal > selectedTile.reserveUnits}
                       onClick={() =>
                         onCommitGarrison(
@@ -2071,12 +2085,12 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         )
                       }
                     >
-                      <Shield size={15} /> Seal ZK Garrison (Groth16)
+                      <Shield size={14} /> Seal ZK Garrison (Groth16)
                     </button>
 
                     {savedWitness && (
-                      <div style={{ fontSize: 11, color: '#5eead4', display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <CheckCircle2 size={13} /> Local secret witness saved! Ready for auto-scout &amp; defense.
+                      <div style={{ fontSize: 10.5, color: '#5eead4', display: 'flex', alignItems: 'center', gap: 5 }}>
+                        <CheckCircle2 size={12} style={{ flexShrink: 0 }} /> Local witness saved for auto-scout &amp; defense.
                       </div>
                     )}
                   </div>
@@ -2084,20 +2098,20 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
                 {/* --- SUB-TAB 3: LAUNCH STEALTH MARCH (ZK TARGET CONCEALMENT) --- */}
                 {ownedSection === 'march' && (
-                  <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
-                    <div className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#fdba74' }}>
-                      <Swords size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
+                  <div className="game-card" style={{ padding: '9px 10px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                    <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fdba74', display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <Swords size={13} />
                       Launch ZK Stealth March
                     </div>
-                    <p style={{ fontSize: 11.5, color: '#b8b0d8', lineHeight: 1.4 }}>
-                      Destination hex stays <b>hidden</b> behind a Poseidon(7) Groth16 proof until impact! Proves range ≤ 4 without leaking your target!
+                    <p style={{ fontSize: 11, color: '#b8b0d8', lineHeight: 1.35 }}>
+                      Target stays <b>hidden</b> behind a Poseidon(7) Groth16 proof until impact (range ≤ 4).
                     </p>
 
                     {/* Target Picker Box */}
                     <div
                       style={{
-                        padding: 9,
-                        borderRadius: 11,
+                        padding: '7px 9px',
+                        borderRadius: 10,
                         background: 'rgba(12,9,28,0.75)',
                         border: pickedTarget ? '1.5px solid #fb923c' : '1.5px dashed rgba(251,146,60,0.45)',
                         display: 'flex',
@@ -2107,86 +2121,89 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       }}
                     >
                       <div>
-                        <div style={{ fontSize: 11, color: '#94a3b8' }}>Target Hex (Range ≤ 4)</div>
+                        <div style={{ fontSize: 10, color: '#94a3b8' }}>Target Hex (Range ≤ 4)</div>
                         {pickedTarget ? (
-                          <div className="font-display" style={{ fontSize: 14, color: '#fef08a' }}>
+                          <div className="font-display" style={{ fontSize: 13.5, color: '#fef08a' }}>
                             ({pickedTarget.q}, {pickedTarget.r}) •{' '}
                             {hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r)} hexes
                           </div>
                         ) : (
-                          <div style={{ fontSize: 12, color: '#fdba74' }}>None picked yet</div>
+                          <div style={{ fontSize: 11.5, color: '#fdba74' }}>None picked yet</div>
                         )}
                       </div>
 
                       {targetingFrom ? (
                         <button className="btn-chunky btn-slate btn-sm" onClick={onCancelTargeting}>
-                          <X size={13} /> Cancel
+                          <X size={12} /> Cancel
                         </button>
                       ) : (
                         <button
                           className="btn-chunky btn-orange btn-sm"
                           onClick={() => onStartTargeting(selectedTile.q, selectedTile.r)}
                         >
-                          <Crosshair size={13} /> Pick on Map
+                          <Crosshair size={12} /> Pick on Map
                         </button>
                       )}
                     </div>
 
                     {/* March Squad Steppers */}
-                    {UNIT_KEYS.map((key) => {
-                      const u = UNIT_SPECS[key];
-                      return (
-                        <div
-                          key={key}
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            background: 'rgba(12,9,28,0.65)',
-                            padding: '5px 9px',
-                            borderRadius: 10,
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 7 }} title={u.tagline}>
-                            <img
-                              src={UNIT_PORTRAITS[key]}
-                              alt={u.name}
-                              className="monster-avatar-sm"
-                            />
-                            <span className="font-display" style={{ fontSize: 12.5, color: u.color }}>
-                              {u.name}
-                            </span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {UNIT_KEYS.map((key) => {
+                        const u = UNIT_SPECS[key];
+                        return (
+                          <div
+                            key={key}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              background: 'rgba(12,9,28,0.65)',
+                              padding: '4px 8px',
+                              borderRadius: 9,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }} title={u.tagline}>
+                              <img
+                                src={UNIT_PORTRAITS[key]}
+                                alt={u.name}
+                                className="monster-avatar-sm"
+                                style={{ width: 24, height: 24 }}
+                              />
+                              <span className="font-display" style={{ fontSize: 12.5, color: u.color }}>
+                                {u.name}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                              <button
+                                className="btn-chunky btn-slate btn-sm"
+                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                onClick={() =>
+                                  adjustUnit(setMarchSquad, key, -1, selectedTile.reserveUnits)
+                                }
+                              >
+                                -
+                              </button>
+                              <span className="mono" style={{ width: 22, textAlign: 'center', fontWeight: 700, fontSize: 12 }}>
+                                {marchSquad[key]}
+                              </span>
+                              <button
+                                className="btn-chunky btn-slate btn-sm"
+                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                onClick={() =>
+                                  adjustUnit(setMarchSquad, key, 1, selectedTile.reserveUnits)
+                                }
+                              >
+                                +
+                              </button>
+                            </div>
                           </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <button
-                              className="btn-chunky btn-slate btn-sm"
-                              style={{ padding: '2px 8px' }}
-                              onClick={() =>
-                                adjustUnit(setMarchSquad, key, -1, selectedTile.reserveUnits)
-                              }
-                            >
-                              -
-                            </button>
-                            <span className="mono" style={{ width: 24, textAlign: 'center', fontWeight: 700 }}>
-                              {marchSquad[key]}
-                            </span>
-                            <button
-                              className="btn-chunky btn-slate btn-sm"
-                              style={{ padding: '2px 8px' }}
-                              onClick={() =>
-                                adjustUnit(setMarchSquad, key, 1, selectedTile.reserveUnits)
-                              }
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
 
-                    <div style={{ fontSize: 11, color: marchTotal > selectedTile.reserveUnits ? '#fb7185' : '#b8b0d8', display: 'flex', justifyContent: 'space-between' }}>
+                    <div style={{ fontSize: 10.5, color: marchTotal > selectedTile.reserveUnits ? '#fb7185' : '#b8b0d8', display: 'flex', justifyContent: 'space-between' }}>
                       <span>March Size: <b>{marchTotal}</b> / {selectedTile.reserveUnits} reserve</span>
-                      {selectedTile.reserveUnits === 0 && <span>Recruit more critters first!</span>}
+                      {selectedTile.reserveUnits === 0 && <span>Recruit more first!</span>}
                     </div>
 
                     {(() => {
@@ -2207,7 +2224,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       return (
                         <button
                           className={`btn-chunky ${isFriendlyPick ? 'btn-mint' : 'btn-orange'}`}
-                          style={{ width: '100%' }}
+                          style={{ width: '100%', padding: '7px 12px', fontSize: 12.5 }}
                           disabled={
                             busy ||
                             !pickedTarget ||
@@ -2230,11 +2247,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         >
                           {isFriendlyPick ? (
                             <>
-                              <Send size={15} /> Send Reinforcements ({marchTotal} Critters)
+                              <Send size={14} /> Send Reinforcements ({marchTotal} Critters)
                             </>
                           ) : (
                             <>
-                              <Swords size={15} /> Launch Stealth March ({marchTotal} Critters)
+                              <Swords size={14} /> Launch Stealth March ({marchTotal} Critters)
                             </>
                           )}
                         </button>

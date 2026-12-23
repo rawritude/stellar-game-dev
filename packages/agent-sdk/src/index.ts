@@ -299,7 +299,7 @@ export class HexDaggerAgent {
       raider: squad.raider,
       trap,
       salt,
-      maxTotalUnits: 12,
+      maxTotalUnits: 10,
     });
 
     const res = await this.postAction<{

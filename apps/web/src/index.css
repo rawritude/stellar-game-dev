@@ -51,19 +51,27 @@ body,
 
 /* Custom playful scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(14, 10, 32, 0.45);
+  background: rgba(14, 10, 32, 0.3);
   border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(167, 139, 250, 0.35);
+  background: rgba(167, 139, 250, 0.32);
   border-radius: 99px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(192, 132, 252, 0.6);
+  background: rgba(192, 132, 252, 0.58);
+}
+
+.sidebar-scroll,
+.relic-vault-popover,
+.wallet-popover,
+.chronicle-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(167, 139, 250, 0.34) transparent;
 }
 
 /* Main App Shell */
@@ -197,8 +205,8 @@ body,
   justify-content: space-between;
   flex-wrap: nowrap;
   white-space: nowrap;
-  gap: 6px;
-  padding: 0 10px;
+  gap: 10px;
+  padding: 0 12px;
   border-top: none;
   border-left: none;
   border-right: none;
@@ -255,9 +263,10 @@ body,
 .hud-pills {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex-wrap: nowrap;
   justify-content: center;
+  flex: 0 1 auto;
   min-width: 0;
 }
 
@@ -302,23 +311,23 @@ body,
   justify-content: center;
   height: 22px;
   margin-left: 3px;
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: 99px;
   border: 1.5px solid #0e0a20;
   background: linear-gradient(180deg, #fde047 0%, #f59e0b 100%);
   color: #271502;
   font-family: var(--font-display);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 0 10px rgba(251, 191, 36, 0.5);
-  animation: collectPulse 2s ease-in-out infinite;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.36);
+  animation: collectPulse 2.4s ease-in-out infinite;
   transition: transform 90ms ease, filter 120ms ease;
 }
 
 .collect-pill-btn:hover:not(:disabled) {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
   transform: translateY(-1px);
 }
 
@@ -330,17 +339,17 @@ body,
 
 @keyframes collectPulse {
   0%, 100% {
-    box-shadow: 0 0 6px rgba(251, 191, 36, 0.42);
+    box-shadow: 0 0 4px rgba(251, 191, 36, 0.28);
   }
   50% {
-    box-shadow: 0 0 14px rgba(253, 224, 71, 0.85);
+    box-shadow: 0 0 9px rgba(253, 224, 71, 0.56);
   }
 }
 
 .hud-right-group {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-shrink: 0;
   position: relative;
 }
@@ -354,9 +363,9 @@ body,
 }
 
 .mute-icon-btn.bgm-on {
-  background: linear-gradient(180deg, #7c3aed 0%, #5b21b6 100%);
-  border-color: #fde047;
-  box-shadow: 0 3px 0 #3b0764, 0 0 10px rgba(250, 204, 21, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  background: linear-gradient(180deg, #6d28d9 0%, #4c1d95 100%);
+  border-color: rgba(253, 224, 71, 0.72);
+  box-shadow: 0 2px 0 #2e1065, 0 0 6px rgba(250, 204, 21, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 .mute-icon-btn.bgm-off::after {
@@ -374,10 +383,10 @@ body,
 .wallet-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   height: 32px;
-  max-width: 170px;
-  padding: 0 10px;
+  max-width: 158px;
+  padding: 0 9px;
   border-radius: 99px;
   background: linear-gradient(180deg, #4b4376 0%, #312a57 100%);
   border: 2px solid var(--ink-border);
@@ -396,14 +405,16 @@ body,
 }
 
 .wallet-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 99px;
   border: 1.5px solid #0e0a20;
   flex-shrink: 0;
 }
 
 .wallet-name {
+  display: inline-block;
+  max-width: 118px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -419,17 +430,28 @@ body,
 }
 
 .cataclysm-pill {
-  background: linear-gradient(90deg, rgba(236, 72, 153, 0.28), rgba(168, 85, 247, 0.28));
-  border-color: #f472b6;
-  animation: pulseGlow 2.4s infinite ease-in-out;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 215px;
+  overflow: hidden;
+  background: linear-gradient(90deg, rgba(236, 72, 153, 0.22), rgba(168, 85, 247, 0.22));
+  border-color: rgba(244, 114, 182, 0.78);
+  animation: pulseGlow 2.8s infinite ease-in-out;
+}
+
+.cataclysm-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 @keyframes pulseGlow {
   0%, 100% {
-    box-shadow: 0 0 0 0 rgba(244, 114, 182, 0.4), 0 2.5px 0 var(--ink-border);
+    box-shadow: 0 0 0 0 rgba(244, 114, 182, 0.22), 0 2px 0 var(--ink-border);
   }
   50% {
-    box-shadow: 0 0 14px 2px rgba(244, 114, 182, 0.55), 0 2.5px 0 var(--ink-border);
+    box-shadow: 0 0 8px 1px rgba(244, 114, 182, 0.34), 0 2px 0 var(--ink-border);
   }
 }
 
@@ -674,17 +696,21 @@ body,
 /* Code snippet wrapping & overflow safety inside narrow sidebar */
 .agent-code-block {
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 10.5px;
   line-height: 1.45;
   background: #0d0920;
-  padding: 8px;
+  padding: 8px 9px;
   border-radius: 8px;
-  border: 1px solid rgba(167, 139, 250, 0.2);
+  border: 1px solid rgba(167, 139, 250, 0.22);
   overflow-x: auto;
+  display: block;
+  min-width: 0;
   max-width: 100%;
   width: 100%;
   box-sizing: border-box;
   white-space: pre;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(167, 139, 250, 0.34) transparent;
 }
 
 /* Left Sidebar Switcher */
@@ -1086,11 +1112,11 @@ a.testnet-verify-badge:hover {
   align-items: center;
   gap: 4px;
   height: 32px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: 10px;
   border: 2px solid var(--ink-border);
   background: linear-gradient(180deg, #4b4376 0%, #312a57 100%);
-  box-shadow: 0 2px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  box-shadow: 0 2px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.14);
   color: #cbd5e1;
   font-family: var(--font-display);
   font-size: 11px;
@@ -1107,10 +1133,11 @@ a.testnet-verify-badge:hover {
 }
 
 .auto-reveal-pill.on {
-  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
-  color: #052e16;
-  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
-  box-shadow: 0 3px 0 #064e3b, inset 0 1px 0 rgba(255, 255, 255, 0.45);
+  background: linear-gradient(180deg, #1f9d78 0%, #0f766e 100%);
+  border-color: rgba(94, 234, 212, 0.58);
+  color: #ecfdf5;
+  text-shadow: 0 1px 0 rgba(6, 40, 37, 0.55);
+  box-shadow: 0 2px 0 #064e3b, inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 
 /* Quick Action Expansion / Reinforce Cards in TileDrawer */
@@ -1861,25 +1888,26 @@ a.testnet-verify-badge:hover {
 
 /* Wallet pill tiny glowing cyan ON-CHAIN chip */
 .wallet-pill.onchain-active {
-  max-width: 232px;
-  box-shadow: 0 2px 0 var(--ink-border), 0 0 12px rgba(34, 211, 238, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  max-width: 222px;
+  border-color: rgba(34, 211, 238, 0.72);
+  box-shadow: 0 2px 0 var(--ink-border), 0 0 8px rgba(34, 211, 238, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.2);
 }
 
 .wallet-onchain-chip {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 5px;
+  padding: 1px 4.5px;
   border-radius: 99px;
-  background: rgba(8, 51, 68, 0.92);
-  border: 1px solid #22d3ee;
-  color: #67e8f9;
+  background: rgba(8, 51, 68, 0.9);
+  border: 1px solid rgba(34, 211, 238, 0.65);
+  color: #a5f3fc;
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 8px;
   font-weight: 700;
   letter-spacing: 0.03em;
   flex-shrink: 0;
-  box-shadow: 0 0 8px rgba(34, 211, 238, 0.5);
+  box-shadow: 0 0 4px rgba(34, 211, 238, 0.26);
 }
 
 .wallet-onchain-dot {
@@ -1887,7 +1915,7 @@ a.testnet-verify-badge:hover {
   height: 5px;
   border-radius: 99px;
   background: #22d3ee;
-  box-shadow: 0 0 6px #22d3ee;
+  box-shadow: 0 0 4px rgba(34, 211, 238, 0.65);
   flex-shrink: 0;
 }
 
@@ -2156,15 +2184,18 @@ a.testnet-verify-badge:hover {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  top: calc(100% + 9px);
+  top: calc(100% + 10px);
   width: 326px;
+  max-width: calc(100vw - 24px);
   max-height: 76vh;
   overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
   padding: 11px;
   z-index: 66;
   white-space: normal;
-  border-color: #c084fc;
-  box-shadow: 0 7px 0 var(--ink-border), 0 14px 30px rgba(0, 0, 0, 0.55);
+  border-color: rgba(192, 132, 252, 0.85);
+  box-shadow: 0 6px 0 var(--ink-border), 0 14px 28px rgba(0, 0, 0, 0.52);
   animation: popInUp 150ms cubic-bezier(0.22, 1.35, 0.36, 1);
   display: flex;
   flex-direction: column;
@@ -2382,18 +2413,27 @@ a.testnet-verify-badge:hover {
   gap: 3px;
   padding: 6px 8px;
   border-radius: 9px;
-  background: rgba(12, 9, 28, 0.76);
-  border: 1.5px solid rgba(255, 255, 255, 0.08);
+  background: rgba(14, 10, 32, 0.8);
+  border: 1.5px solid rgba(255, 255, 255, 0.1);
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition: border-color 110ms ease, background 110ms ease, transform 90ms ease;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease, transform 90ms ease;
 }
 
-.chronicle-row:hover {
-  border-color: #fbbf24;
-  background: rgba(91, 75, 183, 0.26);
+.chronicle-row:hover,
+.chronicle-row:focus-visible {
+  border-color: rgba(251, 191, 36, 0.85);
+  background: rgba(91, 75, 183, 0.32);
+  box-shadow: 0 2px 0 rgba(14, 10, 32, 0.85), inset 0 1px 0 rgba(254, 240, 138, 0.16);
   transform: translateX(1px);
+  outline: none;
+}
+
+.chronicle-row:active {
+  background: rgba(124, 58, 237, 0.38);
+  border-color: #fde047;
+  transform: translateY(1px);
 }
 
 .chronicle-row-top {
@@ -2564,6 +2604,29 @@ a.testnet-verify-badge:hover {
   }
 }
 
+@media (max-width: 1200px) {
+  .hud-header,
+  .header-hud {
+    gap: 6px;
+    padding: 0 9px;
+  }
+  .hud-pills {
+    gap: 5px;
+  }
+  .wallet-name {
+    max-width: 88px;
+  }
+  .wallet-pill {
+    max-width: 132px;
+  }
+  .wallet-pill.onchain-active {
+    max-width: 190px;
+  }
+  .cataclysm-pill {
+    max-width: 175px;
+  }
+}
+
 @media (max-width: 1120px) {
   .hud-header,
   .header-hud {
@@ -2601,6 +2664,9 @@ a.testnet-verify-badge:hover {
   .stat-pill .label {
     display: none;
   }
+  .cataclysm-pill {
+    max-width: 150px;
+  }
   .relics-pill-trigger {
     height: 22px;
     padding: 0 3px;
@@ -2627,14 +2693,17 @@ a.testnet-verify-badge:hover {
     width: 28px;
     height: 28px;
   }
+  .wallet-name {
+    max-width: 78px;
+  }
   .wallet-pill {
     height: 28px;
-    max-width: 132px;
-    padding: 0 8px;
+    max-width: 120px;
+    padding: 0 7px;
     font-size: 10.5px;
   }
   .wallet-pill.onchain-active {
-    max-width: 176px;
+    max-width: 170px;
   }
 }
 

@@ -1,4 +1,5 @@
 import type { ScoutQueryType, Squad, TrapType } from '@hex-and-dagger/game-core';
+import { fetchCircuitArtifactViaWs, isRealmSocketOpen } from './api';
 
 // Browser BN254 Groth16 Prover + Local Secret Witness Vault
 // Uses /snarkjs.min.js loaded on window.snarkjs and compiled artifacts in /circuits/
@@ -135,7 +136,6 @@ async function loadCircuitBytes(filename: string): Promise<Uint8Array> {
   if (cached) return cached;
 
   let bytes: Uint8Array | null = null;
-  const { fetchCircuitArtifactViaWs, isRealmSocketOpen } = await import('./api');
 
   // Prefer live WebSocket tunnel when open (zero HTTP proxy 403 noise), fall back to HTTP fetch
   if (isRealmSocketOpen()) {
@@ -182,7 +182,6 @@ async function loadVkeyJson(
   if (cached) return cached;
 
   const filename = `${circuitName}_vk.json`;
-  const { fetchCircuitArtifactViaWs, isRealmSocketOpen } = await import('./api');
   let vkey: Record<string, unknown> | null = null;
 
   if (isRealmSocketOpen()) {

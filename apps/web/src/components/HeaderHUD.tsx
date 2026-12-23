@@ -742,8 +742,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               : 'drand randomness beacon'
           }
         >
-          <Radio size={12} color="#38bdf8" />
-          <span className="mono" style={{ fontSize: 11, color: '#7dd3fc' }}>
+          <Radio size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
+          <span className="mono" style={{ fontSize: 11, color: '#7dd3fc', flexShrink: 0 }}>
             #{snapshot?.latestDrand.round ?? '—'}
           </span>
           {snapshot?.activeCataclysm && (
@@ -753,9 +753,9 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
                 alt={snapshot.activeCataclysm.name}
                 className="pixel-art"
-                style={{ width: 17, height: 17, flexShrink: 0, filter: 'drop-shadow(0 1px 0 #0e0a20)' }}
+                style={{ width: 16, height: 16, flexShrink: 0, filter: 'drop-shadow(0 1px 0 #0e0a20)' }}
               />
-              <span style={{ color: '#fbcfe8', fontSize: 11.5 }}>
+              <span className="cataclysm-label" style={{ color: '#fbcfe8', fontSize: 11 }}>
                 {CATACLYSM_SHORT[snapshot.activeCataclysm.kind]}
               </span>
             </>

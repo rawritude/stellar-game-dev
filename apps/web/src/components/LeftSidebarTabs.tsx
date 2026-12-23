@@ -327,7 +327,9 @@ await agent.claimStronghold(4, 4);`;
   "mcpServers": {
     "hex-dagger": {
       "command": "hex-dagger-mcp",
-      "env": { "HEX_NODE_URL": "http://localhost:3001" }
+      "env": {
+        "HEX_NODE_URL": "http://localhost:3001"
+      }
     }
   }
 }`;
@@ -364,10 +366,10 @@ await agent.claimStronghold(4, 4);`;
         </button>
       </div>
 
-      <div style={{ height: 2, background: 'rgba(14,10,32,0.75)', marginTop: 6 }} />
+      <div style={{ height: 1.5, background: 'rgba(14,10,32,0.75)', marginTop: 6, flexShrink: 0 }} />
 
       {/* Scrollable Tab Body */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: 11, display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="sidebar-scroll" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', minWidth: 0, padding: '9px 10px 11px', display: 'flex', flexDirection: 'column', gap: 9 }}>
         {/* === TAB 1: WORLD FEED & RIFTS === */}
         {tab === 'feed' && (
           <>
@@ -1497,7 +1499,7 @@ await agent.claimStronghold(4, 4);`;
               </div>
             )}
 
-            <div style={{ minWidth: 0, maxWidth: '100%' }}>
+            <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#fde047' }}>1. Launch Autonomous Rival Agents</span>
                 <button
@@ -1513,7 +1515,7 @@ await agent.claimStronghold(4, 4);`;
               </pre>
             </div>
 
-            <div style={{ minWidth: 0, maxWidth: '100%' }}>
+            <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#d8b4fe' }}>2. Plug In Your Own Agent SDK</span>
                 <button
@@ -1529,7 +1531,7 @@ await agent.claimStronghold(4, 4);`;
               </pre>
             </div>
 
-            <div style={{ minWidth: 0, maxWidth: '100%' }}>
+            <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#7dd3fc' }}>3. Plug In Any AI Agent via MCP</span>
                 <button
