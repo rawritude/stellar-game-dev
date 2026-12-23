@@ -36,7 +36,7 @@ import {
   UNIT_SPRITES,
 } from '../lib/sprites';
 import type { BattleReportPayload } from '../lib/api';
-import { Compass, Crosshair, Minus, Plus, RotateCcw } from 'lucide-react';
+import { ChevronUp, Compass, Crosshair, Minus, Plus, RotateCcw } from 'lucide-react';
 
 interface HexAtlasCanvasProps {
   snapshot: RealmSnapshot | null;
@@ -236,6 +236,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     tile: TileState;
     rift?: RiftDungeon;
   } | null>(null);
+  const [minimapCollapsed, setMinimapCollapsed] = useState(false);
 
   // Preload all crisp transparent 16-bit pixel sprites once
   const imagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
@@ -502,6 +503,34 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           juice.triggerShake(5, 280);
           sound.playLootBurst();
           break;
+        case 'rift_delved': {
+          const choice = p.choice === 'smash_boss' ? 'smash_boss' : 'sneak_vault';
+          const success = p.success !== false;
+          const g = typeof p.rewardGold === 'number' ? Math.round(p.rewardGold) : 0;
+          const e = typeof p.rewardEssence === 'number' ? Math.round(p.rewardEssence) : 0;
+          const rewardText = [g > 0 ? `+${g}g` : '', e > 0 ? `+${e}e` : ''].filter(Boolean).join(' ');
+          if (choice === 'smash_boss') {
+            juice.spawnBurst(wx, wy, success ? 'confetti' : 'clash', 22);
+            juice.spawnBurst(wx, wy, 'coins', success ? 14 : 8);
+            if (success) {
+              juice.spawnPopup(wx, wy - 30, rewardText ? `${rewardText}!` : 'BOSS SMASHED!', '#fde047', { size: 12 });
+              juice.spawnPopup(wx, wy - 48, 'EMPOWERED RELIC!', '#f0abfc', { size: 9.5 });
+              juice.triggerShake(4.5, 220);
+              sound.playLootBurst();
+            } else {
+              juice.spawnPopup(wx, wy - 30, rewardText || 'BRUISED!', '#fb923c', { size: 11 });
+              juice.triggerShake(5, 240);
+              sound.playBattleResult(false);
+            }
+          } else {
+            juice.spawnBurst(wx, wy, 'coins', 18);
+            juice.spawnBurst(wx, wy, 'zk', 10);
+            juice.spawnPopup(wx, wy - 30, rewardText ? `${rewardText}!` : '+LOOT!', '#5eead4', { size: 11.5 });
+            juice.spawnPopup(wx, wy - 48, '+20s STABILITY', '#99f6e4', { size: 9.5 });
+            sound.playLootBurst();
+          }
+          break;
+        }
         case 'bounty_claimed':
           juice.spawnBurst(wx, wy, 'coins', 16);
           juice.spawnPopup(wx, wy - 24, '+BOUNTY!', '#facc15', { size: 10 });
@@ -2320,37 +2349,63 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         )}
       </div>
 
-      {/* Crisp Interactive Pixel Minimap Overlay */}
+      {/* Collapsible Interactive Pixel Minimap Overlay */}
       {snapshot && (
-        <div className="minimap-dock" aria-label="Continent Minimap">
-          <div className="minimap-header">
-            <span>{snapshot.gridSize}×{snapshot.gridSize} Atlas</span>
+        minimapCollapsed ? (
+          <button
+            type="button"
+            className="minimap-pill"
+            aria-label="Expand Continent Minimap"
+            title={`Expand ${snapshot.gridSize}×${snapshot.gridSize} interactive minimap`}
+            onClick={() => setMinimapCollapsed(false)}
+          >
+            <span>{snapshot.gridSize}×{snapshot.gridSize} Map</span>
+            <span style={{ color: 'rgba(184, 176, 216, 0.55)' }}>·</span>
             <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
+            <ChevronUp size={13} color="#fde047" />
+          </button>
+        ) : (
+          <div className="minimap-dock" aria-label="Continent Minimap">
+            <div className="minimap-header">
+              <span>{snapshot.gridSize}×{snapshot.gridSize} Atlas</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
+                <button
+                  type="button"
+                  className="minimap-collapse-btn"
+                  aria-label="Collapse Continent Minimap"
+                  title="Collapse minimap"
+                  onClick={() => setMinimapCollapsed(true)}
+                >
+                  <Minus size={11} strokeWidth={3} />
+                </button>
+              </span>
+            </div>
+            <canvas
+              ref={minimapCanvasRef}
+              className="minimap-canvas"
+              title="Click or drag to pan across the continent"
+              onPointerDown={(e) => {
+                minimapDragRef.current = true;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                panFromMinimap(e.clientX, e.clientY);
+              }}
+              onPointerMove={(e) => {
+                if (!minimapDragRef.current) return;
+                panFromMinimap(e.clientX, e.clientY);
+              }}
+              onPointerUp={(e) => {
+                minimapDragRef.current = false;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+              }}
+              onPointerCancel={() => {
+                minimapDragRef.current = false;
+              }}
+            />
           </div>
-          <canvas
-            ref={minimapCanvasRef}
-            className="minimap-canvas"
-            title="Click or drag to pan across the continent"
-            onPointerDown={(e) => {
-              minimapDragRef.current = true;
-              e.currentTarget.setPointerCapture(e.pointerId);
-              panFromMinimap(e.clientX, e.clientY);
-            }}
-            onPointerMove={(e) => {
-              if (!minimapDragRef.current) return;
-              panFromMinimap(e.clientX, e.clientY);
-            }}
-            onPointerUp={(e) => {
-              minimapDragRef.current = false;
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                e.currentTarget.releasePointerCapture(e.pointerId);
-              }
-            }}
-            onPointerCancel={() => {
-              minimapDragRef.current = false;
-            }}
-          />
-        </div>
+        )
       )}
     </>
   );

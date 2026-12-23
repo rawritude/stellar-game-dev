@@ -669,6 +669,23 @@ export class HexDaggerAgent {
     return this.postAction('claim-rift-collapse', { riftId });
   }
 
+  async delveRift(
+    riftId: string,
+    choice: 'smash_boss' | 'sneak_vault',
+  ): Promise<{
+    ok: true;
+    rift: RiftDungeon;
+    outcome: string;
+    rewardGold: number;
+    rewardEssence: number;
+    lostUnits: number;
+    success: boolean;
+    drandRound: number;
+    snapshot: RealmSnapshot;
+  }> {
+    return this.postAction('delve-rift', { riftId, choice });
+  }
+
   async spawnRift(): Promise<{ ok: true; rift: RiftDungeon; snapshot: RealmSnapshot }> {
     return this.postAction('spawn-rift', {});
   }

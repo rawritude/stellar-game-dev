@@ -88,6 +88,7 @@ interface TileDrawerProps {
   onRevealMarch: (march: StealthMarch) => Promise<void>;
   onResolveBattle: (march: StealthMarch, asDefender: boolean) => Promise<void>;
   onClaimRiftCollapse: (riftId: string) => Promise<void>;
+  onDelveRift: (riftId: string, choice: 'smash_boss' | 'sneak_vault') => Promise<void>;
   onEquipRelic: (q: number, r: number, tokenId: number) => Promise<void>;
 }
 
@@ -246,6 +247,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   onRevealMarch,
   onResolveBattle,
   onClaimRiftCollapse,
+  onDelveRift,
   onEquipRelic,
 }) => {
   // Local Garrison Editor state
@@ -1030,6 +1032,87 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     </div>
                   )}
                 </div>
+
+                {selectedRift.status === 'claimed' && selectedRift.claimer === myAddress && (() => {
+                  const delveInfo = selectedRift as RiftDungeon & {
+                    delveChoice?: 'smash_boss' | 'sneak_vault' | null;
+                    delveOutcome?: string | null;
+                    relicBonusBps?: number;
+                  };
+                  const tier = selectedRift.tier;
+                  if (delveInfo.delveChoice) {
+                    return (
+                      <div className="delve-complete-badge">
+                        <CheckCircle2 size={15} color="#5eead4" style={{ flexShrink: 0, marginTop: 1 }} />
+                        <div style={{ minWidth: 0 }}>
+                          <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#fef08a' }}>
+                            Rift Delve Complete ({delveInfo.delveChoice === 'smash_boss' ? 'Vault Boss' : 'Side-Vault'})
+                          </div>
+                          <div style={{ fontSize: 11, color: '#ccfbf1', marginTop: 1, lineHeight: 1.3 }}>
+                            {delveInfo.delveOutcome || 'Bonus loot claimed!'}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+                  const smashGold = 45 * tier;
+                  const smashEss = 30 * tier;
+                  const sneakGold = 28 * tier;
+                  const sneakEss = 15 * tier;
+                  return (
+                    <div className="delve-gambit-card">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: '#fef08a', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <Sparkles size={13} color="#fde047" />
+                          Rift Delve Gambit
+                        </span>
+                        <span className="badge" style={{ background: '#3b1c7a', color: '#e9d5ff', fontSize: 9.5, padding: '1px 6px' }}>
+                          1× per Rift
+                        </span>
+                      </div>
+                      <div className="delve-choices-grid">
+                        <button
+                          type="button"
+                          className="delve-choice-btn smash"
+                          disabled={busy}
+                          onClick={() => void onDelveRift(selectedRift.id, 'smash_boss')}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <img src={FX_SWORDS} alt="Smash Boss" className="pixel-art" style={{ width: 18, height: 18 }} />
+                            <span className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                              Smash Vault Boss
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 9.5, color: '#fef08a', fontWeight: 600 }}>
+                            +{smashGold}g · +{smashEss}e
+                          </div>
+                          <div style={{ fontSize: 9, color: '#e9d5ff', lineHeight: 1.25 }}>
+                            drand risk/reward · +Empowered Relic!
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          className="delve-choice-btn sneak"
+                          disabled={busy}
+                          onClick={() => void onDelveRift(selectedRift.id, 'sneak_vault')}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <img src={LOOT_CHEST_SPRITE} alt="Sneak Side-Vault" className="pixel-art" style={{ width: 18, height: 18 }} />
+                            <span className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#99f6e4' }}>
+                              Sneak Side-Vault
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 9.5, color: '#fef08a', fontWeight: 600 }}>
+                            +{sneakGold}g · +{sneakEss}e
+                          </div>
+                          <div style={{ fontSize: 9, color: '#ccfbf1', lineHeight: 1.25 }}>
+                            Zero casualties · +20s Rift Stability!
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div style={{ display: 'flex', gap: 6, marginTop: 9 }}>
                   {selectedRift.claimer === myAddress && (

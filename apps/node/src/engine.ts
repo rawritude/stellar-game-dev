@@ -38,6 +38,7 @@ import {
   type Warband,
 } from '@hex-and-dagger/game-core';
 import { isValidStellarAddress } from './auth.js';
+import { loadDeployedContracts } from './deployments.js';
 import { fetchLatestDrandPulse, getCachedDrandPulse } from './drand.js';
 import {
   preloadAllVkeys,
@@ -584,6 +585,7 @@ export class WorldEngine {
       bounties: this.bounties,
       recentEvents: this.events.slice(-40),
       recentProofs: this.proofs.slice(-25),
+      deployedContracts: loadDeployedContracts(),
       standards: {
         network: 'Stellar Protocol 25 / Soroban',
         tokenStandard: 'SEP-41',
@@ -924,6 +926,9 @@ export class WorldEngine {
       claimerThreatTier: 0,
       accumulatedEssence: 0,
       status: immediateOpen ? 'open' : 'telegraph',
+      delveChoice: null,
+      delveOutcome: null,
+      relicBonusBps: 0,
     };
 
     this.rifts.push(rift);
@@ -991,13 +996,17 @@ export class WorldEngine {
       deterministicByte(this.latestDrand.randomness, relicTokenId % 31) % RELIC_CATALOG.length;
     const spec = RELIC_CATALOG[rollIdx];
 
+    const relicBonusBps = rift.relicBonusBps ?? 0;
     const relic: RelicNFT = {
       tokenId: relicTokenId,
       owner: claimerAddress,
       kind: spec.kind,
       name: spec.name,
-      bonusText: spec.bonusText,
-      powerBonusBps: spec.powerBonusBps,
+      bonusText:
+        relicBonusBps > 0
+          ? `${spec.bonusText} (+${(relicBonusBps / 100).toFixed(1)}% Empowered)`
+          : spec.bonusText,
+      powerBonusBps: spec.powerBonusBps + relicBonusBps,
       mintedFromRiftId: rift.id,
       mintedAt: Date.now(),
     };
@@ -2406,6 +2415,106 @@ export class WorldEngine {
       goldBurst,
       essenceBurst,
       earlyExtract,
+      snapshot: this.getSnapshot(),
+    };
+  }
+
+  delveRift(body: {
+    address: string;
+    riftId: string;
+    choice: 'smash_boss' | 'sneak_vault';
+  }) {
+    const lord = this.getLord(body.address);
+    const rift = this.rifts.find((rf) => rf.id === body.riftId);
+    if (!rift) {
+      throw new ActionError(`Rift ${body.riftId} not found`, 404);
+    }
+    if (rift.status !== 'claimed') {
+      throw new ActionError(`Rift ${rift.id} is not claimed (status=${rift.status})`, 400);
+    }
+    if (rift.claimer !== lord.address) {
+      throw new ActionError('Only the current Rift claimer can delve this Rift', 403);
+    }
+    if (rift.delveChoice) {
+      throw new ActionError(
+        `Rift ${rift.id} has already been delved (${rift.delveChoice})`,
+        409,
+      );
+    }
+
+    const choice = body.choice;
+    if (choice !== 'smash_boss' && choice !== 'sneak_vault') {
+      throw new ActionError(
+        `Invalid delve choice "${String(choice)}": must be "smash_boss" or "sneak_vault"`,
+        400,
+      );
+    }
+
+    const tile = this.getTile(rift.q, rift.r);
+    const pulse = this.latestDrand;
+    const reserveUnits = tile.reserveUnits;
+    let success = true;
+    let rewardGold = 0;
+    let rewardEssence = 0;
+    let lostUnits = 0;
+    let outcome = '';
+
+    if (choice === 'smash_boss') {
+      const roll = deterministicByte(pulse.randomness, 11) / 255;
+      const threshold = reserveUnits >= rift.tier * 4 ? 0.78 : 0.58;
+      if (roll < threshold) {
+        success = true;
+        rewardGold = 45 * rift.tier;
+        rewardEssence = 30 * rift.tier;
+        rift.relicBonusBps = 350;
+        outcome = `Vault Boss Smashed! +${rewardGold}g +${rewardEssence}e & Empowered Relic!`;
+      } else {
+        success = false;
+        lostUnits = Math.min(2, Math.max(0, reserveUnits - 1));
+        tile.reserveUnits = Math.max(0, reserveUnits - lostUnits);
+        rewardGold = 15 * rift.tier;
+        rewardEssence = 12 * rift.tier;
+        outcome = `Boss bruised your squad (-${lostUnits} critters), looted +${rewardGold}g +${rewardEssence}e!`;
+      }
+    } else {
+      success = true;
+      lostUnits = 0;
+      rewardGold = 28 * rift.tier;
+      rewardEssence = 15 * rift.tier;
+      rift.collapsesAt += 20_000;
+      outcome = `Sneaky Side-Vault Heist! +${rewardGold}g +${rewardEssence}e & +20s Rift Stability!`;
+    }
+
+    lord.gold += rewardGold;
+    lord.essence += rewardEssence;
+    rift.delveChoice = choice;
+    rift.delveOutcome = outcome;
+
+    this.emit('rift_delved', `${lord.callsign}: ${outcome}`, {
+      riftId: rift.id,
+      q: rift.q,
+      r: rift.r,
+      claimer: lord.address,
+      choice,
+      success,
+      rewardGold,
+      rewardEssence,
+      lostUnits,
+      summary: outcome,
+      drandRound: pulse.round,
+    });
+
+    this.notify();
+
+    return {
+      ok: true,
+      rift,
+      outcome,
+      rewardGold,
+      rewardEssence,
+      lostUnits,
+      success,
+      drandRound: pulse.round,
       snapshot: this.getSnapshot(),
     };
   }

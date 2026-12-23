@@ -17,6 +17,7 @@ import {
   type SnarkjsVerifyingKey,
 } from '@hex-and-dagger/stellar-bridge';
 import { verifyOptionalStellarAuth } from './auth.js';
+import { loadDeployedContracts } from './deployments.js';
 import { ActionError, WorldEngine, type WorldEngineOptions } from './engine.js';
 import { loadVkey, type CircuitName } from './zk.js';
 
@@ -181,6 +182,8 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     engine.resolveBattle(body as Parameters<WorldEngine['resolveBattle']>[0]),
   'claim-rift-collapse': (engine, body) =>
     engine.claimRiftCollapse(body as Parameters<WorldEngine['claimRiftCollapse']>[0]),
+  'delve-rift': (engine, body) =>
+    engine.delveRift(body as Parameters<WorldEngine['delveRift']>[0]),
   'spawn-rift': (engine) => engine.spawnRiftNow(),
   'create-warband': (engine, body) =>
     engine.createWarband(body as Parameters<WorldEngine['createWarband']>[0]),
@@ -462,6 +465,15 @@ app.get(
     return { events: getRealmEngine(realmId).getEventsSince(since) };
   }),
 );
+
+app.get('/api/contracts', (_req, res) => {
+  const deployedContracts = loadDeployedContracts();
+  res.json({
+    ok: true,
+    deployed: deployedContracts !== null,
+    deployedContracts,
+  });
+});
 
 // ============================================================================
 // Stellar Standards Endpoints (SEP-50 v0.2.0 metadata + Soroban CAP-59/CAP-74)

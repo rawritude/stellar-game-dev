@@ -7,10 +7,13 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  Crosshair,
+  ExternalLink,
   Flame,
   Handshake,
   Radio,
   ScrollText,
+  ShieldCheck,
   Sparkles,
   Target,
   Trophy,
@@ -34,6 +37,44 @@ type ProofVerifyState = {
   error?: string;
 };
 
+interface DeployedContractsInfo {
+  network: string;
+  explorerBase: string;
+  deployedAt: string;
+  contracts: {
+    realm_gold: string;
+    realm_assets: string;
+    rift_oracle: string;
+    zk_veil: string;
+    realm_core: string;
+  };
+  verifications?: {
+    vkeysUploaded?: string[];
+    drandRound?: number;
+    drandTxHash?: string;
+    groth16VerifiedOnChain?: boolean;
+    groth16TxHash?: string;
+  };
+}
+
+const TESTNET_CONTRACT_META: Array<{
+  key: keyof DeployedContractsInfo['contracts'];
+  label: string;
+  standard: string;
+  color: string;
+}> = [
+  { key: 'realm_gold', label: 'realm_gold', standard: 'SEP-41', color: '#fde047' },
+  { key: 'realm_assets', label: 'realm_assets', standard: 'SEP-50', color: '#5eead4' },
+  { key: 'rift_oracle', label: 'rift_oracle', standard: 'CAP-59', color: '#7dd3fc' },
+  { key: 'zk_veil', label: 'zk_veil', standard: 'CAP-74/75', color: '#d8b4fe' },
+  { key: 'realm_core', label: 'realm_core', standard: 'Core', color: '#f9a8d4' },
+];
+
+function shortContractId(id: string): string {
+  if (!id || id.length <= 13) return id;
+  return `${id.slice(0, 6)}…${id.slice(-5)}`;
+}
+
 interface LeftSidebarTabsProps {
   snapshot: RealmSnapshot | null;
   myAddress: string | null;
@@ -41,6 +82,7 @@ interface LeftSidebarTabsProps {
   nowMs: number;
   busy: boolean;
   onFocusTile: (q: number, r: number) => void;
+  onFocusLord?: (address: string) => void;
   onSpawnRift: () => Promise<void>;
   onCreateWarband: (name: string) => Promise<void>;
   onJoinWarband: (warbandId: string) => Promise<void>;
@@ -62,6 +104,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   nowMs,
   busy,
   onFocusTile,
+  onFocusLord,
   onSpawnRift,
   onCreateWarband,
   onJoinWarband,
@@ -292,19 +335,25 @@ await agent.claimStronghold(4, 4);`;
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                   {sortedLords.slice(0, 7).map((lord, idx) => {
                     const isMe = lord.address === myAddress;
-                    const deedsCount = snapshot?.tiles.filter((t) => t.owner === lord.address).length ?? 0;
+                    const ownedTiles = snapshot?.tiles.filter((t) => t.owner === lord.address) ?? [];
+                    const deedsCount = ownedTiles.length;
+                    const primaryTile = ownedTiles.find((t) => t.isStronghold) ?? ownedTiles[0] ?? null;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={lord.address}
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          padding: '5px 7px',
-                          borderRadius: 8,
-                          background: isMe ? 'rgba(45,212,191,0.16)' : 'rgba(12,9,28,0.55)',
-                          fontSize: 11.5,
-                          gap: 6,
+                        className={`leaderboard-row ${isMe ? 'is-me' : ''}`}
+                        title={
+                          primaryTile
+                            ? `Focus ${lord.callsign}'s Keep at (${primaryTile.q},${primaryTile.r})`
+                            : `${lord.callsign} has no Keep yet`
+                        }
+                        onClick={() => {
+                          if (onFocusLord) {
+                            onFocusLord(lord.address);
+                          } else if (primaryTile) {
+                            onFocusTile(primaryTile.q, primaryTile.r);
+                          }
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
@@ -335,10 +384,17 @@ await agent.claimStronghold(4, 4);`;
                             <img src={BADGE_OATHBREAKER} alt="Oathbreaker" title="Oathbreaker — broke a staked treaty!" className="badge-sprite" />
                           )}
                         </div>
-                        <span className="mono" style={{ fontSize: 11, color: '#f9a8d4', flexShrink: 0 }}>
-                          {Math.floor(lord.essence)}E · {deedsCount}T
-                        </span>
-                      </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                          {primaryTile && (
+                            <span className="leaderboard-focus-hint">
+                              <Crosshair size={10} /> Focus
+                            </span>
+                          )}
+                          <span className="mono" style={{ fontSize: 11, color: '#f9a8d4' }}>
+                            {Math.floor(lord.essence)}E · {deedsCount}T
+                          </span>
+                        </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -615,6 +671,162 @@ await agent.claimStronghold(4, 4);`;
                 </span>
               </div>
             </div>
+
+            {/* Live on Stellar Testnet Contract Links */}
+            {(() => {
+              const deployed = (
+                snapshot as (RealmSnapshot & { deployedContracts?: DeployedContractsInfo | null }) | null
+              )?.deployedContracts;
+              if (!deployed || !deployed.contracts) return null;
+              const explorerBase = (
+                deployed.explorerBase || 'https://stellar.expert/explorer/testnet'
+              ).replace(/\/$/, '');
+              const v = deployed.verifications;
+              return (
+                <div
+                  className="game-card"
+                  style={{
+                    padding: 11,
+                    borderColor: '#2dd4bf',
+                    background:
+                      'linear-gradient(135deg, rgba(20, 184, 166, 0.14) 0%, rgba(21, 17, 44, 0.92) 72%)',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                      marginBottom: 7,
+                    }}
+                  >
+                    <span
+                      className="font-display"
+                      style={{
+                        fontSize: 13.5,
+                        fontWeight: 700,
+                        color: '#5eead4',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                      }}
+                    >
+                      <ShieldCheck size={14} color="#5eead4" />
+                      Live on Stellar Testnet
+                    </span>
+                    <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 9.5, padding: '1px 6px' }}>
+                      {deployed.network || 'testnet'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {TESTNET_CONTRACT_META.map((meta) => {
+                      const cid = deployed.contracts[meta.key];
+                      if (!cid) return null;
+                      const copyKey = `contract-${meta.key}`;
+                      return (
+                        <div key={meta.key} className="testnet-contract-row">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <span
+                              className="mono"
+                              style={{ fontSize: 10.5, fontWeight: 700, color: meta.color }}
+                            >
+                              {meta.label}
+                            </span>
+                            <span
+                              className="badge"
+                              style={{
+                                background: 'rgba(14,10,32,0.85)',
+                                color: '#cbd5e1',
+                                fontSize: 8.5,
+                                padding: '0 5px',
+                                borderColor: 'rgba(255,255,255,0.12)',
+                              }}
+                            >
+                              {meta.standard}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                            <a
+                              href={`${explorerBase}/contract/${cid}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mono testnet-contract-link"
+                              title={`Inspect ${meta.label} (${cid}) on Stellar Expert`}
+                            >
+                              <span>{shortContractId(cid)}</span>
+                              <ExternalLink size={10} />
+                            </a>
+                            <button
+                              type="button"
+                              className="btn-chunky btn-slate btn-sm"
+                              style={{ padding: '2px 5px', borderRadius: 6 }}
+                              title={`Copy ${meta.label} contract ID`}
+                              onClick={() => copySnippet(copyKey, cid)}
+                            >
+                              {copiedId === copyKey ? <Check size={10} color="#6ee7b7" /> : <Copy size={10} />}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {(v?.groth16VerifiedOnChain || typeof v?.drandRound === 'number') && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 8 }}>
+                      {v?.groth16VerifiedOnChain &&
+                        (v.groth16TxHash ? (
+                          <a
+                            href={`${explorerBase}/tx/${v.groth16TxHash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="testnet-verify-badge"
+                            style={{ background: '#065f46', color: '#6ee7b7' }}
+                            title="View BN254 Groth16 verification transaction on Stellar Expert"
+                          >
+                            <Check size={11} strokeWidth={3} />
+                            <span>BN254 Groth16 Verified On-Chain</span>
+                            <ExternalLink size={9.5} />
+                          </a>
+                        ) : (
+                          <span
+                            className="testnet-verify-badge"
+                            style={{ background: '#065f46', color: '#6ee7b7' }}
+                          >
+                            <Check size={11} strokeWidth={3} />
+                            <span>BN254 Groth16 Verified On-Chain</span>
+                          </span>
+                        ))}
+
+                      {typeof v?.drandRound === 'number' &&
+                        (v.drandTxHash ? (
+                          <a
+                            href={`${explorerBase}/tx/${v.drandTxHash}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="testnet-verify-badge"
+                            style={{ background: '#075985', color: '#bae6fd' }}
+                            title="View drand BLS12-381 verification transaction on Stellar Expert"
+                          >
+                            <Check size={11} strokeWidth={3} />
+                            <span>drand BLS12-381 Round #{v.drandRound}</span>
+                            <ExternalLink size={9.5} />
+                          </a>
+                        ) : (
+                          <span
+                            className="testnet-verify-badge"
+                            style={{ background: '#075985', color: '#bae6fd' }}
+                          >
+                            <Check size={11} strokeWidth={3} />
+                            <span>drand BLS12-381 Round #{v.drandRound}</span>
+                          </span>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Live drand Beacon Inspector */}
             <div className="game-card" style={{ padding: 11 }}>

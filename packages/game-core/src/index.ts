@@ -160,6 +160,9 @@ export interface RiftDungeon {
   claimerThreatTier: number;
   accumulatedEssence: number;
   status: 'telegraph' | 'open' | 'claimed' | 'collapsed';
+  delveChoice?: 'smash_boss' | 'sneak_vault' | null;
+  delveOutcome?: string | null;
+  relicBonusBps?: number;
 }
 
 export interface StealthMarch {
@@ -307,6 +310,26 @@ export interface RealmSummary {
   activeRiftCount: number;
 }
 
+export interface DeployedContractsInfo {
+  network: string;
+  explorerBase: string;
+  deployedAt: string;
+  contracts: {
+    realm_gold: string;
+    realm_assets: string;
+    rift_oracle: string;
+    zk_veil: string;
+    realm_core: string;
+  };
+  verifications?: {
+    vkeysUploaded?: string[];
+    drandRound?: number;
+    drandTxHash?: string;
+    groth16VerifiedOnChain?: boolean;
+    groth16TxHash?: string;
+  };
+}
+
 export interface RealmSnapshot {
   realmId: number;
   name: string;
@@ -329,6 +352,7 @@ export interface RealmSnapshot {
   bounties: Bounty[];
   recentEvents: GameEvent[];
   recentProofs: ProofReceipt[];
+  deployedContracts?: DeployedContractsInfo | null;
   standards: {
     network: string;
     tokenStandard: 'SEP-41';

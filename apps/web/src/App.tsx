@@ -402,6 +402,19 @@ export function App() {
     setFocusRequest({ q, r, nonce: Date.now() });
   };
 
+  const handleFocusLord = (address: string) => {
+    if (!snapshot) return;
+    const stronghold =
+      snapshot.tiles.find((t) => t.owner === address && t.isStronghold) ||
+      snapshot.tiles.find((t) => t.owner === address);
+    if (stronghold) {
+      handleFocusTile(stronghold.q, stronghold.r);
+    } else {
+      const lordName = snapshot.lords[address]?.callsign || 'Lord';
+      pushToast('info', `${lordName} has not claimed a Keep yet.`);
+    }
+  };
+
   const handleQuickTargetTile = (targetQ: number, targetR: number) => {
     if (!snapshot || !wallet) return;
     const myTiles = snapshot.tiles.filter((t) => t.owner === wallet.address);
@@ -858,6 +871,33 @@ export function App() {
     }
   };
 
+  const handleDelveRift = async (riftId: string, choice: 'smash_boss' | 'sneak_vault') => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.delveRift({
+        address: activeWallet.address,
+        riftId,
+        choice,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      const outcome = typeof res.outcome === 'string' ? res.outcome : 'Rift Delve complete!';
+      if (choice === 'smash_boss' && res.success === false) {
+        sound.play('alert');
+        pushToast('info', outcome);
+      } else {
+        sound.play('loot');
+        pushToast('success', outcome);
+      }
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Rift Delve failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSpawnRift = async () => {
     setBusy(true);
     try {
@@ -1223,6 +1263,7 @@ export function App() {
         nowMs={nowMs}
         busy={busy}
         onFocusTile={handleFocusTile}
+        onFocusLord={handleFocusLord}
         onSpawnRift={handleSpawnRift}
         onCreateWarband={handleCreateWarband}
         onJoinWarband={handleJoinWarband}
@@ -1259,6 +1300,7 @@ export function App() {
         onRevealMarch={handleRevealMarch}
         onResolveBattle={handleResolveBattle}
         onClaimRiftCollapse={handleClaimRiftCollapse}
+        onDelveRift={handleDelveRift}
         onEquipRelic={handleEquipRelic}
       />
 

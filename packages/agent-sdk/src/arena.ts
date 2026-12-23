@@ -175,6 +175,7 @@ interface ArenaStats {
   totalProofs: number;
   tilesCaptured: number;
   riftsClaimed: number;
+  riftsDelved: number;
   riftsExtracted: number;
   scoutsSent: number;
   scoutsAnswered: number;
@@ -198,6 +199,7 @@ export async function runArena(config: ArenaConfig): Promise<void> {
     totalProofs: 0,
     tilesCaptured: 0,
     riftsClaimed: 0,
+    riftsDelved: 0,
     riftsExtracted: 0,
     scoutsSent: 0,
     scoutsAnswered: 0,
@@ -350,8 +352,22 @@ export async function runArena(config: ArenaConfig): Promise<void> {
           }
         }
 
-        // 2. Extract any claimed Rift that has reached collapse
+        // 2. Delve any claimed Rift not yet delved, and extract once ready
         for (const rift of myRifts) {
+          if (!rift.delveChoice) {
+            const riftTile = realm.tiles.find((t) => t.q === rift.q && t.r === rift.r);
+            const choice: 'smash_boss' | 'sneak_vault' =
+              (riftTile?.reserveUnits ?? 0) >= rift.tier * 4 ? 'smash_boss' : 'sneak_vault';
+            try {
+              const delve = await slot.agent.delveRift(rift.id, choice);
+              stats.riftsDelved += 1;
+              console.log(
+                `  [Delve!]   ${slot.entry.callsign} (${choice}) @ "${rift.name}" -> ${delve.outcome}`,
+              );
+            } catch {
+              // Already delved or race — ignore
+            }
+          }
           if (now >= rift.collapsesAt) {
             try {
               const ext = await slot.agent.claimRiftCollapse(rift.id);
@@ -633,7 +649,7 @@ export async function runArena(config: ArenaConfig): Promise<void> {
         `scout=${stats.proofsByCircuit.scout_response})`,
     );
     console.log(
-      `  Tiles Captured: ${stats.tilesCaptured} | Rifts Claimed: ${stats.riftsClaimed} | Rifts Extracted: ${stats.riftsExtracted}`,
+      `  Tiles Captured: ${stats.tilesCaptured} | Rifts Claimed: ${stats.riftsClaimed} | Rifts Delved: ${stats.riftsDelved} | Rifts Extracted: ${stats.riftsExtracted}`,
     );
     console.log(
       `  Scouts Sent/Answered: ${stats.scoutsSent}/${stats.scoutsAnswered} | ` +

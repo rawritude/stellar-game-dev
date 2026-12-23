@@ -154,6 +154,27 @@ pnpm playtest:agents
 
 ---
 
+## Live on Stellar Testnet
+
+All 5 Soroban smart contracts (Protocol 30) are deployed live on **Stellar Testnet**, with all 3 real Circom BN254 Groth16 verification keys uploaded and both **CAP-59 BLS12-381 `drand`** and **CAP-74 BN254 Groth16** pairings verified on-chain. Full manifest: [`deployments/testnet.json`](deployments/testnet.json).
+
+| Contract | Standard / Role | Contract ID | Explorer |
+| :--- | :--- | :--- | :--- |
+| **`realm_gold`** | SEP-41 RealmGold (`GLD`, zero-contention) | `CB5Q6RVH5LFNOARNQSMUWUFJRWEKN6X2Z5B4LESQESZEUGHWIRWOS5WK` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CB5Q6RVH5LFNOARNQSMUWUFJRWEKN6X2Z5B4LESQESZEUGHWIRWOS5WK) |
+| **`realm_assets`** | SEP-50 Land Deeds & Relics (`HXD`, dynamic NFTs) | `CDAJ76EJB2N6L4SMHR5KRBXVY2Q7WL5WW4CSPMJU66MCQBTYB2KGKDI7` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CDAJ76EJB2N6L4SMHR5KRBXVY2Q7WL5WW4CSPMJU66MCQBTYB2KGKDI7) |
+| **`rift_oracle`** | CAP-59 BLS12-381 `drand-quicknet` Verifier | `CBS3J6V5PCH46IOCNSFFMQP72YHYUTPJ42KWL2YIK2C567GN5WTKPHVV` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CBS3J6V5PCH46IOCNSFFMQP72YHYUTPJ42KWL2YIK2C567GN5WTKPHVV) |
+| **`zk_veil`** | CAP-74 BN254 Groth16 + CAP-75 Poseidon Verifier | `CAW3SSR4ZC3QTVFKKHGCVMHDI6VBTI5V4CXDDLDWIFMNOHMDX2ZM2QA6` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CAW3SSR4ZC3QTVFKKHGCVMHDI6VBTI5V4CXDDLDWIFMNOHMDX2ZM2QA6) |
+| **`realm_core`** | 16×16 Zero-Contention Conquest Engine | `CDXJMMXRZ4J3HVI6GLC4AJJCFYFQQC6HUKU2RR2DXZRF7IFO2WYUX7AC` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CDXJMMXRZ4J3HVI6GLC4AJJCFYFQQC6HUKU2RR2DXZRF7IFO2WYUX7AC) |
+
+### Verified On-Chain Transactions
+
+- **Shard I Initialized (`realm_core::init_realm`):** [`fcc847a5...9432`](https://stellar.expert/explorer/testnet/tx/fcc847a5836311c3e90cc3c415e3c9cff069ece7e2eef0e176d06896051e9432)
+- **Live `drand-quicknet` BLS12-381 Pulse (`rift_oracle::submit_drand_pulse`, round `35064638`):** [`fa67881b...63d5`](https://stellar.expert/explorer/testnet/tx/fa67881b5f25ed25ec7a6b99ab584e5bbf909046f9671d2e780b593fb3de63d5)
+- **Live Circom BN254 Groth16 Proof (`zk_veil::verify_proof`, `garrison_commit` → `true`):** [`eee68a3d...ec23`](https://stellar.expert/explorer/testnet/tx/eee68a3db057b251cafe913f3ae9ca2eb27260a7e178a681d2c226c8e102ec23)
+- **Verification Keys Uploaded (`zk_veil::set_vk`):** `garrison_commit`, `scout_response`, `stealth_march`
+
+---
+
 ## Stellar Futurenet / Project Thruput Preview
 
 HEX & DAGGER's zero-contention per-entity storage, `Temporary` storage auto-expiry, and telegraph windows are engineered to pair with Stellar's Meridian 2026 **Project Thruput** preview (capacity-by-holding fair queues, anti-starvation, and optimistic parallel execution on Futurenet). Testnet/Mainnet (Protocol 28–30) remains the production target until Thruput reaches Mainnet. See **[`docs/PROJECT_THRUPUT.md`](docs/PROJECT_THRUPUT.md)** for architecture details.

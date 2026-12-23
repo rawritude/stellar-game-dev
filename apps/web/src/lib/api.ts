@@ -366,6 +366,12 @@ export const realmApi = {
   claimRiftCollapse: (payload: { address: string; riftId: string }) =>
     postAction('/api/action/claim-rift-collapse', payload),
 
+  delveRift: (payload: {
+    address: string;
+    riftId: string;
+    choice: 'smash_boss' | 'sneak_vault';
+  }) => postAction('/api/action/delve-rift', payload),
+
   spawnRift: (payload: { address?: string }) => postAction('/api/action/spawn-rift', payload),
 
   createWarband: (payload: { address: string; name: string }) =>
