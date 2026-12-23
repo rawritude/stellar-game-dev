@@ -1,6 +1,6 @@
 use soroban_sdk::{contracterror, contractevent, contracttype, Address, BytesN, Symbol};
 
-pub const GRID_SIZE: u32 = 10;
+pub const GRID_SIZE: u32 = 16;
 
 /// Structure kinds for `upgrade_structure`.
 pub const STRUCT_KEEP: u32 = 0;

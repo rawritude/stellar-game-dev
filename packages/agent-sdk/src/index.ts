@@ -14,6 +14,7 @@ import {
   type LordProfile,
   type ProofReceipt,
   type RealmSnapshot,
+  type RealmSummary,
   type RecruitOrder,
   type RelicNFT,
   type RiftDungeon,
@@ -53,6 +54,7 @@ export interface MarchWitness {
 
 export interface HexDaggerAgentOptions {
   nodeUrl?: string;
+  realmId?: number;
   secretKey?: string;
   callsign?: string;
   color?: string;
@@ -75,6 +77,7 @@ export class HexDaggerAgent {
   readonly keypair: Keypair;
   readonly address: string;
   readonly nodeUrl: string;
+  readonly realmId: number;
   readonly callsign: string;
   readonly color?: string;
   readonly isAgent: boolean;
@@ -90,6 +93,7 @@ export class HexDaggerAgent {
     this.keypair = opts.secretKey ? Keypair.fromSecret(opts.secretKey) : Keypair.random();
     this.address = this.keypair.publicKey();
     this.nodeUrl = (opts.nodeUrl ?? 'http://localhost:3001').replace(/\/+$/, '');
+    this.realmId = opts.realmId ?? 1;
     this.callsign = opts.callsign ?? `Agent-${this.address.slice(0, 6)}`;
     this.color = opts.color;
     this.isAgent = opts.isAgent ?? true;
@@ -141,7 +145,7 @@ export class HexDaggerAgent {
   }
 
   private async postAction<T>(action: string, body: Record<string, unknown>): Promise<T> {
-    const fullBody = { address: this.address, ...body };
+    const fullBody = { realmId: this.realmId, address: this.address, ...body };
     const res = await fetch(`${this.nodeUrl}/api/action/${action}`, {
       method: 'POST',
       headers: this.signHeaders(fullBody),
@@ -163,42 +167,88 @@ export class HexDaggerAgent {
   async getHealth(): Promise<{
     ok: boolean;
     realmId: number;
+    realmCount?: number;
     serverTime: number;
     latestDrand: RealmSnapshot['latestDrand'];
   }> {
     return this.getJson('/api/health');
   }
 
-  async getRealm(): Promise<RealmSnapshot> {
-    return this.getJson('/api/realm');
+  async listRealms(): Promise<RealmSummary[]> {
+    const res = await this.getJson<{ realms: RealmSummary[] }>('/api/realms');
+    return res.realms;
   }
 
-  async getEvents(since = 0): Promise<GameEvent[]> {
-    const res = await this.getJson<{ events: GameEvent[] }>(`/api/events?since=${since}`);
+  async spawnRealm(opts?: {
+    name?: string;
+    highStakes?: boolean;
+  }): Promise<{ ok: true; realm: RealmSummary; realms: RealmSummary[] }> {
+    const res = await fetch(`${this.nodeUrl}/api/realms/spawn`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts ?? {}),
+    });
+    const data = (await res.json()) as Record<string, unknown>;
+    if (!res.ok || data.ok === false) {
+      throw new Error(
+        `POST /api/realms/spawn failed (${res.status}): ${String(data.error ?? res.statusText)}`,
+      );
+    }
+    return data as { ok: true; realm: RealmSummary; realms: RealmSummary[] };
+  }
+
+  async getRealm(realmId = this.realmId): Promise<RealmSnapshot> {
+    return this.getJson(`/api/realm?realmId=${realmId}`);
+  }
+
+  async getEvents(since = 0, realmId = this.realmId): Promise<GameEvent[]> {
+    const res = await this.getJson<{ events: GameEvent[] }>(
+      `/api/events?realmId=${realmId}&since=${since}`,
+    );
     return res.events;
   }
 
   /**
-   * Streams live snapshots over WebSocket and delivers new GameEvents in order.
+   * Streams live snapshots over WebSocket for this agent's realmId and delivers new GameEvents in order.
    * Returns a stop() cleanup function.
    */
   watchEvents(
     onEvent: (event: GameEvent, snapshot: RealmSnapshot) => void,
     onSnapshot?: (snapshot: RealmSnapshot) => void,
+    onRealms?: (realms: RealmSummary[]) => void,
   ): () => void {
     const wsUrl = this.nodeUrl.replace(/^http/, 'ws') + '/ws';
     const ws = new WebSocket(wsUrl);
     let lastEventId = 0;
 
+    ws.on('open', () => {
+      if (this.realmId !== 1) {
+        ws.send(JSON.stringify({ type: 'subscribe', realmId: this.realmId }));
+      }
+    });
+
     ws.on('message', (raw) => {
       try {
-        const msg = JSON.parse(raw.toString()) as { type: string; data: RealmSnapshot };
-        if (msg.type === 'snapshot' && msg.data) {
-          onSnapshot?.(msg.data);
-          for (const evt of msg.data.recentEvents) {
+        const msg = JSON.parse(raw.toString()) as {
+          type: string;
+          realmId?: number;
+          data: unknown;
+        };
+        if (msg.type === 'realms' && Array.isArray(msg.data)) {
+          onRealms?.(msg.data as RealmSummary[]);
+          return;
+        }
+        if (
+          msg.type === 'snapshot' &&
+          msg.data &&
+          (msg.realmId === undefined || msg.realmId === this.realmId)
+        ) {
+          const snap = msg.data as RealmSnapshot;
+          onSnapshot?.(snap);
+          for (const evt of snap.recentEvents) {
             if (evt.id > lastEventId) {
               lastEventId = evt.id;
-              onEvent(evt, msg.data);
+              onEvent(evt, snap);
             }
           }
         }
@@ -531,6 +581,9 @@ export class HexDaggerAgent {
     combat?: Record<string, unknown>;
     rift?: RiftDungeon;
     tile?: TileState;
+    reinforced?: boolean;
+    addedUnits?: number;
+    newReserve?: number;
     awaitingDefenderReveal?: boolean;
     brokenTreaties?: StakedTreaty[];
     snapshot: RealmSnapshot;

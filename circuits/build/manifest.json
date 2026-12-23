@@ -2,7 +2,7 @@
   "protocol": "groth16",
   "curve": "bn128",
   "ptauPower": 12,
-  "builtAt": "2026-12-22T23:05:15.380Z",
+  "builtAt": "2026-12-23T01:12:21.413Z",
   "circuits": {
     "garrison_commit": {
       "wires": 1103,
@@ -25,14 +25,14 @@
       "linearConstraints": 628
     },
     "stealth_march": {
-      "wires": 1282,
-      "constraints": 1298,
+      "wires": 1258,
+      "constraints": 1266,
       "privateInputs": 7,
       "publicInputs": 4,
       "outputs": 2,
-      "labels": 2049,
-      "nonLinearConstraints": 550,
-      "linearConstraints": 748
+      "labels": 2013,
+      "nonLinearConstraints": 530,
+      "linearConstraints": 736
     }
   }
 }

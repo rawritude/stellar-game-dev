@@ -48,14 +48,17 @@ interface HexAtlasCanvasProps {
   onPickTarget?: (q: number, r: number) => void;
   focusRequest: { q: number; r: number; nonce: number } | null;
   onBattleReport?: (report: BattleReportPayload) => void;
+  leftCollapsed?: boolean;
 }
 
 const HEX_SIZE = 48;
 const SQRT3 = Math.sqrt(3);
+const MIN_ZOOM = 0.24;
+const MAX_ZOOM = 2.15;
 
 /**
- * Balanced odd-r offset projection so the 10x10 logical grid (q,r in [0..9]x[0..9])
- * renders as a crisp, centered rectangular hex island archipelago.
+ * Balanced odd-r offset projection so any N×N logical grid (10×10, 16×16, etc.)
+ * renders as a crisp, centered rectangular hex continent archipelago.
  */
 function axialToPixel(q: number, r: number): { x: number; y: number } {
   return {
@@ -65,7 +68,7 @@ function axialToPixel(q: number, r: number): { x: number; y: number } {
 }
 
 /** Visual odd-r hex neighbors (used for connected domain road links so lines never cross faces). */
-function oddRNeighbors(q: number, r: number, gridSize = 10): Array<{ q: number; r: number }> {
+function oddRNeighbors(q: number, r: number, gridSize = 16): Array<{ q: number; r: number }> {
   const dirs =
     r % 2 === 1
       ? [
@@ -132,11 +135,47 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-// Compute exact geometric center of the 10x10 odd-r offset rectangular grid
-function getBoardCenter(gridSize = 10) {
+// Compute exact world-space bounding box of any N×N odd-r rectangular hex continent
+function getBoardBounds(gridSize = 16) {
+  const minX = -HEX_SIZE * SQRT3 * 0.5 - 16;
+  const maxX = HEX_SIZE * SQRT3 * gridSize + 16;
+  const minY = -HEX_SIZE - 16;
+  const maxY = HEX_SIZE * (1.5 * (gridSize - 1) + 1) + 22;
+  return {
+    minX,
+    maxX,
+    minY,
+    maxY,
+    width: Math.max(100, maxX - minX),
+    height: Math.max(100, maxY - minY),
+  };
+}
+
+// Compute exact geometric center of any N×N odd-r offset rectangular grid
+function getBoardCenter(gridSize = 16) {
   const maxX = HEX_SIZE * SQRT3 * (gridSize - 0.5);
   const maxY = HEX_SIZE * 1.5 * (gridSize - 1);
   return { x: maxX / 2, y: maxY / 2 };
+}
+
+type TargetKind = 'reinforce' | 'rift' | 'conquer';
+
+function classifyTargetTile(
+  tile: TileState,
+  rift: RiftDungeon | undefined,
+  snap: RealmSnapshot,
+  myAddr: string | null,
+): TargetKind {
+  const myLord = myAddr ? snap.lords[myAddr] : null;
+  const tileOwnerLord = tile.owner ? snap.lords[tile.owner] : null;
+  const isMyTile = Boolean(myAddr && tile.owner === myAddr);
+  const isWarbandAlly = Boolean(
+    myLord?.warbandId && tileOwnerLord?.warbandId && myLord.warbandId === tileOwnerLord.warbandId,
+  );
+  const isMyClaimedRift = Boolean(myAddr && rift && rift.status === 'claimed' && rift.claimer === myAddr);
+  if (isMyTile || isWarbandAlly || isMyClaimedRift) return 'reinforce';
+  if (rift && rift.status !== 'collapsed') return 'rift';
+  return 'conquer';
 }
 
 export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
@@ -149,14 +188,19 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   onPickTarget,
   focusRequest,
   onBattleReport,
+  leftCollapsed = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const minimapDragRef = useRef(false);
+  const lastBoardKeyRef = useRef<string | null>(null);
+  const reinforceRingsRef = useRef<Array<{ x: number; y: number; bornAt: number }>>([]);
 
   // Camera state in ref for 60fps silky-smooth animation without React re-renders
   const camRef = useRef({
     x: 0,
     y: 0,
-    zoom: 0.92,
+    zoom: 0.72,
     initialized: false,
   });
 
@@ -177,7 +221,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     rift?: RiftDungeon;
   } | null>(null);
 
-  // Preload all 36 crisp transparent 16-bit pixel sprites once
+  // Preload all crisp transparent 16-bit pixel sprites once
   const imagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const juiceRef = useRef<JuiceEngine | null>(null);
   if (!juiceRef.current) {
@@ -204,6 +248,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     if (events.length === 0) return;
 
     const maxId = events.reduce((acc, ev) => (ev.id > acc ? ev.id : acc), -1);
+    // Reset cursor when switching shards so old events from the new shard don't burst at once
+    const boardKey = `${snapshot.realmId ?? 1}:${snapshot.gridSize}`;
+    if (lastBoardKeyRef.current !== boardKey) {
+      lastBoardKeyRef.current = boardKey;
+      lastEventIdRef.current = maxId;
+      return;
+    }
+
     // Seed cursor on first load so historical events don't blast bursts/audio
     if (lastEventIdRef.current < 0) {
       lastEventIdRef.current = maxId;
@@ -220,6 +272,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
     const resolveEventWorldPos = (ev: GameEvent): { x: number; y: number } => {
       const p = ev.payload ?? {};
+      if (typeof p.targetQ === 'number' && typeof p.targetR === 'number') {
+        return axialToPixel(p.targetQ, p.targetR);
+      }
       if (typeof p.q === 'number' && typeof p.r === 'number') {
         return axialToPixel(p.q, p.r);
       }
@@ -303,11 +358,22 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           juice.triggerShake(5.5, 280);
           sound.playMarchLaunch();
           break;
-        case 'march_reinforced':
-          juice.spawnBurst(wx, wy, 'confetti', 12);
-          juice.spawnPopup(wx, wy - 24, 'REINFORCED!', '#5eead4', { size: 10 });
+        case 'troops_reinforced':
+        case 'march_reinforced': {
+          const added = typeof p.addedUnits === 'number' ? p.addedUnits : null;
+          juice.spawnBurst(wx, wy, 'confetti', 18);
+          juice.spawnBurst(wx, wy, 'zk', 8);
+          reinforceRingsRef.current.push({ x: wx, y: wy, bornAt: performance.now() });
+          juice.spawnPopup(
+            wx,
+            wy - 28,
+            added !== null ? `+${added} TROOPS!` : 'REINFORCED!',
+            '#34d399',
+            { size: 11.5 },
+          );
           sound.playRecruit();
           break;
+        }
         case 'battle_resolved':
         case 'pvp_battle_resolved':
         case 'neutral_battle_resolved':
@@ -422,6 +488,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     selectedCoord,
     targetingFrom,
     targetingMaxRange,
+    leftCollapsed,
   });
   stateRef.current = {
     snapshot,
@@ -429,22 +496,34 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     selectedCoord,
     targetingFrom,
     targetingMaxRange,
+    leftCollapsed,
   };
 
   const resetCamera = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const gridSize = stateRef.current.snapshot?.gridSize ?? 10;
+    const gridSize = stateRef.current.snapshot?.gridSize ?? 16;
+    const bounds = getBoardBounds(gridSize);
     const center = getBoardCenter(gridSize);
-    // Odd-r 10x10 island bounds are ~880px wide x ~740px tall; fit cleanly between sidebars when desktop-sized
-    const sideReserve = rect.width >= 1180 ? 740 : rect.width >= 900 ? 640 : 80;
-    const availW = Math.max(360, rect.width - sideReserve);
-    const availH = Math.max(320, rect.height - 190);
-    const fitZoom = Math.min(1.08, Math.max(0.46, Math.min(availW / 910, availH / 760)));
+    const leftReserve = stateRef.current.leftCollapsed
+      ? 24
+      : rect.width >= 1180
+        ? 352
+        : rect.width >= 900
+          ? 312
+          : 16;
+    const rightReserve = rect.width >= 1180 ? 387 : rect.width >= 900 ? 342 : 16;
+    const topReserve = 88;
+    const bottomReserve = 84;
+    const availW = Math.max(300, rect.width - leftReserve - rightReserve - 16);
+    const availH = Math.max(260, rect.height - topReserve - bottomReserve);
+    const fitZoom = Math.min(1.06, Math.max(MIN_ZOOM, Math.min(availW / bounds.width, availH / bounds.height)));
+    const centerScreenX = leftReserve + (rect.width - leftReserve - rightReserve) / 2;
+    const centerScreenY = topReserve + (rect.height - topReserve - bottomReserve) / 2;
     camRef.current = {
-      x: rect.width / 2 - center.x * fitZoom + (rect.width >= 1180 ? -16 : 0),
-      y: rect.height / 2 - center.y * fitZoom + 14,
+      x: centerScreenX - center.x * fitZoom,
+      y: centerScreenY - center.y * fitZoom,
       zoom: fitZoom,
       initialized: true,
     };
@@ -455,18 +534,72 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const p = axialToPixel(q, r);
-    const z = targetZoom ?? Math.max(camRef.current.zoom, 1.08);
+    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetZoom ?? Math.max(camRef.current.zoom, 1.08)));
+    const leftReserve = stateRef.current.leftCollapsed
+      ? 24
+      : rect.width >= 1180
+        ? 352
+        : rect.width >= 900
+          ? 312
+          : 16;
+    const rightReserve = rect.width >= 1180 ? 387 : rect.width >= 900 ? 342 : 16;
+    const centerScreenX = rect.width >= 900 ? leftReserve + (rect.width - leftReserve - rightReserve) / 2 : rect.width / 2;
     camRef.current = {
-      x: rect.width / 2 - p.x * z,
-      y: rect.height / 2 - p.y * z + 18,
+      x: centerScreenX - p.x * z,
+      y: rect.height / 2 - p.y * z + 10,
       zoom: z,
       initialized: true,
     };
   };
 
+  const panFromMinimap = (clientX: number, clientY: number) => {
+    const mm = minimapCanvasRef.current;
+    const main = canvasRef.current;
+    const snap = stateRef.current.snapshot;
+    if (!mm || !main || !snap) return;
+    const mmRect = mm.getBoundingClientRect();
+    const mainRect = main.getBoundingClientRect();
+    const bounds = getBoardBounds(snap.gridSize);
+    const pad = 6;
+    const innerW = Math.max(1, mmRect.width - pad * 2);
+    const innerH = Math.max(1, mmRect.height - pad * 2);
+    const scale = Math.min(innerW / bounds.width, innerH / bounds.height);
+    const offX = (mmRect.width - bounds.width * scale) / 2;
+    const offY = (mmRect.height - bounds.height * scale) / 2;
+
+    const mx = clientX - mmRect.left;
+    const my = clientY - mmRect.top;
+    const wx = Math.max(bounds.minX, Math.min(bounds.maxX, (mx - offX) / scale + bounds.minX));
+    const wy = Math.max(bounds.minY, Math.min(bounds.maxY, (my - offY) / scale + bounds.minY));
+
+    const leftReserve = stateRef.current.leftCollapsed
+      ? 24
+      : mainRect.width >= 1180
+        ? 352
+        : mainRect.width >= 900
+          ? 312
+          : 16;
+    const rightReserve = mainRect.width >= 1180 ? 387 : mainRect.width >= 900 ? 342 : 16;
+    const centerScreenX = mainRect.width >= 900 ? leftReserve + (mainRect.width - leftReserve - rightReserve) / 2 : mainRect.width / 2;
+    const z = camRef.current.zoom;
+    camRef.current = {
+      x: centerScreenX - wx * z,
+      y: mainRect.height / 2 - wy * z + 10,
+      zoom: z,
+      initialized: true,
+    };
+  };
+
+  // Auto-refit camera cleanly whenever shard or gridSize changes!
+  const cameraFitKey = snapshot ? `${snapshot.realmId ?? 1}:${snapshot.gridSize}` : null;
+  useEffect(() => {
+    if (!cameraFitKey) return;
+    resetCamera();
+  }, [cameraFitKey]);
+
   useEffect(() => {
     if (focusRequest) {
-      focusCoord(focusRequest.q, focusRequest.r, Math.max(camRef.current.zoom, 1.05));
+      focusCoord(focusRequest.q, focusRequest.r, Math.max(camRef.current.zoom, 1.08));
     }
   }, [focusRequest]);
 
@@ -816,19 +949,77 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             : '#140f2b';
         ctx.stroke();
 
-        // Target reticle glow during Stealth March target selection
+        // Color-coded range-4 target reticle glow matching Circom stealth_march (hexDistance <= 4)
         if (inTargetRange) {
-          const pulse = 0.65 + 0.35 * Math.sin(t * 5 + tile.q + tile.r);
-          traceHex(ctx, cx, cy, HEX_SIZE - 6);
-          ctx.strokeStyle = `rgba(251, 146, 60, ${pulse})`;
-          ctx.lineWidth = 3;
-          ctx.stroke();
+          const pulse = 0.65 + 0.35 * Math.sin(t * 5.2 + tile.q + tile.r);
+          const riftHere = riftByCoord.get(`${tile.q},${tile.r}`);
+          const tKind = classifyTargetTile(tile, riftHere, snap, myAddr);
 
-          ctx.strokeStyle = `rgba(254, 240, 138, ${pulse})`;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(cx, cy, 11 + pulse * 3, 0, Math.PI * 2);
-          ctx.stroke();
+          if (tKind === 'reinforce') {
+            // Emerald Shield glow for owned / Warband / Claimed Rift tiles
+            traceHex(ctx, cx, cy, HEX_SIZE - 4);
+            ctx.fillStyle = `rgba(16, 185, 129, ${0.14 + pulse * 0.14})`;
+            ctx.fill();
+            traceHex(ctx, cx, cy, HEX_SIZE - 6);
+            ctx.strokeStyle = `rgba(52, 211, 153, ${pulse})`;
+            ctx.lineWidth = 3.5;
+            ctx.stroke();
+
+            // Crisp pulsing emerald shield outline
+            ctx.save();
+            ctx.strokeStyle = `rgba(167, 243, 208, ${pulse})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            const sr = 10 + pulse * 2;
+            ctx.moveTo(cx, cy - sr);
+            ctx.lineTo(cx + sr * 0.85, cy - sr * 0.55);
+            ctx.lineTo(cx + sr * 0.72, cy + sr * 0.3);
+            ctx.lineTo(cx, cy + sr);
+            ctx.lineTo(cx - sr * 0.72, cy + sr * 0.3);
+            ctx.lineTo(cx - sr * 0.85, cy - sr * 0.55);
+            ctx.closePath();
+            ctx.stroke();
+            ctx.restore();
+          } else if (tKind === 'rift') {
+            // Magenta Rift glow for active Rift Dungeons
+            traceHex(ctx, cx, cy, HEX_SIZE - 4);
+            ctx.fillStyle = `rgba(236, 72, 153, ${0.16 + pulse * 0.18})`;
+            ctx.fill();
+            traceHex(ctx, cx, cy, HEX_SIZE - 6);
+            ctx.strokeStyle = `rgba(244, 114, 182, ${pulse})`;
+            ctx.lineWidth = 3.6;
+            ctx.stroke();
+
+            // Rotating diamond targeting reticle
+            ctx.save();
+            ctx.translate(cx, cy);
+            ctx.rotate(t * 0.8);
+            ctx.strokeStyle = `rgba(253, 224, 71, ${pulse})`;
+            ctx.lineWidth = 2;
+            const dr = 13 + pulse * 3;
+            ctx.strokeRect(-dr / 2, -dr / 2, dr, dr);
+            ctx.restore();
+          } else {
+            // Amber/Red Sword glow for neutral or rival tiles
+            const isRivalHere = Boolean(tile.owner && tile.owner !== myAddr);
+            traceHex(ctx, cx, cy, HEX_SIZE - 4);
+            ctx.fillStyle = isRivalHere
+              ? `rgba(244, 63, 94, ${0.16 + pulse * 0.16})`
+              : `rgba(251, 146, 60, ${0.12 + pulse * 0.12})`;
+            ctx.fill();
+            traceHex(ctx, cx, cy, HEX_SIZE - 6);
+            ctx.strokeStyle = isRivalHere
+              ? `rgba(251, 113, 133, ${pulse})`
+              : `rgba(251, 146, 60, ${pulse})`;
+            ctx.lineWidth = 3.2;
+            ctx.stroke();
+
+            ctx.strokeStyle = `rgba(254, 240, 138, ${pulse})`;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, 11 + pulse * 3, 0, Math.PI * 2);
+            ctx.stroke();
+          }
         }
 
         // Subtle coordinate text on empty tiles
@@ -1398,6 +1589,23 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
+      // 3.5) Expanding emerald pulse rings for troops_reinforced arrivals!
+      if (reinforceRingsRef.current.length > 0) {
+        const nowPerf = performance.now();
+        reinforceRingsRef.current = reinforceRingsRef.current.filter((ring) => {
+          const age = (nowPerf - ring.bornAt) / 900;
+          if (age >= 1) return false;
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(ring.x, ring.y, 18 + age * 46, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(52, 211, 153, ${(1 - age) * 0.9})`;
+          ctx.lineWidth = 4 * (1 - age) + 1;
+          ctx.stroke();
+          ctx.restore();
+          return true;
+        });
+      }
+
       // 4) Render @hex-and-dagger/game-juice Canvas 2D particles & floating popups!
       juice.render(ctx);
 
@@ -1410,15 +1618,176 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
       // 6) Playful pixel cartographer compass rose in bottom-left sea corner
       const compassImg = getImg(FX_COMPASS);
-      if (compassImg) {
+      if (compassImg && rect.width >= 900) {
         const compBob = Math.sin(t * 1.4) * 3;
-        const compX = rect.width >= 1180 ? 366 : 18;
-        const compY = rect.height - 96 + compBob;
+        const compX = stateRef.current.leftCollapsed ? 18 : rect.width >= 1180 ? 366 : 320;
+        const compY = rect.height - 134 + compBob;
         ctx.save();
         ctx.imageSmoothingEnabled = false;
-        ctx.globalAlpha = 0.88;
-        ctx.drawImage(compassImg, compX, compY, 68, 68);
+        ctx.globalAlpha = 0.85;
+        ctx.drawImage(compassImg, compX, compY, 58, 58);
         ctx.restore();
+      }
+
+      // 7) Crisp Interactive Pixel Minimap (~150×150px)
+      const mmCanvas = minimapCanvasRef.current;
+      if (mmCanvas) {
+        const mmRect = mmCanvas.getBoundingClientRect();
+        const mmW = Math.max(100, Math.round(mmRect.width));
+        const mmH = Math.max(100, Math.round(mmRect.height));
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (mmCanvas.width !== Math.round(mmW * dpr) || mmCanvas.height !== Math.round(mmH * dpr)) {
+          mmCanvas.width = Math.round(mmW * dpr);
+          mmCanvas.height = Math.round(mmH * dpr);
+        }
+        const mctx = mmCanvas.getContext('2d');
+        if (mctx) {
+          mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          // Deep twilight sea backdrop
+          mctx.fillStyle = '#0d152e';
+          mctx.fillRect(0, 0, mmW, mmH);
+
+          const bounds = getBoardBounds(snap.gridSize);
+          const pad = 6;
+          const innerW = Math.max(1, mmW - pad * 2);
+          const innerH = Math.max(1, mmH - pad * 2);
+          const scale = Math.min(innerW / bounds.width, innerH / bounds.height);
+          const offX = (mmW - bounds.width * scale) / 2;
+          const offY = (mmH - bounds.height * scale) / 2;
+
+          const toMm = (wx: number, wy: number) => ({
+            x: (wx - bounds.minX) * scale + offX,
+            y: (wy - bounds.minY) * scale + offY,
+          });
+
+          const dotSize = Math.max(3.5, Math.min(8.5, HEX_SIZE * 1.45 * scale));
+
+          // Every hex dot colored by biome, brightened by owner faction color!
+          for (const tile of snap.tiles) {
+            const wp = axialToPixel(tile.q, tile.r);
+            const mp = toMm(wp.x, wp.y);
+            const biomeFill = BIOME_META[tile.biome].fill;
+            const owner = tile.owner ? snap.lords[tile.owner] : null;
+            const isMine = Boolean(myAddr && tile.owner === myAddr);
+
+            if (owner) {
+              // Crisp faction-claimed pixel block
+              mctx.fillStyle = owner.color;
+              mctx.fillRect(
+                Math.round(mp.x - dotSize * 0.56),
+                Math.round(mp.y - dotSize * 0.56),
+                Math.ceil(dotSize * 1.12),
+                Math.ceil(dotSize * 1.12),
+              );
+              if (isMine) {
+                mctx.strokeStyle = '#ffffff';
+                mctx.lineWidth = 1;
+                mctx.strokeRect(
+                  Math.round(mp.x - dotSize * 0.58) + 0.5,
+                  Math.round(mp.y - dotSize * 0.58) + 0.5,
+                  Math.ceil(dotSize * 1.12),
+                  Math.ceil(dotSize * 1.12),
+                );
+              }
+            } else {
+              mctx.fillStyle = biomeFill;
+              mctx.fillRect(
+                Math.round(mp.x - dotSize * 0.48),
+                Math.round(mp.y - dotSize * 0.48),
+                Math.ceil(dotSize * 0.96),
+                Math.ceil(dotSize * 0.96),
+              );
+            }
+          }
+
+          // Pulsing magenta-gold dots for active Rift Dungeons
+          for (const rf of snap.rifts) {
+            if (rf.status === 'collapsed') continue;
+            const wp = axialToPixel(rf.q, rf.r);
+            const mp = toMm(wp.x, wp.y);
+            const rPulse = 0.6 + 0.4 * Math.sin(t * 6.5 + rf.q + rf.r);
+            const rad = 2.6 + rPulse * 2.1;
+            mctx.save();
+            mctx.beginPath();
+            mctx.arc(mp.x, mp.y, rad, 0, Math.PI * 2);
+            mctx.fillStyle =
+              rf.status === 'claimed'
+                ? '#2dd4bf'
+                : rf.status === 'telegraph'
+                  ? '#fbbf24'
+                  : '#f472b6';
+            mctx.fill();
+            mctx.lineWidth = 1.2;
+            mctx.strokeStyle = '#fef08a';
+            mctx.stroke();
+            mctx.restore();
+          }
+
+          // White dashed lines for active marches
+          mctx.save();
+          mctx.setLineDash([2.5, 2]);
+          mctx.lineDashOffset = -t * 10;
+          for (const march of snap.marches) {
+            if (march.status !== 'marching' && march.status !== 'awaiting_defender_reveal') continue;
+            const fromW = axialToPixel(march.fromQ, march.fromR);
+            const fromM = toMm(fromW.x, fromW.y);
+            let tq = march.revealedTargetQ;
+            let tr = march.revealedTargetR;
+            if (tq === undefined && myAddr && march.attacker === myAddr) {
+              const w = getMarchWitness(myAddr, march.id, march.marchCommitment);
+              if (w) {
+                tq = w.targetQ;
+                tr = w.targetR;
+              }
+            }
+            if (tq !== undefined && tr !== undefined) {
+              const toW = axialToPixel(tq, tr);
+              const toM = toMm(toW.x, toW.y);
+              mctx.strokeStyle = '#ffffff';
+              mctx.lineWidth = 1.5;
+              mctx.beginPath();
+              mctx.moveTo(fromM.x, fromM.y);
+              mctx.lineTo(toM.x, toM.y);
+              mctx.stroke();
+            } else {
+              // Hidden rival march origin ping
+              mctx.fillStyle = '#fde047';
+              mctx.beginPath();
+              mctx.arc(fromM.x, fromM.y, 2.2, 0, Math.PI * 2);
+              mctx.fill();
+            }
+          }
+          mctx.restore();
+
+          // Bright camera viewport rectangle showing visible map window
+          const leftInset = stateRef.current.leftCollapsed
+            ? 0
+            : rect.width >= 1180
+              ? 352
+              : rect.width >= 900
+                ? 312
+                : 0;
+          const rightInset = rect.width >= 1180 ? 387 : rect.width >= 900 ? 342 : 0;
+          const visLeftW = (leftInset - cam.x) / cam.zoom;
+          const visRightW = (rect.width - rightInset - cam.x) / cam.zoom;
+          const visTopW = (68 - cam.y) / cam.zoom;
+          const visBotW = (rect.height - cam.y) / cam.zoom;
+
+          const pTL = toMm(visLeftW, visTopW);
+          const pBR = toMm(visRightW, visBotW);
+          const vx = Math.max(1, pTL.x);
+          const vy = Math.max(1, pTL.y);
+          const vw = Math.min(mmW - vx - 1, Math.max(8, pBR.x - vx));
+          const vh = Math.min(mmH - vy - 1, Math.max(8, pBR.y - vy));
+
+          mctx.save();
+          mctx.strokeStyle = '#fef08a';
+          mctx.lineWidth = 1.6;
+          mctx.strokeRect(vx, vy, vw, vh);
+          mctx.fillStyle = 'rgba(254, 240, 138, 0.09)';
+          mctx.fillRect(vx, vy, vw, vh);
+          mctx.restore();
+        }
       }
 
       rafId = requestAnimationFrame(render);
@@ -1500,8 +1869,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const my = e.clientY - rect.top;
 
     const oldZoom = camRef.current.zoom;
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    const newZoom = Math.min(2.1, Math.max(0.48, oldZoom * factor));
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, oldZoom * factor));
 
     camRef.current.x = mx - ((mx - camRef.current.x) / oldZoom) * newZoom;
     camRef.current.y = my - ((my - camRef.current.y) / oldZoom) * newZoom;
@@ -1515,7 +1884,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const cx = rect.width / 2;
     const cy = rect.height / 2;
     const oldZoom = camRef.current.zoom;
-    const newZoom = Math.min(2.1, Math.max(0.48, oldZoom * mult));
+    const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, oldZoom * mult));
     camRef.current.x = cx - ((cx - camRef.current.x) / oldZoom) * newZoom;
     camRef.current.y = cy - ((cy - camRef.current.y) / oldZoom) * newZoom;
     camRef.current.zoom = newZoom;
@@ -1535,6 +1904,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   const myHasKeep = Boolean(
     snapshot && myAddress && snapshot.tiles.some((t) => t.owner === myAddress),
   );
+  const activeRiftCount = snapshot
+    ? snapshot.rifts.filter((r) => r.status !== 'collapsed').length
+    : 0;
 
   return (
     <>
@@ -1570,6 +1942,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           : hoverInfo.tile.owner
             ? getKeepSprite(hoverInfo.tile.structures.keep)
             : BIOME_PROPS[hoverInfo.tile.biome];
+        const targetDist = targetingFrom
+          ? hexDistance(targetingFrom.q, targetingFrom.r, hoverInfo.tile.q, hoverInfo.tile.r)
+          : 0;
+        const targetInRange = Boolean(targetingFrom && targetDist >= 1 && targetDist <= targetingMaxRange);
+        const targetKind = targetingFrom
+          ? classifyTargetTile(hoverInfo.tile, hoverInfo.rift, snapshot, myAddress)
+          : null;
 
         return (
           <div
@@ -1626,8 +2005,23 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
                 </div>
               )}
               {targetingFrom && (
-                <div style={{ marginTop: 4, fontSize: 11, color: '#fbbf24', fontWeight: 700 }}>
-                  Distance: {hexDistance(targetingFrom.q, targetingFrom.r, hoverInfo.tile.q, hoverInfo.tile.r)} hexes
+                <div
+                  style={{
+                    marginTop: 4,
+                    fontSize: 11,
+                    fontWeight: 700,
+                    color: !targetInRange
+                      ? '#94a3b8'
+                      : targetKind === 'reinforce'
+                        ? '#34d399'
+                        : targetKind === 'rift'
+                          ? '#f472b6'
+                          : '#fb923c',
+                  }}
+                >
+                  {targetInRange
+                    ? `${targetKind === 'reinforce' ? 'REINFORCE' : targetKind === 'rift' ? 'RAID RIFT' : 'CONQUER'} • ${targetDist} hex${targetDist === 1 ? '' : 'es'}`
+                    : `Out of range (${targetDist} / max ${targetingMaxRange})`}
                 </div>
               )}
             </div>
@@ -1636,15 +2030,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       })()}
 
       {/* Bottom Map Camera Controls */}
-      <div className="game-panel map-controls">
+      <div className={`game-panel map-controls ${leftCollapsed ? 'left-collapsed' : ''}`}>
         <button className="btn-chunky btn-slate btn-sm" onClick={() => zoomStep(1.18)} title="Zoom In">
           <Plus size={14} />
         </button>
         <button className="btn-chunky btn-slate btn-sm" onClick={() => zoomStep(0.84)} title="Zoom Out">
           <Minus size={14} />
         </button>
-        <button className="btn-chunky btn-slate btn-sm" onClick={resetCamera} title="Reset Camera">
-          <RotateCcw size={13} /> Reset
+        <button className="btn-chunky btn-slate btn-sm" onClick={resetCamera} title="Fit Continent">
+          <RotateCcw size={13} /> Fit
         </button>
         {myHasKeep && (
           <button className="btn-chunky btn-mint btn-sm" onClick={focusMyStronghold} title="Center on My Keep">
@@ -1658,6 +2052,39 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           </span>
         )}
       </div>
+
+      {/* Crisp Interactive Pixel Minimap Overlay */}
+      {snapshot && (
+        <div className="minimap-dock" aria-label="Continent Minimap">
+          <div className="minimap-header">
+            <span>{snapshot.gridSize}×{snapshot.gridSize} Atlas</span>
+            <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
+          </div>
+          <canvas
+            ref={minimapCanvasRef}
+            className="minimap-canvas"
+            title="Click or drag to pan across the continent"
+            onPointerDown={(e) => {
+              minimapDragRef.current = true;
+              e.currentTarget.setPointerCapture(e.pointerId);
+              panFromMinimap(e.clientX, e.clientY);
+            }}
+            onPointerMove={(e) => {
+              if (!minimapDragRef.current) return;
+              panFromMinimap(e.clientX, e.clientY);
+            }}
+            onPointerUp={(e) => {
+              minimapDragRef.current = false;
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            }}
+            onPointerCancel={() => {
+              minimapDragRef.current = false;
+            }}
+          />
+        </div>
+      )}
     </>
   );
 };

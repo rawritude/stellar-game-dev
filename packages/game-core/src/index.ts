@@ -287,10 +287,23 @@ export interface ProofReceipt {
 
 export interface GameEvent {
   id: number;
+  realmId?: number;
   type: string;
   timestamp: number;
   summary: string;
   payload: Record<string, unknown>;
+}
+
+export interface RealmSummary {
+  realmId: number;
+  name: string;
+  gridSize: number;
+  speedMultiplier: number;
+  stakesLabel: string;
+  lordCount: number;
+  ownedTileCount: number;
+  totalTiles: number;
+  activeRiftCount: number;
 }
 
 export interface RealmSnapshot {
@@ -298,6 +311,9 @@ export interface RealmSnapshot {
   name: string;
   gridSize: number;
   speedMultiplier: number;
+  stakesLabel?: string;
+  bondCost?: number;
+  maxActiveRifts?: number;
   serverTime: number;
   latestDrand: DrandPulse;
   activeCataclysm: CataclysmEvent | null;
@@ -331,7 +347,7 @@ export function hexDistance(q1: number, r1: number, q2: number, r2: number): num
   return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
 }
 
-export function hexNeighbors(q: number, r: number, gridSize = 10): Array<{ q: number; r: number }> {
+export function hexNeighbors(q: number, r: number, gridSize = 16): Array<{ q: number; r: number }> {
   const dirs = [
     [1, 0], [-1, 0],
     [0, 1], [0, -1],
@@ -363,16 +379,91 @@ export function deterministicByte(hexSeed: string, index: number): number {
   return parseInt(pair, 16) || 0;
 }
 
-export function generateBiome(seedHex: string, q: number, r: number): Biome {
-  const h = (deterministicByte(seedHex, q * 11 + r * 7) + q * 31 + r * 17) % 100;
-  // Center tiles skew slightly toward Ashen Wastes (Rift hotspot!)
-  const distCenter = hexDistance(q, r, 4, 4);
-  if (distCenter <= 2 && h < 36) return 'ashlands';
-  if (h < 28) return 'meadow';
-  if (h < 50) return 'crags';
-  if (h < 68) return 'peaks';
-  if (h < 84) return 'marsh';
-  return 'ashlands';
+function seededHash2D(seedHex: string, ix: number, iy: number, channel: number): number {
+  const idx = (Math.abs(ix * 37 + iy * 17 + channel * 53) + 1) % 32;
+  const b1 = deterministicByte(seedHex, idx);
+  const b2 = deterministicByte(seedHex, idx + Math.abs(ix * 7 + iy * 13 + channel * 11));
+  const mixed = (b1 * 31 + b2 * 17 + ix * 73 + iy * 151 + channel * 97) & 0xff;
+  return mixed / 255;
+}
+
+function smoothstep(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
+function valueNoise2D(seedHex: string, x: number, y: number, channel: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = smoothstep(x - ix);
+  const fy = smoothstep(y - iy);
+  const v00 = seededHash2D(seedHex, ix, iy, channel);
+  const v10 = seededHash2D(seedHex, ix + 1, iy, channel);
+  const v01 = seededHash2D(seedHex, ix, iy + 1, channel);
+  const v11 = seededHash2D(seedHex, ix + 1, iy + 1, channel);
+  const a = v00 + (v10 - v00) * fx;
+  const b = v01 + (v11 - v01) * fx;
+  return a + (b - a) * fy;
+}
+
+export function generateBiome(seedHex: string, q: number, r: number, gridSize = 16): Biome {
+  // Odd-r visual coordinates keep the central Rift-Core and outer provinces balanced on the hex atlas
+  const half = (gridSize - 1) / 2;
+  const vx = q + (r % 2 === 1 ? 0.5 : 0) - (half + 0.25);
+  const vy = (r - half) * 0.866;
+  const maxRad = Math.max(1, half * 0.98);
+  const distNorm = Math.hypot(vx, vy) / maxRad;
+
+  // Smooth value noise for organic continent borders (zero single-tile confetti)
+  const scale = Math.max(1, gridSize / 4.2);
+  const nx = q / scale;
+  const ny = r / scale;
+  const nWarp = (valueNoise2D(seedHex, nx * 0.9, ny * 0.9, 1) - 0.5) * 0.22;
+  const nDetail = (valueNoise2D(seedHex, nx * 1.65, ny * 1.65, 2) - 0.5) * 0.08;
+
+  // Dramatic central Magenta Ashlands Rift-Core around (7..8, 7..8) on 16x16
+  const coreRadius = gridSize >= 12 ? 0.31 : 0.32;
+  if (distNorm + nWarp * 0.55 < coreRadius) {
+    return 'ashlands';
+  }
+
+  // Rotate regional provinces per seed so each Shard feels like a distinct continent
+  const rotRad = (deterministicByte(seedHex, 1) / 255) * Math.PI * 2;
+  const angle = Math.atan2(vy, vx) + rotRad;
+
+  // Coastal Mint Marsh wetlands along select outer shoreline coves
+  const marshWave = Math.sin(angle * 2 + 0.6) * 0.5 + 0.5;
+  if (distNorm > 0.95 && marshWave + nWarp * 1.4 > 0.6) {
+    return 'marsh';
+  }
+
+  // Regional biome centers forming coherent Meadow heartlands, Crags mining belts,
+  // Cobalt Peaks ridges, and Marsh wetland deltas
+  const provinceScore = (
+    centerAngle: number,
+    targetDist: number,
+    radiusWeight: number,
+    noiseCh: number,
+  ): number => {
+    const dAng = Math.atan2(Math.sin(angle - centerAngle), Math.cos(angle - centerAngle));
+    const angTerm = (dAng / Math.PI) * (dAng / Math.PI) * 1.55;
+    const radTerm = (distNorm - targetDist) * (distNorm - targetDist) * radiusWeight;
+    const nTerm = (valueNoise2D(seedHex, nx * 1.05, ny * 1.05, noiseCh) - 0.5) * 0.24;
+    return -(angTerm + radTerm) + nTerm + nDetail * 0.3;
+  };
+
+  const meadowScore = Math.max(
+    provinceScore(0.1, 0.56, 0.85, 3) + 0.16,
+    provinceScore(Math.PI + 0.15, 0.54, 0.85, 4) + 0.13,
+  );
+  const cragsScore = provinceScore(-1.55, 0.62, 0.95, 5) + 0.11;
+  const peaksScore = provinceScore(1.5, 0.64, 0.95, 6) + 0.1;
+  const marshScore = provinceScore(2.55, 0.78, 1.05, 7) + 0.06;
+
+  const best = Math.max(meadowScore, cragsScore, peaksScore, marshScore);
+  if (best === peaksScore) return 'peaks';
+  if (best === cragsScore) return 'crags';
+  if (best === marshScore) return 'marsh';
+  return 'meadow';
 }
 
 export interface BattleReport {

@@ -26,12 +26,14 @@ import {
   Crosshair,
   Eye,
   Hammer,
+  Send,
   Shield,
   Sparkles,
   Swords,
   Timer,
   Trophy,
   X,
+  Zap,
 } from 'lucide-react';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
 import { shortAddress } from '../lib/wallet';
@@ -90,6 +92,95 @@ interface TileDrawerProps {
 }
 
 const UNIT_KEYS: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
+
+function buildSmartSquad(reserve: number, ratio = 0.75): Squad {
+  const safeReserve = Math.max(0, Math.floor(reserve));
+  if (safeReserve === 0) return { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
+  const target =
+    ratio >= 0.99
+      ? safeReserve
+      : Math.min(safeReserve, Math.max(2, Math.floor(safeReserve * ratio)));
+  const squad: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
+  // Balanced round-robin weighting favoring frontline tanks & fast raiders
+  const cycle: UnitKey[] = ['vanguard', 'raider', 'ranger', 'arcanist'];
+  for (let i = 0; i < target; i++) {
+    squad[cycle[i % cycle.length]] += 1;
+  }
+  return squad;
+}
+
+function estimateCombatOdds(params: {
+  attacker: Squad;
+  defender: Squad | null;
+  defenderKeepLevel: number;
+  defenderBiome: TileState['biome'];
+  defenderThreatTier?: number;
+  isHiddenRival?: boolean;
+}): {
+  atkPow: number;
+  defPow: number;
+  tier: 'strong' | 'close' | 'risky' | 'unknown';
+  label: string;
+} {
+  const { attacker, defender, defenderKeepLevel, defenderBiome, defenderThreatTier = 0, isHiddenRival } = params;
+
+  const baseAtk =
+    attacker.vanguard * UNIT_SPECS.vanguard.power +
+    attacker.ranger * UNIT_SPECS.ranger.power +
+    attacker.arcanist * UNIT_SPECS.arcanist.power +
+    attacker.raider * UNIT_SPECS.raider.power;
+
+  if (isHiddenRival || !defender) {
+    // Hidden ZK garrison: estimate roughly from public Threat Tier
+    const tierMidUnits = defenderThreatTier >= 3 ? 28 : defenderThreatTier === 2 ? 16 : defenderThreatTier === 1 ? 6 : 0;
+    const estDef = Math.round(tierMidUnits * 14.2 * (1 + defenderKeepLevel * 0.18 + (defenderBiome === 'peaks' ? 0.2 : 0)));
+    const atkPow = Math.round(baseAtk);
+    const tier =
+      estDef === 0 ? 'strong' : atkPow >= estDef * 1.2 ? 'strong' : atkPow >= estDef * 0.85 ? 'close' : 'risky';
+    return {
+      atkPow,
+      defPow: estDef,
+      tier: 'unknown',
+      label: `${atkPow} PWR vs T${defenderThreatTier} Est. (${tier === 'strong' ? 'Looks Favored' : tier === 'close' ? 'Scout First?' : 'Heavy Keep!'})`,
+    };
+  }
+
+  const defTotal = Math.max(1, totalSquadUnits(defender));
+  const atkTotal = Math.max(1, totalSquadUnits(attacker));
+
+  let atkPow =
+    baseAtk +
+    (attacker.vanguard * (defender.raider / defTotal) +
+      attacker.ranger * (defender.vanguard / defTotal) +
+      attacker.raider * ((defender.ranger + defender.arcanist) / defTotal)) *
+      4.5;
+
+  let defPow =
+    defender.vanguard * UNIT_SPECS.vanguard.power +
+    defender.ranger * UNIT_SPECS.ranger.power +
+    defender.arcanist * UNIT_SPECS.arcanist.power +
+    defender.raider * UNIT_SPECS.raider.power +
+    (defender.vanguard * (attacker.raider / atkTotal) +
+      defender.ranger * (attacker.vanguard / atkTotal) +
+      defender.raider * ((attacker.ranger + attacker.arcanist) / atkTotal)) *
+      4.5;
+
+  const arcanistSiegeReduction = Math.min(0.6, attacker.arcanist * 0.04);
+  const fortBonus = Math.max(0, defenderKeepLevel * 0.18 * (1 - arcanistSiegeReduction));
+  const biomeDefBonus = defenderBiome === 'peaks' ? 0.2 : 0;
+  defPow *= 1 + fortBonus + biomeDefBonus;
+
+  const rAtk = Math.round(atkPow);
+  const rDef = Math.round(defPow);
+  const ratio = rAtk / Math.max(1, rDef);
+  if (ratio >= 1.22) {
+    return { atkPow: rAtk, defPow: rDef, tier: 'strong', label: 'Strong Edge!' };
+  }
+  if (ratio >= 0.92) {
+    return { atkPow: rAtk, defPow: rDef, tier: 'close', label: 'Close Fight!' };
+  }
+  return { atkPow: rAtk, defPow: rDef, tier: 'risky', label: 'Risky — Send More!' };
+}
 
 const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string }> = [
   { key: 'keep', name: 'Critter Keep', desc: '+18% Def / Lv' },
@@ -259,9 +350,19 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     ).length;
   }, [snapshot, selectedTile]);
 
+  const [quickRatio, setQuickRatio] = useState<number>(0.75);
+
   const isMine = Boolean(selectedTile && myAddress && selectedTile.owner === myAddress);
-  const isRival = Boolean(selectedTile && selectedTile.owner && selectedTile.owner !== myAddress);
+  const myLord = myAddress && snapshot ? snapshot.lords[myAddress] : null;
   const ownerLord = selectedTile?.owner && snapshot ? snapshot.lords[selectedTile.owner] : null;
+  const isWarbandAlly = Boolean(
+    myLord?.warbandId && ownerLord?.warbandId && myLord.warbandId === ownerLord.warbandId,
+  );
+  const isMyClaimedRift = Boolean(
+    myAddress && selectedRift && selectedRift.status === 'claimed' && selectedRift.claimer === myAddress,
+  );
+  const isFriendlyTarget = isMine || isWarbandAlly || isMyClaimedRift;
+  const isRival = Boolean(selectedTile && selectedTile.owner && selectedTile.owner !== myAddress && !isWarbandAlly);
   const savedWitness =
     selectedTile && myAddress && isMine
       ? getGarrisonWitness(myAddress, selectedTile.q, selectedTile.r)
@@ -270,6 +371,69 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     selectedTile?.equippedRelicId != null && snapshot
       ? snapshot.relics.find((r) => r.tokenId === selectedTile.equippedRelicId) ?? null
       : null;
+
+  // Strongest owned origin tile within Circom stealth_march range (1 <= hexDistance <= 4) with reserve >= 2
+  const strongestInRangeOrigin = useMemo(() => {
+    if (!selectedTile || !myAddress || myTiles.length === 0) return null;
+    const candidates = myTiles
+      .filter((t) => {
+        if (t.q === selectedTile.q && t.r === selectedTile.r) return false;
+        const d = hexDistance(t.q, t.r, selectedTile.q, selectedTile.r);
+        return d >= 1 && d <= 4 && t.reserveUnits >= 2;
+      })
+      .sort((a, b) => {
+        if (b.reserveUnits !== a.reserveUnits) return b.reserveUnits - a.reserveUnits;
+        return (
+          hexDistance(a.q, a.r, selectedTile.q, selectedTile.r) -
+          hexDistance(b.q, b.r, selectedTile.q, selectedTile.r)
+        );
+      });
+    return candidates[0] ?? null;
+  }, [selectedTile, myAddress, myTiles]);
+
+  const quickSquad = useMemo(
+    () => (strongestInRangeOrigin ? buildSmartSquad(strongestInRangeOrigin.reserveUnits, quickRatio) : null),
+    [strongestInRangeOrigin, quickRatio],
+  );
+  const quickSquadTotal = quickSquad ? totalSquadUnits(quickSquad) : 0;
+
+  const quickOdds = useMemo(() => {
+    if (!selectedTile || !quickSquad || isFriendlyTarget) return null;
+    if (selectedRift && selectedRift.status === 'open') {
+      return estimateCombatOdds({
+        attacker: quickSquad,
+        defender: selectedRift.guardians,
+        defenderKeepLevel: 0,
+        defenderBiome: selectedTile.biome,
+      });
+    }
+    if (selectedRift && selectedRift.status === 'claimed' && selectedRift.claimer !== myAddress) {
+      return estimateCombatOdds({
+        attacker: quickSquad,
+        defender: null,
+        defenderKeepLevel: 0,
+        defenderBiome: selectedTile.biome,
+        defenderThreatTier: selectedRift.claimerThreatTier,
+        isHiddenRival: true,
+      });
+    }
+    if (selectedTile.owner) {
+      return estimateCombatOdds({
+        attacker: quickSquad,
+        defender: null,
+        defenderKeepLevel: selectedTile.structures.keep,
+        defenderBiome: selectedTile.biome,
+        defenderThreatTier: selectedTile.threatTier,
+        isHiddenRival: true,
+      });
+    }
+    return estimateCombatOdds({
+      attacker: quickSquad,
+      defender: selectedTile.neutralGuards,
+      defenderKeepLevel: 0,
+      defenderBiome: selectedTile.biome,
+    });
+  }, [selectedTile, selectedRift, quickSquad, isFriendlyTarget, myAddress]);
 
   const adjustUnit = (
     setter: React.Dispatch<React.SetStateAction<Squad>>,
@@ -550,6 +714,191 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 )}
               </div>
             </div>
+
+            {/* === 1-CLICK QUICK ACTION: STEALTH MARCH / RAID RIFT / REINFORCE === */}
+            {strongestInRangeOrigin && quickSquad && quickSquadTotal >= 2 && (() => {
+              const dist = hexDistance(
+                strongestInRangeOrigin.q,
+                strongestInRangeOrigin.r,
+                selectedTile.q,
+                selectedTile.r,
+              );
+              const isTelegraphRift = Boolean(selectedRift && selectedRift.status === 'telegraph' && !isFriendlyTarget);
+              const isOpenRiftRaid = Boolean(selectedRift && selectedRift.status === 'open' && !isFriendlyTarget);
+
+              // Friendly tile / Warband / Claimed Rift -> 1-Click Reinforcements!
+              if (isFriendlyTarget) {
+                return (
+                  <div className="quick-action-card reinforce">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#6ee7b7', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <Send size={14} /> Supply Line Reinforce
+                      </span>
+                      <span className="odds-badge strong">
+                        From ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) · {dist} hex
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: '#d1fae5', marginTop: 4 }}>
+                      Ferry fresh critters from your Keep ({strongestInRangeOrigin.reserveUnits} reserve) with zero self-combat!
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 7 }}>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {UNIT_KEYS.map((uk) =>
+                          quickSquad[uk] > 0 ? (
+                            <span
+                              key={uk}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 2,
+                                background: 'rgba(10,18,24,0.72)',
+                                borderRadius: 99,
+                                padding: '2px 6px 2px 2px',
+                                fontSize: 10.5,
+                              }}
+                            >
+                              <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 16, height: 16 }} />
+                              <b style={{ color: UNIT_SPECS[uk].color }}>{quickSquad[uk]}</b>
+                            </span>
+                          ) : null,
+                        )}
+                      </div>
+                      <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
+                        {[0.5, 0.75, 1.0].map((r) => (
+                          <button
+                            key={r}
+                            className={`btn-chunky btn-sm ${quickRatio === r ? 'btn-mint' : 'btn-slate'}`}
+                            style={{ padding: '2px 6px', fontSize: 10 }}
+                            onClick={() => setQuickRatio(r)}
+                          >
+                            {r === 1 ? 'ALL' : `${Math.round(r * 100)}%`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      className="btn-chunky btn-mint"
+                      style={{ width: '100%', marginTop: 8, padding: '8px 12px', fontSize: 12.5 }}
+                      disabled={busy}
+                      onClick={() =>
+                        void onLaunchStealthMarch(
+                          strongestInRangeOrigin.q,
+                          strongestInRangeOrigin.r,
+                          selectedTile.q,
+                          selectedTile.r,
+                          quickSquad,
+                          strongestInRangeOrigin.reserveUnits,
+                        )
+                      }
+                    >
+                      <Send size={14} /> Send Reinforcements from ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) · +{quickSquadTotal}
+                    </button>
+                  </div>
+                );
+              }
+
+              // Unowned / Open Rift / Rival Keep -> 1-Click Quick Stealth March Here!
+              if (isTelegraphRift) {
+                return (
+                  <div className="quick-action-card rift">
+                    <div style={{ fontSize: 12, fontWeight: 700, color: '#fbcfe8', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Timer size={14} color="#fde047" />
+                      <span>
+                        Rift Telegraphing — opens in {Math.max(0, Math.ceil(((selectedRift?.opensAt ?? nowMs) - nowMs) / 1000))}s!
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: '#e9d5ff', marginTop: 3 }}>
+                      Your strongest Keep ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) is in range ({dist} hex) with {strongestInRangeOrigin.reserveUnits} critters ready!
+                    </div>
+                  </div>
+                );
+              }
+
+              const odds = quickOdds;
+              return (
+                <div className={`quick-action-card ${isOpenRiftRaid ? 'rift' : ''}`}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: isOpenRiftRaid ? '#fbcfe8' : '#fef08a', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <Zap size={14} color={isOpenRiftRaid ? '#f472b6' : '#fbbf24'} />
+                      {isOpenRiftRaid ? 'Quick Rift Raid' : isRival ? 'Quick Stealth Siege' : 'Quick Stealth March Here'}
+                    </span>
+                    <span style={{ fontSize: 10.5, color: '#e2e8f0', fontWeight: 600 }}>
+                      ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) · {dist} hex
+                    </span>
+                  </div>
+
+                  {odds && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
+                      <span className={`odds-badge ${odds.tier}`}>
+                        {odds.tier === 'unknown'
+                          ? odds.label
+                          : `${odds.atkPow} PWR vs ${odds.defPow} PWR · ${odds.label}`}
+                      </span>
+                      <div style={{ display: 'flex', gap: 3 }}>
+                        {[0.5, 0.75, 1.0].map((r) => (
+                          <button
+                            key={r}
+                            className={`btn-chunky btn-sm ${quickRatio === r ? 'btn-gold' : 'btn-slate'}`}
+                            style={{ padding: '2px 6px', fontSize: 10 }}
+                            onClick={() => setQuickRatio(r)}
+                          >
+                            {r === 1 ? 'ALL' : `${Math.round(r * 100)}%`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                    {UNIT_KEYS.map((uk) =>
+                      quickSquad[uk] > 0 ? (
+                        <span
+                          key={uk}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 3,
+                            background: 'rgba(12,9,28,0.72)',
+                            borderRadius: 99,
+                            padding: '2px 6px 2px 2px',
+                            fontSize: 10.5,
+                          }}
+                        >
+                          <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 16, height: 16 }} />
+                          <b style={{ color: UNIT_SPECS[uk].color }}>{quickSquad[uk]}</b>
+                        </span>
+                      ) : null,
+                    )}
+                    <span style={{ fontSize: 10.5, color: '#cbd5e1', alignSelf: 'center', marginLeft: 3 }}>
+                      ({quickSquadTotal}/{strongestInRangeOrigin.reserveUnits})
+                    </span>
+                  </div>
+
+                  <button
+                    className={`btn-chunky ${isOpenRiftRaid ? 'btn-pink' : 'btn-orange'}`}
+                    style={{ width: '100%', marginTop: 8, padding: '9px 12px', fontSize: 13 }}
+                    disabled={busy}
+                    onClick={() =>
+                      void onLaunchStealthMarch(
+                        strongestInRangeOrigin.q,
+                        strongestInRangeOrigin.r,
+                        selectedTile.q,
+                        selectedTile.r,
+                        quickSquad,
+                        strongestInRangeOrigin.reserveUnits,
+                      )
+                    }
+                  >
+                    <Swords size={15} />
+                    {isOpenRiftRaid
+                      ? `1-Click Raid Rift (${quickSquadTotal} Critters · ZK)`
+                      : isRival
+                        ? `1-Click Stealth Siege (${quickSquadTotal} Critters · ZK)`
+                        : `1-Click Expand Here (${quickSquadTotal} Critters · ZK)`}
+                  </button>
+                </div>
+              );
+            })()}
 
             {/* === RIFT DUNGEON CARD (if active on this tile) === */}
             {selectedRift && (
@@ -1408,31 +1757,57 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       {selectedTile.reserveUnits === 0 && <span>Recruit more critters first!</span>}
                     </div>
 
-                    <button
-                      className="btn-chunky btn-orange"
-                      style={{ width: '100%' }}
-                      disabled={
-                        busy ||
-                        !pickedTarget ||
-                        marchTotal < 1 ||
-                        marchTotal > selectedTile.reserveUnits ||
-                        hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) < 1 ||
-                        hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) > 4
-                      }
-                      onClick={() => {
-                        if (!pickedTarget) return;
-                        void onLaunchStealthMarch(
-                          selectedTile.q,
-                          selectedTile.r,
-                          pickedTarget.q,
-                          pickedTarget.r,
-                          marchSquad,
-                          selectedTile.reserveUnits,
-                        );
-                      }}
-                    >
-                      <Swords size={15} /> Launch Stealth March ({marchTotal} Critters)
-                    </button>
+                    {(() => {
+                      const ptTile = pickedTarget && snapshot
+                        ? snapshot.tiles.find((t) => t.q === pickedTarget.q && t.r === pickedTarget.r) ?? null
+                        : null;
+                      const ptRift = pickedTarget && snapshot
+                        ? snapshot.rifts.find((rf) => rf.q === pickedTarget.q && rf.r === pickedTarget.r && rf.status === 'claimed') ?? null
+                        : null;
+                      const ptOwnerLord = ptTile?.owner && snapshot ? snapshot.lords[ptTile.owner] : null;
+                      const isFriendlyPick = Boolean(
+                        ptTile &&
+                          myAddress &&
+                          (ptTile.owner === myAddress ||
+                            (myLord?.warbandId && ptOwnerLord?.warbandId && myLord.warbandId === ptOwnerLord.warbandId) ||
+                            (ptRift && ptRift.claimer === myAddress)),
+                      );
+                      return (
+                        <button
+                          className={`btn-chunky ${isFriendlyPick ? 'btn-mint' : 'btn-orange'}`}
+                          style={{ width: '100%' }}
+                          disabled={
+                            busy ||
+                            !pickedTarget ||
+                            marchTotal < 1 ||
+                            marchTotal > selectedTile.reserveUnits ||
+                            hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) < 1 ||
+                            hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) > 4
+                          }
+                          onClick={() => {
+                            if (!pickedTarget) return;
+                            void onLaunchStealthMarch(
+                              selectedTile.q,
+                              selectedTile.r,
+                              pickedTarget.q,
+                              pickedTarget.r,
+                              marchSquad,
+                              selectedTile.reserveUnits,
+                            );
+                          }}
+                        >
+                          {isFriendlyPick ? (
+                            <>
+                              <Send size={15} /> Send Reinforcements ({marchTotal} Critters)
+                            </>
+                          ) : (
+                            <>
+                              <Swords size={15} /> Launch Stealth March ({marchTotal} Critters)
+                            </>
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
                 )}
               </>

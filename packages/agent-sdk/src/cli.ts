@@ -13,12 +13,22 @@ function parseArg(flag: string, fallback?: string): string | undefined {
 async function main(): Promise<void> {
   const cmd = process.argv[2] ?? 'status';
   const nodeUrl = parseArg('--url', process.env.HEX_NODE_URL ?? 'http://localhost:3001')!;
+  const realmId = Number(parseArg('--realm', process.env.HEX_REALM_ID ?? '1')) || 1;
 
   if (cmd === 'status') {
-    const agent = new HexDaggerAgent({ nodeUrl });
-    const [health, realm] = await Promise.all([agent.getHealth(), agent.getRealm()]);
-    console.log(`HEX & DAGGER World Node: ${nodeUrl}`);
-    console.log(`Realm: #${realm.realmId} ${realm.name} (${realm.gridSize}x${realm.gridSize})`);
+    const agent = new HexDaggerAgent({ nodeUrl, realmId });
+    const [health, realms, realm] = await Promise.all([
+      agent.getHealth(),
+      agent.listRealms(),
+      agent.getRealm(),
+    ]);
+    console.log(`HEX & DAGGER World Node: ${nodeUrl} (${realms.length} shards live)`);
+    for (const s of realms) {
+      console.log(
+        `  • #${s.realmId} ${s.name} — ${s.gridSize}×${s.gridSize} | ${s.stakesLabel} | ${s.lordCount} lords | ${s.activeRiftCount} rifts`,
+      );
+    }
+    console.log(`Selected Realm: #${realm.realmId} ${realm.name} (${realm.gridSize}x${realm.gridSize})`);
     console.log(`drand: ${health.latestDrand.source} round #${health.latestDrand.round}`);
     console.log(`Cataclysm: ${realm.activeCataclysm?.name ?? 'None'}`);
     console.log(`Lords Connected: ${Object.keys(realm.lords).length}`);
@@ -29,8 +39,8 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'watch') {
-    const agent = new HexDaggerAgent({ nodeUrl });
-    console.log(`Watching live events from ${nodeUrl}/ws (Ctrl+C to stop)...`);
+    const agent = new HexDaggerAgent({ nodeUrl, realmId });
+    console.log(`Watching live events from ${nodeUrl}/ws (realm #${realmId}, Ctrl+C to stop)...`);
     const stop = agent.watchEvents((evt) => {
       const ts = new Date(evt.timestamp).toISOString().slice(11, 19);
       console.log(`[${ts}] #${evt.id} (${evt.type}) ${evt.summary}`);
@@ -43,11 +53,11 @@ async function main(): Promise<void> {
   }
 
   if (cmd === 'playtest') {
-    await runPlaytest(nodeUrl);
+    await runPlaytest(nodeUrl, realmId);
     process.exit(0);
   }
 
-  console.log('Usage: hex-agent <status|watch|playtest> [--url http://localhost:3001]');
+  console.log('Usage: hex-agent <status|watch|playtest> [--url http://localhost:3001] [--realm 1]');
   process.exit(1);
 }
 

@@ -23,18 +23,25 @@ export interface Groth16Proof {
   curve: string;
 }
 
-const vkeyCache = new Map<CircuitName, Record<string, unknown>>();
+const vkeyCache = new Map<CircuitName, { mtimeMs: number; vk: Record<string, unknown> }>();
+
+export function clearVkeyCache(): void {
+  vkeyCache.clear();
+}
 
 export function loadVkey(circuit: CircuitName): Record<string, unknown> {
-  const existing = vkeyCache.get(circuit);
-  if (existing) return existing;
-
   const filePath = path.join(VKEYS_DIR, `${circuit}_vk.json`);
   if (!fs.existsSync(filePath)) {
     throw new Error(`Missing verification key for ${circuit} at ${filePath}`);
   }
+  const stat = fs.statSync(filePath);
+  const existing = vkeyCache.get(circuit);
+  if (existing && existing.mtimeMs === stat.mtimeMs) {
+    return existing.vk;
+  }
+
   const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Record<string, unknown>;
-  vkeyCache.set(circuit, parsed);
+  vkeyCache.set(circuit, { mtimeMs: stat.mtimeMs, vk: parsed });
   return parsed;
 }
 

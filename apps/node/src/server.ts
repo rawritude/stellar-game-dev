@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response } from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
+import type { RealmSummary } from '@hex-and-dagger/game-core';
 import {
   buildLandDeedMetadata,
   buildRelicMetadata,
@@ -16,10 +17,13 @@ import {
   type SnarkjsVerifyingKey,
 } from '@hex-and-dagger/stellar-bridge';
 import { verifyOptionalStellarAuth } from './auth.js';
-import { ActionError, WorldEngine } from './engine.js';
+import { ActionError, WorldEngine, type WorldEngineOptions } from './engine.js';
 import { loadVkey, type CircuitName } from './zk.js';
 
 const PORT = Number(process.env.PORT) || 3001;
+const MAX_REALMS = 8;
+const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -30,87 +34,184 @@ app.use(express.json({ limit: '2mb' }));
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });
 
-let broadcastTimer: ReturnType<typeof setTimeout> | null = null;
-let lastBroadcastAt = 0;
+// ============================================================================
+// Multi-Shard Realm Manager
+// ============================================================================
 
-function broadcastSnapshotNow(engine: WorldEngine): void {
+const realms = new Map<number, WorldEngine>();
+const clientRealms = new Map<WebSocket, number>();
+const broadcastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const lastBroadcastAt = new Map<number, number>();
+let lastRealmsFingerprint = '';
+let nextRealmId = 1;
+
+function parseRealmId(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') return 1;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new ActionError(`Invalid realmId: ${String(raw)}`, 400);
+  }
+  return n;
+}
+
+function getRealmEngine(realmId: number): WorldEngine {
+  const target = realms.get(realmId);
+  if (!target) {
+    throw new ActionError(`Realm #${realmId} not found`, 404);
+  }
+  return target;
+}
+
+function getRealmSummaries(): RealmSummary[] {
+  return Array.from(realms.values())
+    .sort((a, b) => a.realmId - b.realmId)
+    .map((r) => r.getSummary());
+}
+
+function computeRealmsFingerprint(summaries: RealmSummary[]): string {
+  return summaries
+    .map(
+      (s) =>
+        `${s.realmId}:${s.name}:${s.lordCount}:${s.ownedTileCount}:${s.activeRiftCount}:${s.stakesLabel}`,
+    )
+    .join('|');
+}
+
+function broadcastRealmsNow(force = false): void {
   if (wss.clients.size === 0) return;
+  const summaries = getRealmSummaries();
+  const fp = computeRealmsFingerprint(summaries);
+  if (!force && fp === lastRealmsFingerprint) return;
+  lastRealmsFingerprint = fp;
+
   const payload = JSON.stringify({
-    type: 'snapshot',
-    data: engine.getSnapshot(),
+    type: 'realms',
+    data: summaries,
   });
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN) {
       client.send(payload);
     }
   }
-  lastBroadcastAt = Date.now();
 }
 
-function scheduleBroadcast(engine: WorldEngine): void {
+function broadcastSnapshotNow(realmId: number): void {
+  const target = realms.get(realmId);
+  if (!target) return;
   if (wss.clients.size === 0) return;
-  const elapsed = Date.now() - lastBroadcastAt;
-  if (elapsed >= 120) {
-    if (broadcastTimer) {
-      clearTimeout(broadcastTimer);
-      broadcastTimer = null;
+
+  const payload = JSON.stringify({
+    type: 'snapshot',
+    realmId,
+    data: target.getSnapshot(),
+  });
+  for (const client of wss.clients) {
+    if (client.readyState === WebSocket.OPEN && (clientRealms.get(client) ?? 1) === realmId) {
+      client.send(payload);
     }
-    broadcastSnapshotNow(engine);
+  }
+  lastBroadcastAt.set(realmId, Date.now());
+  broadcastRealmsNow(false);
+}
+
+function scheduleBroadcast(realmId: number): void {
+  if (wss.clients.size === 0) return;
+  const elapsed = Date.now() - (lastBroadcastAt.get(realmId) ?? 0);
+  if (elapsed >= 120) {
+    const existing = broadcastTimers.get(realmId);
+    if (existing) {
+      clearTimeout(existing);
+      broadcastTimers.delete(realmId);
+    }
+    broadcastSnapshotNow(realmId);
     return;
   }
-  if (!broadcastTimer) {
-    broadcastTimer = setTimeout(() => {
-      broadcastTimer = null;
-      broadcastSnapshotNow(engine);
+  if (!broadcastTimers.has(realmId)) {
+    const handle = setTimeout(() => {
+      broadcastTimers.delete(realmId);
+      broadcastSnapshotNow(realmId);
     }, 120 - elapsed);
+    broadcastTimers.set(realmId, handle);
   }
 }
 
-const engine = new WorldEngine(() => scheduleBroadcast(engine));
+async function createAndBootRealm(opts: Omit<WorldEngineOptions, 'onStateChange'>): Promise<WorldEngine> {
+  const realmId = opts.realmId ?? nextRealmId++;
+  if (realmId >= nextRealmId) {
+    nextRealmId = realmId + 1;
+  }
+  const engine = new WorldEngine({
+    ...opts,
+    realmId,
+    onStateChange: (id) => scheduleBroadcast(id),
+  });
+  await engine.init();
+  realms.set(realmId, engine);
+  broadcastRealmsNow(true);
+  return engine;
+}
 
-type ActionHandler = (body: Record<string, any>) => Promise<unknown> | unknown;
+// ============================================================================
+// Unified HTTP + WS Action Dispatcher
+// ============================================================================
+
+type ActionHandler = (engine: WorldEngine, body: Record<string, any>) => Promise<unknown> | unknown;
 
 const ACTION_HANDLERS: Record<string, ActionHandler> = {
-  register: (body) => engine.register(body as Parameters<WorldEngine['register']>[0]),
-  'claim-stronghold': (body) =>
+  register: (engine, body) => engine.register(body as Parameters<WorldEngine['register']>[0]),
+  'claim-stronghold': (engine, body) =>
     engine.claimStronghold(body as Parameters<WorldEngine['claimStronghold']>[0]),
-  'upgrade-structure': (body) =>
+  'upgrade-structure': (engine, body) =>
     engine.upgradeStructure(body as Parameters<WorldEngine['upgradeStructure']>[0]),
-  recruit: (body) => engine.recruit(body as Parameters<WorldEngine['recruit']>[0]),
-  harvest: (body) => engine.harvest(body as Parameters<WorldEngine['harvest']>[0]),
-  'commit-garrison': (body) =>
+  recruit: (engine, body) => engine.recruit(body as Parameters<WorldEngine['recruit']>[0]),
+  harvest: (engine, body) => engine.harvest(body as Parameters<WorldEngine['harvest']>[0]),
+  'commit-garrison': (engine, body) =>
     engine.commitGarrison(body as Parameters<WorldEngine['commitGarrison']>[0]),
-  'request-scout': (body) =>
+  'request-scout': (engine, body) =>
     engine.requestScout(body as Parameters<WorldEngine['requestScout']>[0]),
-  'respond-scout': (body) =>
+  'respond-scout': (engine, body) =>
     engine.respondScout(body as Parameters<WorldEngine['respondScout']>[0]),
-  'launch-stealth-march': (body) =>
+  'launch-stealth-march': (engine, body) =>
     engine.launchStealthMarch(body as Parameters<WorldEngine['launchStealthMarch']>[0]),
-  'reveal-march': (body) => engine.revealMarch(body as Parameters<WorldEngine['revealMarch']>[0]),
-  'resolve-battle': (body) =>
+  'reveal-march': (engine, body) =>
+    engine.revealMarch(body as Parameters<WorldEngine['revealMarch']>[0]),
+  'resolve-battle': (engine, body) =>
     engine.resolveBattle(body as Parameters<WorldEngine['resolveBattle']>[0]),
-  'claim-rift-collapse': (body) =>
+  'claim-rift-collapse': (engine, body) =>
     engine.claimRiftCollapse(body as Parameters<WorldEngine['claimRiftCollapse']>[0]),
-  'spawn-rift': () => engine.spawnRiftNow(),
-  'create-warband': (body) =>
+  'spawn-rift': (engine) => engine.spawnRiftNow(),
+  'create-warband': (engine, body) =>
     engine.createWarband(body as Parameters<WorldEngine['createWarband']>[0]),
-  'join-warband': (body) => engine.joinWarband(body as Parameters<WorldEngine['joinWarband']>[0]),
-  'sign-treaty': (body) => engine.signTreaty(body as Parameters<WorldEngine['signTreaty']>[0]),
-  'post-bounty': (body) => engine.postBounty(body as Parameters<WorldEngine['postBounty']>[0]),
-  'claim-bounty': (body) => engine.claimBounty(body as Parameters<WorldEngine['claimBounty']>[0]),
-  'equip-relic': (body) => engine.equipRelic(body as Parameters<WorldEngine['equipRelic']>[0]),
+  'join-warband': (engine, body) =>
+    engine.joinWarband(body as Parameters<WorldEngine['joinWarband']>[0]),
+  'sign-treaty': (engine, body) =>
+    engine.signTreaty(body as Parameters<WorldEngine['signTreaty']>[0]),
+  'post-bounty': (engine, body) =>
+    engine.postBounty(body as Parameters<WorldEngine['postBounty']>[0]),
+  'claim-bounty': (engine, body) =>
+    engine.claimBounty(body as Parameters<WorldEngine['claimBounty']>[0]),
+  'equip-relic': (engine, body) =>
+    engine.equipRelic(body as Parameters<WorldEngine['equipRelic']>[0]),
 };
 
 async function dispatchAction(
   actionName: string,
   payload: Record<string, unknown>,
-): Promise<unknown> {
+  fallbackRealmId?: unknown,
+): Promise<{ realmId: number; result: unknown }> {
   const handler = ACTION_HANDLERS[actionName];
   if (!handler) {
     throw new ActionError(`Unknown action: ${actionName}`, 404);
   }
-  return handler(payload);
+  const realmId = parseRealmId(payload.realmId ?? fallbackRealmId);
+  const engine = getRealmEngine(realmId);
+  const result = await handler(engine, payload);
+  return { realmId, result };
 }
+
+// ============================================================================
+// Circuit Artifact Serving Cache (for browser WS fallback)
+// ============================================================================
 
 const ALLOWED_CIRCUIT_ARTIFACTS = new Set([
   'garrison_commit.wasm',
@@ -120,27 +221,50 @@ const ALLOWED_CIRCUIT_ARTIFACTS = new Set([
   'stealth_march.wasm',
   'stealth_march_final.zkey',
 ]);
-const circuitArtifactBase64Cache = new Map<string, string>();
+const circuitArtifactBase64Cache = new Map<string, { mtimeMs: number; base64: string }>();
 const webCircuitsDir = path.resolve(__dirname, '../../web/public/circuits');
 
 function getCircuitArtifactBase64(filename: string): string | null {
   if (!ALLOWED_CIRCUIT_ARTIFACTS.has(filename)) return null;
-  const cached = circuitArtifactBase64Cache.get(filename);
-  if (cached) return cached;
   const fullPath = path.join(webCircuitsDir, filename);
   if (!fs.existsSync(fullPath)) return null;
+  const stat = fs.statSync(fullPath);
+  const cached = circuitArtifactBase64Cache.get(filename);
+  if (cached && cached.mtimeMs === stat.mtimeMs) return cached.base64;
   const b64 = fs.readFileSync(fullPath).toString('base64');
-  circuitArtifactBase64Cache.set(filename, b64);
+  circuitArtifactBase64Cache.set(filename, { mtimeMs: stat.mtimeMs, base64: b64 });
   return b64;
 }
 
+// ============================================================================
+// WebSocket Transport (per-socket realm subscription)
+// ============================================================================
+
 wss.on('connection', (ws) => {
+  const defaultRealmId = 1;
+  clientRealms.set(ws, defaultRealmId);
+
   ws.send(
     JSON.stringify({
-      type: 'snapshot',
-      data: engine.getSnapshot(),
+      type: 'realms',
+      data: getRealmSummaries(),
     }),
   );
+
+  const primary = realms.get(defaultRealmId);
+  if (primary) {
+    ws.send(
+      JSON.stringify({
+        type: 'snapshot',
+        realmId: defaultRealmId,
+        data: primary.getSnapshot(),
+      }),
+    );
+  }
+
+  ws.on('close', () => {
+    clientRealms.delete(ws);
+  });
 
   ws.on('message', async (raw) => {
     let msg: Record<string, unknown>;
@@ -150,31 +274,50 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    const sendReply = (reply: Record<string, unknown>) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(reply));
+      }
+    };
+
+    if (msg?.type === 'subscribe') {
+      try {
+        const realmId = parseRealmId(msg.realmId);
+        const target = getRealmEngine(realmId);
+        clientRealms.set(ws, realmId);
+        sendReply({
+          type: 'snapshot',
+          realmId,
+          data: target.getSnapshot(),
+        });
+      } catch (err) {
+        sendReply({
+          type: 'error',
+          error: err instanceof Error ? err.message : 'Invalid realm subscription',
+        });
+      }
+      return;
+    }
+
     if (msg?.type === 'circuit_artifact') {
       const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
       const filename = typeof msg.filename === 'string' ? msg.filename : '';
       const base64 = getCircuitArtifactBase64(filename);
-      if (ws.readyState === WebSocket.OPEN) {
-        if (base64) {
-          ws.send(
-            JSON.stringify({
-              type: 'circuit_artifact_result',
-              requestId,
-              ok: true,
-              filename,
-              base64,
-            }),
-          );
-        } else {
-          ws.send(
-            JSON.stringify({
-              type: 'circuit_artifact_result',
-              requestId,
-              ok: false,
-              error: `Circuit artifact not found: ${filename}`,
-            }),
-          );
-        }
+      if (base64) {
+        sendReply({
+          type: 'circuit_artifact_result',
+          requestId,
+          ok: true,
+          filename,
+          base64,
+        });
+      } else {
+        sendReply({
+          type: 'circuit_artifact_result',
+          requestId,
+          ok: false,
+          error: `Circuit artifact not found: ${filename}`,
+        });
       }
       return;
     }
@@ -188,19 +331,18 @@ wss.on('connection', (ws) => {
         ? (msg.payload as Record<string, unknown>)
         : {};
 
-    const sendReply = (reply: Record<string, unknown>) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify(reply));
-      }
-    };
-
     try {
-      const data = await dispatchAction(action, payload);
+      const { realmId, result } = await dispatchAction(
+        action,
+        payload,
+        msg.realmId ?? clientRealms.get(ws),
+      );
       sendReply({
         type: 'action_result',
         requestId,
+        realmId,
         ok: true,
-        data,
+        data: result,
       });
     } catch (err) {
       if (err instanceof ActionError) {
@@ -247,26 +389,79 @@ function wrap(handler: (req: Request) => Promise<unknown> | unknown) {
   };
 }
 
-// Public read endpoints
+// ============================================================================
+// Public Read & Multi-Shard Management Endpoints
+// ============================================================================
+
 app.get('/api/health', (_req, res) => {
+  const primary = getRealmEngine(1);
   res.json({
     ok: true,
     realmId: 1,
+    realmCount: realms.size,
     serverTime: Date.now(),
-    latestDrand: engine.getLatestDrand(),
+    latestDrand: primary.getLatestDrand(),
   });
 });
 
-app.get('/api/realm', (_req, res) => {
-  res.json(engine.getSnapshot());
+app.get('/api/realms', (_req, res) => {
+  res.json({ realms: getRealmSummaries() });
 });
 
-app.get('/api/events', (req, res) => {
-  const since = Number(req.query.since) || 0;
-  res.json({ events: engine.getEventsSince(since) });
-});
+app.post(
+  '/api/realms/spawn',
+  wrap(async (req) => {
+    if (realms.size >= MAX_REALMS) {
+      throw new ActionError(`Maximum active shards reached (${MAX_REALMS})`, 409);
+    }
+    const body = (req.body ?? {}) as { name?: unknown; highStakes?: unknown };
+    const highStakes = Boolean(body.highStakes);
+    const id = nextRealmId++;
+    const roman = ROMAN_NUMERALS[id - 1] ?? String(id);
+    const rawName = typeof body.name === 'string' ? body.name.trim().slice(0, 48) : '';
+    const name =
+      rawName || (highStakes ? `Shard ${roman}: Crimson Riftlands` : `Shard ${roman}: Frontier Isles`);
 
-// Stellar Standards endpoints (SEP-50 v0.2.0 metadata + Soroban CAP-59/CAP-74 payloads)
+    const engine = await createAndBootRealm({
+      realmId: id,
+      name,
+      gridSize: 16,
+      speedMultiplier: 2,
+      bondCost: highStakes ? 90 : 60,
+      riftTierBias: highStakes ? 'high_stakes' : 'balanced',
+      stakesLabel: highStakes ? 'High-Stakes (90g Bond)' : 'Blitz (60g Bond)',
+      maxActiveRifts: 6,
+    });
+
+    return {
+      ok: true,
+      realm: engine.getSummary(),
+      realms: getRealmSummaries(),
+    };
+  }),
+);
+
+app.get(
+  '/api/realm',
+  wrap((req) => {
+    const realmId = parseRealmId(req.query.realmId);
+    return getRealmEngine(realmId).getSnapshot();
+  }),
+);
+
+app.get(
+  '/api/events',
+  wrap((req) => {
+    const realmId = parseRealmId(req.query.realmId);
+    const since = Number(req.query.since) || 0;
+    return { events: getRealmEngine(realmId).getEventsSince(since) };
+  }),
+);
+
+// ============================================================================
+// Stellar Standards Endpoints (SEP-50 v0.2.0 metadata + Soroban CAP-59/CAP-74)
+// ============================================================================
+
 const CIRCUIT_NAMES: readonly CircuitName[] = [
   'garrison_commit',
   'scout_response',
@@ -284,15 +479,20 @@ interface EncodedSorobanVkey {
   ic: string[];
 }
 
-let cachedSorobanVkeys: Record<CircuitName, EncodedSorobanVkey> | null = null;
+const cachedSorobanVkeys = new Map<CircuitName, { keyJson: string; encoded: EncodedSorobanVkey }>();
 
 function getEncodedSorobanVkeys(): Record<CircuitName, EncodedSorobanVkey> {
-  if (cachedSorobanVkeys) return cachedSorobanVkeys;
   const out = {} as Record<CircuitName, EncodedSorobanVkey>;
   for (const name of CIRCUIT_NAMES) {
     const rawVk = loadVkey(name) as unknown as SnarkjsVerifyingKey;
+    const keyJson = JSON.stringify(rawVk);
+    const cached = cachedSorobanVkeys.get(name);
+    if (cached && cached.keyJson === keyJson) {
+      out[name] = cached.encoded;
+      continue;
+    }
     const encoded = encodeVerifyingKeyForSoroban(rawVk);
-    out[name] = {
+    const entry: EncodedSorobanVkey = {
       protocol: encoded.protocol,
       curve: encoded.curve,
       nPublic: encoded.nPublic,
@@ -302,93 +502,96 @@ function getEncodedSorobanVkeys(): Record<CircuitName, EncodedSorobanVkey> {
       delta: encoded.delta.hex,
       ic: encoded.ic.map((pt) => pt.hex),
     };
+    cachedSorobanVkeys.set(name, { keyJson, encoded: entry });
+    out[name] = entry;
   }
-  cachedSorobanVkeys = out;
   return out;
 }
 
-app.get('/api/sep50/deed/:q/:r', (req, res) => {
-  const q = Number(req.params.q);
-  const r = Number(req.params.r);
-  const snapshot = engine.getSnapshot();
-  if (
-    !Number.isInteger(q) ||
-    !Number.isInteger(r) ||
-    q < 0 ||
-    q >= snapshot.gridSize ||
-    r < 0 ||
-    r >= snapshot.gridSize
-  ) {
-    res.status(400).json({ ok: false, error: `Coordinates (${req.params.q}, ${req.params.r}) out of bounds` });
-    return;
-  }
-  const tile = snapshot.tiles.find((t) => t.q === q && t.r === r);
-  if (!tile) {
-    res.status(404).json({ ok: false, error: `Tile (${q}, ${r}) not found` });
-    return;
-  }
-  const tokenId = tile.deedTokenId ?? computeLandDeedTokenId(snapshot.realmId, tile.q, tile.r);
-  const metadata = buildLandDeedMetadata({
-    shardId: snapshot.realmId,
-    q: tile.q,
-    r: tile.r,
-    biome: tile.biome,
-    keepLevel: tile.structures.keep,
-    barracksLevel: tile.structures.barracks,
-    watchtowerLevel: tile.structures.watchtower,
-    vaultLevel: tile.structures.vault,
-    tokenId,
-    threatTier: tile.threatTier,
-  });
-
-  if (req.query.envelope === '1') {
-    res.json({
+app.get(
+  '/api/sep50/deed/:q/:r',
+  wrap((req) => {
+    const realmId = parseRealmId(req.query.realmId);
+    const snapshot = getRealmEngine(realmId).getSnapshot();
+    const q = Number(req.params.q);
+    const r = Number(req.params.r);
+    if (
+      !Number.isInteger(q) ||
+      !Number.isInteger(r) ||
+      q < 0 ||
+      q >= snapshot.gridSize ||
+      r < 0 ||
+      r >= snapshot.gridSize
+    ) {
+      throw new ActionError(`Coordinates (${req.params.q}, ${req.params.r}) out of bounds`, 400);
+    }
+    const tile = snapshot.tiles.find((t) => t.q === q && t.r === r);
+    if (!tile) {
+      throw new ActionError(`Tile (${q}, ${r}) not found`, 404);
+    }
+    const tokenId = tile.deedTokenId ?? computeLandDeedTokenId(snapshot.realmId, tile.q, tile.r);
+    const metadata = buildLandDeedMetadata({
+      shardId: snapshot.realmId,
+      q: tile.q,
+      r: tile.r,
+      biome: tile.biome,
+      keepLevel: tile.structures.keep,
+      barracksLevel: tile.structures.barracks,
+      watchtowerLevel: tile.structures.watchtower,
+      vaultLevel: tile.structures.vault,
       tokenId,
-      dataUri: toDataUri(metadata),
-      metadata,
+      threatTier: tile.threatTier,
     });
-    return;
-  }
-  res.json(metadata);
-});
 
-app.get('/api/sep50/relic/:tokenId', (req, res) => {
-  const tokenId = Number(req.params.tokenId);
-  if (!Number.isInteger(tokenId) || tokenId <= 0) {
-    res.status(400).json({ ok: false, error: `Invalid relic tokenId: ${req.params.tokenId}` });
-    return;
-  }
-  const snapshot = engine.getSnapshot();
-  const relic = snapshot.relics.find((item) => item.tokenId === tokenId);
-  if (!relic) {
-    res.status(404).json({ ok: false, error: `Relic NFT #${tokenId} not found` });
-    return;
-  }
-  const rift = snapshot.rifts.find((item) => item.id === relic.mintedFromRiftId);
-  const metadata = buildRelicMetadata({
-    relicKind: relic.kind,
-    powerBonusBps: relic.powerBonusBps,
-    mintedFromRiftId: relic.mintedFromRiftId,
-    drandRound: rift?.drandRound ?? snapshot.latestDrand.round,
-    tokenId: relic.tokenId,
-    name: relic.name,
-  });
+    if (req.query.envelope === '1') {
+      return {
+        tokenId,
+        dataUri: toDataUri(metadata),
+        metadata,
+      };
+    }
+    return metadata;
+  }),
+);
 
-  if (req.query.envelope === '1') {
-    res.json({
+app.get(
+  '/api/sep50/relic/:tokenId',
+  wrap((req) => {
+    const realmId = parseRealmId(req.query.realmId);
+    const snapshot = getRealmEngine(realmId).getSnapshot();
+    const tokenId = Number(req.params.tokenId);
+    if (!Number.isInteger(tokenId) || tokenId <= 0) {
+      throw new ActionError(`Invalid relic tokenId: ${req.params.tokenId}`, 400);
+    }
+    const relic = snapshot.relics.find((item) => item.tokenId === tokenId);
+    if (!relic) {
+      throw new ActionError(`Relic NFT #${tokenId} not found`, 404);
+    }
+    const rift = snapshot.rifts.find((item) => item.id === relic.mintedFromRiftId);
+    const metadata = buildRelicMetadata({
+      relicKind: relic.kind,
+      powerBonusBps: relic.powerBonusBps,
+      mintedFromRiftId: relic.mintedFromRiftId,
+      drandRound: rift?.drandRound ?? snapshot.latestDrand.round,
       tokenId: relic.tokenId,
-      dataUri: toDataUri(metadata),
-      metadata,
+      name: relic.name,
     });
-    return;
-  }
-  res.json(metadata);
-});
+
+    if (req.query.envelope === '1') {
+      return {
+        tokenId: relic.tokenId,
+        dataUri: toDataUri(metadata),
+        metadata,
+      };
+    }
+    return metadata;
+  }),
+);
 
 app.get(
   '/api/soroban/drand',
   wrap(async () => {
-    const latest = engine.getLatestDrand();
+    const latest = getRealmEngine(1).getLatestDrand();
     const isBlsCompressed = /^[0-9a-fA-F]{96}$/.test(latest.signature);
     const pulse = isBlsCompressed
       ? latest
@@ -424,7 +627,14 @@ app.use('/api/action', verifyOptionalStellarAuth);
 
 app.post(
   '/api/action/:name',
-  wrap((req) => dispatchAction(String(req.params.name), (req.body ?? {}) as Record<string, unknown>)),
+  wrap(async (req) => {
+    const { result } = await dispatchAction(
+      String(req.params.name),
+      (req.body ?? {}) as Record<string, unknown>,
+      req.query.realmId,
+    );
+    return result;
+  }),
 );
 
 // Single-origin static hosting when apps/web/dist is built
@@ -442,21 +652,47 @@ if (fs.existsSync(webIndexHtml)) {
 }
 
 async function main(): Promise<void> {
-  await engine.init();
+  await createAndBootRealm({
+    realmId: 1,
+    name: 'Shard I: Shattered Meadows',
+    gridSize: 16,
+    speedMultiplier: 2,
+    bondCost: 60,
+    riftTierBias: 'balanced',
+    stakesLabel: 'Blitz (60g Bond)',
+    maxActiveRifts: 6,
+  });
+
+  await createAndBootRealm({
+    realmId: 2,
+    name: 'Shard II: Abyssal Frontier',
+    gridSize: 16,
+    speedMultiplier: 2,
+    bondCost: 90,
+    riftTierBias: 'high_stakes',
+    stakesLabel: 'High-Stakes (90g Bond)',
+    maxActiveRifts: 6,
+  });
+
   server.listen(PORT, () => {
-    const drand = engine.getLatestDrand();
+    const drand = getRealmEngine(1).getLatestDrand();
     console.log(
-      `[HEX & DAGGER Node] Authoritative World Node listening on http://localhost:${PORT} (WS /ws)`,
+      `[HEX & DAGGER Node] Authoritative Multi-Shard World Node listening on http://localhost:${PORT} (WS /ws)`,
     );
     console.log(
-      `[HEX & DAGGER Node] drand=${drand.source} round=#${drand.round} | Groth16 BN254 vkeys preloaded`,
+      `[HEX & DAGGER Node] ${realms.size}× 16×16 Shards live | drand=${drand.source} round=#${drand.round} | Groth16 BN254 vkeys preloaded`,
     );
   });
 }
 
 function shutdown(): void {
-  engine.stop();
-  if (broadcastTimer) clearTimeout(broadcastTimer);
+  for (const r of realms.values()) {
+    r.stop();
+  }
+  for (const timer of broadcastTimers.values()) {
+    clearTimeout(timer);
+  }
+  broadcastTimers.clear();
   wss.close();
   server.closeAllConnections?.();
   server.close(() => process.exit(0));

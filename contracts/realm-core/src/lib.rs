@@ -2311,4 +2311,53 @@ mod test {
         assert_eq!(w.gold.balance(&bob), 500 * ONE_GOLD);
         assert!(!w.core.get_treaty(&alice, &bob).unwrap().active);
     }
+
+    #[test]
+    fn test_grid_size_16x16_corner_valid() {
+        assert_eq!(GRID_SIZE, 16);
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(500 * ONE_GOLD));
+
+        let salt = U256::from_u128(&env, 777);
+        let commit = w.zk.commit_garrison(&4, &3, &2, &1, &0, &salt);
+        let proof = prove_for_inputs(
+            &env,
+            &w.c_garrison,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &commit),
+                U256::from_u32(&env, 1),
+                U256::from_u32(&env, STARTING_UNITS),
+            ],
+        );
+        w.core
+            .claim_stronghold(&alice, &1, &15, &15, &commit, &1, &proof);
+        assert_eq!(w.core.get_tile(&1, &15, &15).unwrap().owner, alice);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #5)")]
+    fn test_grid_size_16x16_rejects_coord_16() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(500 * ONE_GOLD));
+
+        let salt = U256::from_u128(&env, 778);
+        let commit = w.zk.commit_garrison(&4, &3, &2, &1, &0, &salt);
+        let proof = prove_for_inputs(
+            &env,
+            &w.c_garrison,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &commit),
+                U256::from_u32(&env, 1),
+                U256::from_u32(&env, STARTING_UNITS),
+            ],
+        );
+        w.core
+            .claim_stronghold(&alice, &1, &16, &0, &commit, &1, &proof);
+    }
 }

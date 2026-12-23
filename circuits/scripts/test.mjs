@@ -242,7 +242,9 @@ async function runStealthMarchTests() {
     { label: "short positive move (2,2)->(4,3), dist=3 <= 3", originQ: 2, originR: 2, targetQ: 4, targetR: 3, maxRange: 3, vanguard: 5, ranger: 3, arcanist: 2, raider: 0, maxSquadUnits: 20 },
     { label: "opposite-sign diagonal (5,5)->(7,3), dist=2 <= 2", originQ: 5, originR: 5, targetQ: 7, targetR: 3, maxRange: 2, vanguard: 1, ranger: 0, arcanist: 0, raider: 4, maxSquadUnits: 10 },
     { label: "negative direction (6,7)->(4,5), dist=4 <= 4", originQ: 6, originR: 7, targetQ: 4, targetR: 5, maxRange: 4, vanguard: 10, ranger: 10, arcanist: 5, raider: 5, maxSquadUnits: 30 },
-    { label: "max board span (9,9)->(0,0), dist=18 <= 18", originQ: 9, originR: 9, targetQ: 0, targetR: 0, maxRange: 18, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "max 16x16 board span (0,0)->(15,15), dist=30 <= 30", originQ: 0, originR: 0, targetQ: 15, targetR: 15, maxRange: 30, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "max 16x16 negative span (15,15)->(0,0), dist=30 <= 30", originQ: 15, originR: 15, targetQ: 0, targetR: 0, maxRange: 30, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "extended coord (9,12)->(10,15), dist=4 <= 4", originQ: 9, originR: 12, targetQ: 10, targetR: 15, maxRange: 4, vanguard: 2, ranger: 1, arcanist: 0, raider: 1, maxSquadUnits: 10 },
     { label: "zero distance stay-in-place (3,4)->(3,4), dist=0 <= 1", originQ: 3, originR: 4, targetQ: 3, targetR: 4, maxRange: 1, vanguard: 2, ranger: 2, arcanist: 0, raider: 0, maxSquadUnits: 4 },
   ];
 
@@ -318,12 +320,28 @@ async function runStealthMarchTests() {
     });
   });
 
-  await expectConstraintFailure("rejects targetQ out of [0, 9] bounds (targetQ=10)", async () => {
+  await expectConstraintFailure("rejects targetQ out of [0, 15] bounds (targetQ=16)", async () => {
     await proveStealthMarch({
-      originQ: 9,
+      originQ: 15,
       originR: 5,
-      targetQ: 10,
+      targetQ: 16,
       targetR: 5,
+      maxRange: 3,
+      vanguard: 3,
+      ranger: 0,
+      arcanist: 0,
+      raider: 0,
+      salt: randomFieldSalt(),
+      maxSquadUnits: 10,
+    });
+  });
+
+  await expectConstraintFailure("rejects targetR out of [0, 15] bounds (targetR=16)", async () => {
+    await proveStealthMarch({
+      originQ: 5,
+      originR: 15,
+      targetQ: 5,
+      targetR: 16,
       maxRange: 3,
       vanguard: 3,
       ranger: 0,

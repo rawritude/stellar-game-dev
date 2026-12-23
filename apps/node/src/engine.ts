@@ -21,6 +21,7 @@ import {
   type LordProfile,
   type ProofReceipt,
   type RealmSnapshot,
+  type RealmSummary,
   type RecruitOrder,
   type RelicNFT,
   type RiftDungeon,
@@ -96,11 +97,12 @@ const CATACLYSM_CATALOG: Array<{
 ];
 
 const ZERO_SQUAD: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
-const GRID_SIZE = 10;
-const REALM_ID = 1;
-const REALM_NAME = 'Shard I: Shattered Meadows';
-const SPEED_MULTIPLIER = 4;
-const STRONGHOLD_BOND_GOLD = 60;
+const DEFAULT_GRID_SIZE = 16;
+const DEFAULT_REALM_ID = 1;
+const DEFAULT_REALM_NAME = 'Shard I: Shattered Meadows';
+const DEFAULT_SPEED_MULTIPLIER = 2;
+const DEFAULT_STRONGHOLD_BOND_GOLD = 60;
+const DEFAULT_MAX_ACTIVE_RIFTS = 6;
 const STARTER_GOLD = 250;
 const SCOUT_FEE_GOLD = 20;
 const SCOUT_DEFENDER_REWARD = 5;
@@ -108,24 +110,37 @@ const SCOUT_DEADLINE_MS = 25_000;
 const REVEAL_DEADLINE_MS = 25_000;
 const RIFT_SPAWN_INTERVAL_MS = 45_000;
 const CATACLYSM_ROTATE_MS = 90_000;
-const MAX_ACTIVE_RIFTS = 4;
 const MAX_RECENT_EVENTS = 120;
 const MAX_RECENT_PROOFS = 50;
+
+export type RiftTierBias = 'balanced' | 'high_stakes';
+
+export interface WorldEngineOptions {
+  realmId?: number;
+  name?: string;
+  gridSize?: number;
+  speedMultiplier?: number;
+  bondCost?: number;
+  riftTierBias?: RiftTierBias;
+  stakesLabel?: string;
+  maxActiveRifts?: number;
+  onStateChange?: (realmId: number) => void;
+}
 
 function makeId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
 }
 
-function isValidCoord(q: unknown, r: unknown): q is number {
+function isValidCoord(q: unknown, r: unknown, gridSize: number): q is number {
   return (
     typeof q === 'number' &&
     typeof r === 'number' &&
     Number.isInteger(q) &&
     Number.isInteger(r) &&
     q >= 0 &&
-    q < GRID_SIZE &&
+    q < gridSize &&
     r >= 0 &&
-    r < GRID_SIZE
+    r < gridSize
   );
 }
 
@@ -155,6 +170,16 @@ function parseTrap(raw: unknown): TrapType {
 }
 
 export class WorldEngine {
+  readonly realmId: number;
+  readonly name: string;
+  readonly gridSize: number;
+  readonly speedMultiplier: number;
+  readonly bondCost: number;
+  readonly riftTierBias: RiftTierBias;
+  readonly stakesLabel: string;
+  readonly maxActiveRifts: number;
+  readonly yieldMultiplier: number;
+
   private latestDrand: DrandPulse = getCachedDrandPulse();
   private activeCataclysm: CataclysmEvent | null = null;
   private tiles: TileState[] = [];
@@ -177,10 +202,25 @@ export class WorldEngine {
   private lastDrandRefreshAt = 0;
   private collapseNotified = new Set<string>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
-  private onStateChange?: () => void;
+  private onStateChange?: (realmId: number) => void;
 
-  constructor(onStateChange?: () => void) {
-    this.onStateChange = onStateChange;
+  constructor(opts: WorldEngineOptions = {}) {
+    this.realmId = opts.realmId ?? DEFAULT_REALM_ID;
+    this.name = opts.name ?? DEFAULT_REALM_NAME;
+    this.gridSize = opts.gridSize ?? DEFAULT_GRID_SIZE;
+    this.speedMultiplier = opts.speedMultiplier ?? DEFAULT_SPEED_MULTIPLIER;
+    this.bondCost = opts.bondCost ?? DEFAULT_STRONGHOLD_BOND_GOLD;
+    this.riftTierBias = opts.riftTierBias ?? 'balanced';
+    this.stakesLabel =
+      opts.stakesLabel ??
+      (this.riftTierBias === 'high_stakes'
+        ? `High-Stakes (${this.bondCost}g Bond)`
+        : `Blitz (${this.bondCost}g Bond)`);
+    this.maxActiveRifts = opts.maxActiveRifts ?? DEFAULT_MAX_ACTIVE_RIFTS;
+    this.yieldMultiplier = this.riftTierBias === 'high_stakes' ? 1.35 : 1.0;
+    this.nextDeedTokenId = this.realmId * 1000 + 1;
+    this.nextRelicTokenId = this.realmId * 5000 + 1;
+    this.onStateChange = opts.onStateChange;
   }
 
   async init(): Promise<void> {
@@ -190,27 +230,57 @@ export class WorldEngine {
     this.generateRealm();
     this.rotateCataclysm(this.latestDrand);
 
-    // Immediately spawn 2 mechanical Rift Dungeons:
-    // 1 already OPEN so players/agents can assault right away, 1 in TELEGRAPH countdown.
-    this.spawnMechanicalRift({
-      pulse: this.latestDrand,
-      tierOverride: 1,
-      immediateOpen: true,
-    });
-    this.spawnMechanicalRift({
-      pulse: this.latestDrand,
-      tierOverride: 2,
-      immediateOpen: false,
-      telegraphMs: 18_000,
-    });
+    // Immediately spawn 3 mechanical Rift Dungeons per shard:
+    // 2 already OPEN so players/agents can assault immediately, 1 in TELEGRAPH countdown.
+    if (this.riftTierBias === 'high_stakes') {
+      this.spawnMechanicalRift({
+        pulse: this.latestDrand,
+        tierOverride: 2,
+        immediateOpen: true,
+      });
+      this.spawnMechanicalRift({
+        pulse: this.latestDrand,
+        tierOverride: 2,
+        immediateOpen: true,
+      });
+      this.spawnMechanicalRift({
+        pulse: this.latestDrand,
+        tierOverride: 3,
+        immediateOpen: false,
+        telegraphMs: 18_000,
+      });
+    } else {
+      this.spawnMechanicalRift({
+        pulse: this.latestDrand,
+        tierOverride: 1,
+        immediateOpen: true,
+      });
+      this.spawnMechanicalRift({
+        pulse: this.latestDrand,
+        tierOverride: 2,
+        immediateOpen: true,
+      });
+      this.spawnMechanicalRift({
+        pulse: this.latestDrand,
+        tierOverride: 2,
+        immediateOpen: false,
+        telegraphMs: 18_000,
+      });
+    }
     this.lastRiftSpawnAt = Date.now();
 
-    this.emit('realm_booted', `${REALM_NAME} initialized via ${this.latestDrand.source} round #${this.latestDrand.round}`, {
-      realmId: REALM_ID,
-      drandRound: this.latestDrand.round,
-      drandSource: this.latestDrand.source,
-      activeRifts: this.rifts.length,
-    });
+    this.emit(
+      'realm_booted',
+      `${this.name} (${this.gridSize}×${this.gridSize}, ${this.stakesLabel}) initialized via ${this.latestDrand.source} round #${this.latestDrand.round}`,
+      {
+        realmId: this.realmId,
+        gridSize: this.gridSize,
+        stakesLabel: this.stakesLabel,
+        drandRound: this.latestDrand.round,
+        drandSource: this.latestDrand.source,
+        activeRifts: this.rifts.length,
+      },
+    );
 
     this.startTicker();
   }
@@ -229,26 +299,36 @@ export class WorldEngine {
     }, 2000);
   }
 
+  private realmSeedHex(baseHex: string, suffix = ''): string {
+    return crypto
+      .createHash('sha256')
+      .update(`${baseHex}:realm:${this.realmId}${suffix}`)
+      .digest('hex');
+  }
+
   private generateRealm(): void {
     const now = Date.now();
-    const seedHex = this.latestDrand.randomness;
+    const seedHex = this.realmSeedHex(this.latestDrand.randomness);
+    const center = Math.floor(this.gridSize / 2);
+    const outerThresh = Math.max(3, Math.round(this.gridSize * 0.36));
+    const midThresh = Math.max(2, Math.round(this.gridSize * 0.18));
     this.tiles = [];
 
-    for (let r = 0; r < GRID_SIZE; r++) {
-      for (let q = 0; q < GRID_SIZE; q++) {
-        const biome = generateBiome(seedHex, q, r);
-        const dist = hexDistance(q, r, 4, 4);
+    for (let r = 0; r < this.gridSize; r++) {
+      for (let q = 0; q < this.gridSize; q++) {
+        const biome = generateBiome(seedHex, q, r, this.gridSize);
+        const dist = hexDistance(q, r, center, center);
         const b = deterministicByte(seedHex, q * 13 + r * 29 + 5);
 
         let neutralGuards: Squad;
-        if (dist >= 4) {
+        if (dist >= outerThresh) {
           neutralGuards = {
             vanguard: 1 + (b % 2),
             ranger: 1,
             arcanist: 0,
             raider: (b >> 2) % 2,
           };
-        } else if (dist >= 2) {
+        } else if (dist >= midThresh) {
           neutralGuards = {
             vanguard: 2 + (b % 2),
             ranger: 1 + ((b >> 2) % 2),
@@ -286,13 +366,14 @@ export class WorldEngine {
 
   private notify(): void {
     if (this.onStateChange) {
-      this.onStateChange();
+      this.onStateChange(this.realmId);
     }
   }
 
   private emit(type: string, summary: string, payload: Record<string, unknown> = {}): GameEvent {
     const evt: GameEvent = {
       id: this.nextEventId++,
+      realmId: this.realmId,
       type,
       timestamp: Date.now(),
       summary,
@@ -329,10 +410,10 @@ export class WorldEngine {
   }
 
   private getTile(q: number, r: number): TileState {
-    if (!isValidCoord(q, r)) {
-      throw new ActionError(`Coordinates (${q}, ${r}) out of bounds [0..${GRID_SIZE - 1}]`);
+    if (!isValidCoord(q, r, this.gridSize)) {
+      throw new ActionError(`Coordinates (${q}, ${r}) out of bounds [0..${this.gridSize - 1}]`);
     }
-    const tile = this.tiles[r * GRID_SIZE + q];
+    const tile = this.tiles[r * this.gridSize + q];
     if (!tile) {
       throw new ActionError(`Tile (${q}, ${r}) not found`, 404);
     }
@@ -356,8 +437,8 @@ export class WorldEngine {
 
   private countDomainLinks(tile: TileState): number {
     if (!tile.owner) return 0;
-    return hexNeighbors(tile.q, tile.r, GRID_SIZE).filter((n) => {
-      const neighbor = this.tiles[n.r * GRID_SIZE + n.q];
+    return hexNeighbors(tile.q, tile.r, this.gridSize).filter((n) => {
+      const neighbor = this.tiles[n.r * this.gridSize + n.q];
       return Boolean(neighbor && neighbor.owner === tile.owner);
     }).length;
   }
@@ -412,12 +493,29 @@ export class WorldEngine {
     return this.events.filter((e) => e.id > sinceId);
   }
 
+  getSummary(): RealmSummary {
+    return {
+      realmId: this.realmId,
+      name: this.name,
+      gridSize: this.gridSize,
+      speedMultiplier: this.speedMultiplier,
+      stakesLabel: this.stakesLabel,
+      lordCount: Object.keys(this.lords).length,
+      ownedTileCount: this.tiles.filter((t) => t.owner !== null).length,
+      totalTiles: this.tiles.length,
+      activeRiftCount: this.rifts.filter((rf) => rf.status !== 'collapsed').length,
+    };
+  }
+
   getSnapshot(): RealmSnapshot {
     return {
-      realmId: REALM_ID,
-      name: REALM_NAME,
-      gridSize: GRID_SIZE,
-      speedMultiplier: SPEED_MULTIPLIER,
+      realmId: this.realmId,
+      name: this.name,
+      gridSize: this.gridSize,
+      speedMultiplier: this.speedMultiplier,
+      stakesLabel: this.stakesLabel,
+      bondCost: this.bondCost,
+      maxActiveRifts: this.maxActiveRifts,
       serverTime: Date.now(),
       latestDrand: this.latestDrand,
       activeCataclysm: this.activeCataclysm,
@@ -499,10 +597,10 @@ export class WorldEngine {
 
       if (rift.status === 'claimed' && rift.claimer) {
         const tile = this.getTile(rift.q, rift.r);
-        let essenceGain = 4 * rift.tier;
-        if (tile.biome === 'marsh') essenceGain = Math.round(essenceGain * 1.25);
-        if (this.activeCataclysm?.kind === 'rift_tempest') essenceGain = Math.round(essenceGain * 1.3);
-        rift.accumulatedEssence += essenceGain;
+        let essenceGain = 4 * rift.tier * this.yieldMultiplier;
+        if (tile.biome === 'marsh') essenceGain *= 1.25;
+        if (this.activeCataclysm?.kind === 'rift_tempest') essenceGain *= 1.3;
+        rift.accumulatedEssence += Math.round(essenceGain);
 
         // Periodic mechanical Rift Guardian Surge testing the claimer's stationed defense!
         if (now >= rift.nextSurgeAt && now < rift.collapsesAt) {
@@ -515,8 +613,8 @@ export class WorldEngine {
             rift.claimerThreatTier >= rift.tier;
 
           if (defended) {
-            const rewardGold = 15 * rift.tier;
-            const rewardEssence = 12 * rift.tier;
+            const rewardGold = Math.round(15 * rift.tier * this.yieldMultiplier);
+            const rewardEssence = Math.round(12 * rift.tier * this.yieldMultiplier);
             if (claimerLord) {
               claimerLord.gold += rewardGold;
               claimerLord.essence += rewardEssence;
@@ -580,9 +678,9 @@ export class WorldEngine {
       }
     }
 
-    // 3. Mechanical Rift Spawner (~45s, up to 4 active Rifts)
+    // 3. Mechanical Rift Spawner (~45s, up to maxActiveRifts per shard)
     const activeRiftsCount = this.rifts.filter((rf) => rf.status !== 'collapsed').length;
-    if (activeRiftsCount < MAX_ACTIVE_RIFTS && now - this.lastRiftSpawnAt >= RIFT_SPAWN_INTERVAL_MS) {
+    if (activeRiftsCount < this.maxActiveRifts && now - this.lastRiftSpawnAt >= RIFT_SPAWN_INTERVAL_MS) {
       this.lastRiftSpawnAt = now;
       this.spawnMechanicalRift({
         pulse: this.latestDrand,
@@ -706,8 +804,8 @@ export class WorldEngine {
       if (tile.biome === 'ashlands') {
         candidates.push(tile, tile, tile, tile);
       } else {
-        const isBorderland = hexNeighbors(tile.q, tile.r, GRID_SIZE).some((n) => {
-          const neighbor = this.tiles[n.r * GRID_SIZE + n.q];
+        const isBorderland = hexNeighbors(tile.q, tile.r, this.gridSize).some((n) => {
+          const neighbor = this.tiles[n.r * this.gridSize + n.q];
           return Boolean(neighbor && neighbor.owner !== null);
         });
         if (isBorderland) {
@@ -719,16 +817,28 @@ export class WorldEngine {
     }
 
     const pool = candidates.length > 0 ? candidates : neutralFree;
-    const b1 = deterministicByte(opts.pulse.randomness, seedCounter * 5);
-    const b2 = deterministicByte(opts.pulse.randomness, seedCounter * 5 + 1);
+    const riftSeed = this.realmSeedHex(opts.pulse.randomness, `:rift:${seedCounter}`);
+    const b1 = deterministicByte(riftSeed, 1);
+    const b2 = deterministicByte(riftSeed, 2);
     const chosenTile = pool[(b1 * 257 + b2 + seedCounter * 17) % pool.length];
 
-    const tierRoll = deterministicByte(opts.pulse.randomness, seedCounter * 5 + 2) % 100;
+    const tierRoll = deterministicByte(riftSeed, 3) % 100;
     const tier: RiftTier =
-      opts.tierOverride ?? (tierRoll < 50 ? 1 : tierRoll < 85 ? 2 : 3);
+      opts.tierOverride ??
+      (this.riftTierBias === 'high_stakes'
+        ? tierRoll < 20
+          ? 1
+          : tierRoll < 65
+            ? 2
+            : 3
+        : tierRoll < 50
+          ? 1
+          : tierRoll < 85
+            ? 2
+            : 3);
 
     const names = RIFT_NAMES[tier];
-    const name = names[deterministicByte(opts.pulse.randomness, seedCounter * 5 + 3) % names.length];
+    const name = names[deterministicByte(riftSeed, 4) % names.length];
 
     const guardians: Squad =
       tier === 1
@@ -813,7 +923,7 @@ export class WorldEngine {
     earlyExtract: boolean,
   ): { relic: RelicNFT; goldBurst: number; essenceBurst: number } {
     const claimer = this.getLord(claimerAddress);
-    const mult = earlyExtract ? 0.5 : 1.0;
+    const mult = (earlyExtract ? 0.5 : 1.0) * this.yieldMultiplier;
     const goldBurst = Math.round(60 * rift.tier * mult);
     const essenceBurst = Math.round((rift.accumulatedEssence + 40 * rift.tier) * mult);
 
@@ -943,8 +1053,8 @@ export class WorldEngine {
     if (this.tiles.some((t) => t.owner === lord.address && t.isStronghold)) {
       throw new ActionError('Lord already controls a Stronghold', 409);
     }
-    if (lord.gold < STRONGHOLD_BOND_GOLD) {
-      throw new ActionError(`Insufficient Gold: need ${STRONGHOLD_BOND_GOLD} Gold bond`, 400);
+    if (lord.gold < this.bondCost) {
+      throw new ActionError(`Insufficient Gold: need ${this.bondCost} Gold bond`, 400);
     }
 
     const { verified, signals } = await verifyGroth16Proof(
@@ -978,8 +1088,8 @@ export class WorldEngine {
       body.provingMs,
     );
 
-    lord.gold -= STRONGHOLD_BOND_GOLD;
-    lord.bondedGold += STRONGHOLD_BOND_GOLD;
+    lord.gold -= this.bondCost;
+    lord.bondedGold += this.bondCost;
 
     tile.owner = lord.address;
     tile.deedTokenId = this.nextDeedTokenId++;
@@ -1131,7 +1241,7 @@ export class WorldEngine {
 
     let harvestedGold = 0;
     if (ownsTile) {
-      let goldPerMin = 24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0);
+      let goldPerMin = (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * this.yieldMultiplier;
       if (tile.biome === 'meadow') goldPerMin *= 1.25;
       if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
       if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
@@ -1146,7 +1256,7 @@ export class WorldEngine {
 
     let harvestedEssence = 0;
     if (holdsRift && rift) {
-      harvestedEssence = Math.floor(rift.accumulatedEssence);
+      harvestedEssence = Math.floor(rift.accumulatedEssence * this.yieldMultiplier);
       if (hasCrown) {
         harvestedEssence = Math.round(harvestedEssence * 1.2);
       }
@@ -1601,7 +1711,7 @@ export class WorldEngine {
 
     // Case 1: Target has an OPEN unclaimed Rift Dungeon -> resolve immediately vs Rift guardians!
     if (rift && rift.status === 'open') {
-      const originTile = this.tiles[march.fromR * GRID_SIZE + march.fromQ] ?? null;
+      const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
       const defenderSquadSnapshot: Squad = { ...rift.guardians };
       const combat = resolveCombat({
         attacker: squad,
@@ -1627,8 +1737,8 @@ export class WorldEngine {
         rift.claimerThreatTier = computeThreatTier(combat.attackerSurvivors, 0);
         rift.nextSurgeAt = now + 35_000;
 
-        claimBonusGold = 25 * rift.tier;
-        claimBonusEssence = 15 * rift.tier;
+        claimBonusGold = Math.round(25 * rift.tier * this.yieldMultiplier);
+        claimBonusEssence = Math.round(15 * rift.tier * this.yieldMultiplier);
         attacker.gold += claimBonusGold;
         attacker.essence += claimBonusEssence;
         attacker.victories += 1;
@@ -1705,7 +1815,57 @@ export class WorldEngine {
       };
     }
 
-    // Case 2: Target is owned by a rival Lord OR is a rival-claimed Rift -> PvP siege!
+    // Case 2: Friendly troop reinforcement / relocation (NO self-combat!)
+    // Triggers when target is owned by attacker, owned by a Warband ally, or hosts a claimed Rift held by attacker.
+    const targetOwnerLord = targetTile.owner ? this.lords[targetTile.owner] : null;
+    const sameWarband =
+      Boolean(attacker.warbandId) &&
+      Boolean(targetOwnerLord?.warbandId) &&
+      targetOwnerLord?.warbandId === attacker.warbandId;
+    const holdsClaimedRiftHere = Boolean(
+      rift && rift.status === 'claimed' && rift.claimer === attacker.address,
+    );
+    const isRivalClaimedRift = Boolean(
+      rift && rift.status === 'claimed' && rift.claimer && rift.claimer !== attacker.address,
+    );
+
+    if (
+      holdsClaimedRiftHere ||
+      ((targetTile.owner === attacker.address || sameWarband) && !isRivalClaimedRift)
+    ) {
+      const addedUnits = totalSquadUnits(squad);
+      targetTile.reserveUnits += addedUnits;
+      march.status = 'resolved';
+      march.outcomeSummary = `Reinforced (${targetTile.q},${targetTile.r}) with +${addedUnits} critters!`;
+      this.emit(
+        'troops_reinforced',
+        `${attacker.callsign} reinforced (${targetTile.q},${targetTile.r}) with +${addedUnits} critters!`,
+        {
+          marchId: march.id,
+          q: targetTile.q,
+          r: targetTile.r,
+          fromQ: march.fromQ,
+          fromR: march.fromR,
+          targetQ: targetTile.q,
+          targetR: targetTile.r,
+          attacker: attacker.address,
+          addedUnits,
+          newReserve: targetTile.reserveUnits,
+        },
+      );
+      this.notify();
+      return {
+        ok: true,
+        march,
+        reinforced: true,
+        addedUnits,
+        newReserve: targetTile.reserveUnits,
+        tile: targetTile,
+        snapshot: this.getSnapshot(),
+      };
+    }
+
+    // Case 3: Target is owned by a rival Lord OR is a rival-claimed Rift -> PvP siege!
     const rivalAddress =
       rift && rift.status === 'claimed' && rift.claimer && rift.claimer !== attacker.address
         ? rift.claimer
@@ -1773,23 +1933,8 @@ export class WorldEngine {
       };
     }
 
-    // Case 3: Self-owned tile -> reinforcement
-    if (targetTile.owner === attacker.address) {
-      targetTile.reserveUnits += march.squadSize;
-      march.status = 'resolved';
-      march.outcomeSummary = `Reinforced (${targetTile.q},${targetTile.r}) with +${march.squadSize} units`;
-      this.emit('march_reinforced', `${attacker.callsign} reinforced (${targetTile.q},${targetTile.r}) (+${march.squadSize} reserve).`, {
-        marchId: march.id,
-        q: targetTile.q,
-        r: targetTile.r,
-        squadSize: march.squadSize,
-      });
-      this.notify();
-      return { ok: true, march, reinforced: true, tile: targetTile, snapshot: this.getSnapshot() };
-    }
-
     // Case 4: Unowned neutral tile -> resolve immediately against neutralGuards!
-    const originTile = this.tiles[march.fromR * GRID_SIZE + march.fromQ] ?? null;
+    const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
     const defenderSquadSnapshot: Squad = { ...targetTile.neutralGuards };
     const combat = resolveCombat({
       attacker: squad,
@@ -1816,7 +1961,7 @@ export class WorldEngine {
       targetTile.threatTier = 0;
       targetTile.lastHarvestAt = now;
       attacker.victories += 1;
-      rewardGold = 15;
+      rewardGold = Math.round(15 * this.yieldMultiplier);
       attacker.gold += rewardGold;
       march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r}) [SEP-50 Deed #${targetTile.deedTokenId}]`;
       this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
@@ -1959,7 +2104,7 @@ export class WorldEngine {
 
     const attackerLord = this.lords[march.attacker];
     const defenderLord = this.lords[defenderAddress];
-    const originTile = this.tiles[march.fromR * GRID_SIZE + march.fromQ] ?? null;
+    const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
     const defenderDomainLinks = targetTile.owner === defenderAddress ? this.countDomainLinks(targetTile) : 0;
 
     const combat: CombatResult = resolveCombat({

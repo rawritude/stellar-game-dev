@@ -552,17 +552,207 @@ body,
   pointer-events: auto;
 }
 
-/* Bottom Map Controls */
+/* Bottom Map Controls (sits cleanly left of minimap with zero overlap!) */
 .map-controls {
   position: fixed;
   bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
+  left: 364px;
   z-index: 20;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding: 6px 9px;
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.map-controls.left-collapsed {
+  left: 16px;
+}
+
+/* Interactive Pixel Minimap Dock (bottom-right of map viewport) */
+.minimap-dock {
+  position: fixed;
+  bottom: 16px;
+  right: 400px;
+  z-index: 21;
+  padding: 5px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(28, 22, 60, 0.96) 0%, rgba(15, 11, 34, 0.98) 100%);
+  border: 2.5px solid #fbbf24;
+  box-shadow:
+    0 4px 0 var(--ink-border),
+    0 0 0 2px var(--ink-border),
+    inset 0 1px 0 rgba(254, 240, 138, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  user-select: none;
+}
+
+.minimap-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #fde047;
+  padding: 0 2px;
+  line-height: 1;
+}
+
+.minimap-canvas {
+  display: block;
+  width: 150px;
+  height: 150px;
+  border-radius: 9px;
+  border: 1.5px solid #0e0a20;
+  background: #0f1733;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* Shard Switcher Pill & Popover */
+.shard-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, rgba(59, 28, 122, 0.9) 0%, rgba(30, 22, 64, 0.95) 100%);
+  border: 2px solid #a855f7;
+  box-shadow: 0 2.5px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: #f3e8ff;
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 90ms ease, filter 120ms ease;
+}
+
+.shard-pill:hover {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+
+.shard-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 8px);
+  width: 315px;
+  padding: 10px;
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.shard-row {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 12px;
+  border: 2px solid rgba(167, 139, 250, 0.22);
+  background: rgba(14, 10, 32, 0.78);
+  color: var(--text-main);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, transform 90ms ease;
+}
+
+.shard-row:hover {
+  border-color: #c084fc;
+  transform: translateY(-1px);
+}
+
+.shard-row.active {
+  border-color: #2dd4bf;
+  background: linear-gradient(135deg, rgba(20, 184, 166, 0.24) 0%, rgba(45, 32, 92, 0.85) 100%);
+}
+
+/* Auto-Reveal Toggle Pill */
+.auto-reveal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: 10px;
+  border: 2px solid var(--ink-border);
+  background: linear-gradient(180deg, #4b4376 0%, #312a57 100%);
+  box-shadow: 0 3px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  color: #cbd5e1;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 90ms ease, filter 120ms ease;
+}
+
+.auto-reveal-pill:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.auto-reveal-pill.on {
+  background: linear-gradient(180deg, #34d399 0%, #059669 100%);
+  color: #052e16;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35);
+  box-shadow: 0 3px 0 #064e3b, inset 0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+/* Quick Action Expansion / Reinforce Cards in TileDrawer */
+.quick-action-card {
+  padding: 11px;
+  border-radius: 14px;
+  border: 2px solid #fb923c;
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.22) 0%, rgba(28, 19, 54, 0.94) 75%);
+  box-shadow: 0 3px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.quick-action-card.rift {
+  border-color: #f472b6;
+  background: linear-gradient(135deg, rgba(236, 72, 153, 0.24) 0%, rgba(46, 16, 82, 0.94) 78%);
+}
+
+.quick-action-card.reinforce {
+  border-color: #34d399;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.22) 0%, rgba(16, 38, 48, 0.94) 78%);
+}
+
+.odds-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  border: 1.5px solid var(--ink-border);
+}
+
+.odds-badge.strong {
+  background: #065f46;
+  color: #6ee7b7;
+}
+
+.odds-badge.close {
+  background: #854d0e;
+  color: #fef08a;
+}
+
+.odds-badge.risky {
+  background: #881337;
+  color: #fda4af;
+}
+
+.odds-badge.unknown {
+  background: #3b1c7a;
+  color: #e9d5ff;
 }
 
 /* Tab Bar */
@@ -808,6 +998,16 @@ body,
   .toast-stack {
     right: 20px;
   }
+  .map-controls {
+    left: 320px;
+  }
+  .minimap-dock {
+    right: 356px;
+  }
+  .minimap-canvas {
+    width: 132px;
+    height: 132px;
+  }
 }
 
 @media (max-width: 900px) {
@@ -815,5 +1015,18 @@ body,
   .battle-report-dock {
     left: 16px;
     right: 16px;
+  }
+  .map-controls {
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 12px;
+  }
+  .minimap-dock {
+    right: 12px;
+    bottom: 66px;
+  }
+  .minimap-canvas {
+    width: 118px;
+    height: 118px;
   }
 }

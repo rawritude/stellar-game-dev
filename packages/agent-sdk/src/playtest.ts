@@ -22,40 +22,62 @@ function pickStrongholdTiles(
   targetQ: number,
   targetR: number,
 ): [TileState, TileState] {
+  const maxCoord = realm.gridSize - 1;
   const occupiedRifts = new Set(
     realm.rifts.filter((r) => r.status !== 'collapsed').map((r) => `${r.q},${r.r}`),
   );
   const candidates = realm.tiles
-    .filter((t) => t.owner === null && !occupiedRifts.has(`${t.q},${t.r}`))
+    .filter(
+      (t) =>
+        t.q >= 0 &&
+        t.q <= maxCoord &&
+        t.r >= 0 &&
+        t.r <= maxCoord &&
+        t.owner === null &&
+        !occupiedRifts.has(`${t.q},${t.r}`),
+    )
     .sort((a, b) => {
       const da = Math.abs(hexDistance(a.q, a.r, targetQ, targetR) - 3);
       const db = Math.abs(hexDistance(b.q, b.r, targetQ, targetR) - 3);
       return da - db;
     });
 
-  assert(candidates.length >= 2, 'Need at least 2 unowned non-rift tiles on realm map');
+  assert(
+    candidates.length >= 2,
+    `Need at least 2 unowned non-rift tiles on ${realm.gridSize}×${realm.gridSize} realm map`,
+  );
   const first = candidates[0];
   const second =
     candidates.find(
       (t) =>
         (t.q !== first.q || t.r !== first.r) &&
         hexDistance(t.q, t.r, first.q, first.r) >= 2 &&
-        hexDistance(t.q, t.r, first.q, first.r) <= 5,
-    ) ?? candidates[1];
+        hexDistance(t.q, t.r, first.q, first.r) <= 4 &&
+        hexDistance(t.q, t.r, targetQ, targetR) <= 4,
+    ) ??
+    candidates.find(
+      (t) =>
+        (t.q !== first.q || t.r !== first.r) &&
+        hexDistance(t.q, t.r, first.q, first.r) >= 2 &&
+        hexDistance(t.q, t.r, first.q, first.r) <= 4,
+    ) ??
+    candidates[1];
 
   return [first, second];
 }
 
 export async function runPlaytest(
   nodeUrl = process.env.HEX_NODE_URL ?? 'http://localhost:3001',
+  realmId = Number(process.env.HEX_REALM_ID) || 1,
 ): Promise<void> {
   console.log('====================================================================');
   console.log('  HEX & DAGGER — Multi-Wallet External Agent ZK Playtest');
-  console.log(`  World Node: ${nodeUrl}`);
+  console.log(`  World Node: ${nodeUrl} | Realm #${realmId}`);
   console.log('====================================================================\n');
 
   const agentA = new HexDaggerAgent({
     nodeUrl,
+    realmId,
     callsign: 'Valkyrie-Bot',
     color: '#38bdf8',
     isAgent: true,
@@ -63,6 +85,7 @@ export async function runPlaytest(
   });
   const agentB = new HexDaggerAgent({
     nodeUrl,
+    realmId,
     callsign: 'Dagger-Bot',
     color: '#f43f5e',
     isAgent: true,
@@ -75,8 +98,14 @@ export async function runPlaytest(
     // 1. Health & Realm check
     const health = await agentA.getHealth();
     assert(health.ok, 'Node /api/health must return ok=true');
+    const realmsList = await agentA.listRealms();
+    const initialRealm = await agentA.getRealm();
+    assert(
+      initialRealm.tiles.length === initialRealm.gridSize * initialRealm.gridSize,
+      `Expected ${initialRealm.gridSize * initialRealm.gridSize} tiles, got ${initialRealm.tiles.length}`,
+    );
     console.log(
-      `[1/10] World Node healthy | Realm #${health.realmId} | drand=${health.latestDrand.source} round=#${health.latestDrand.round}`,
+      `[1/10] World Node healthy | ${realmsList.length} shards live | Targeting #${initialRealm.realmId} "${initialRealm.name}" (${initialRealm.gridSize}×${initialRealm.gridSize}, ${initialRealm.tiles.length} hexes) | drand=${health.latestDrand.source} round=#${health.latestDrand.round}`,
     );
 
     // 2. Register 2 distinct real Stellar Ed25519 wallets (signed requests)
@@ -89,7 +118,7 @@ export async function runPlaytest(
     );
 
     // Ensure there is an open Rift Dungeon to battle (prefer easiest open Rift)
-    let realm = await agentA.getRealm();
+    let realm = regB.snapshot;
     let openRift = realm.rifts
       .filter((r) => r.status === 'open')
       .sort(

@@ -36,7 +36,7 @@ template AbsSigned(OFFSET, N_BITS) {
  *
  * Commits a hidden march destination (targetQ, targetR) and squad composition
  * using Poseidon(7), while publicly proving:
- *   - targetQ, targetR in [0, 9]
+ *   - targetQ, targetR in [0, 15]
  *   - each unit count in [0, 511]
  *   - 1 <= squadSize <= maxSquadUnits
  *   - axial hex distance (|dq| + |dr| + |dq + dr|) / 2 <= maxRange
@@ -61,34 +61,19 @@ template StealthMarch() {
     signal output marchCommitment;
     signal output squadSize;
 
-    // 1. Validate board coordinates: targetQ, targetR, originQ, originR in [0, 9]
+    // 1. Validate board coordinates: targetQ, targetR, originQ, originR in [0, 15] (16x16 Shard)
+    // Num2Bits(4) strictly enforces 0 <= coord <= 15 (< 16).
     component targetQBits = Num2Bits(4);
     targetQBits.in <== targetQ;
-    component targetQLt10 = LessThan(4);
-    targetQLt10.in[0] <== targetQ;
-    targetQLt10.in[1] <== 10;
-    targetQLt10.out === 1;
 
     component targetRBits = Num2Bits(4);
     targetRBits.in <== targetR;
-    component targetRLt10 = LessThan(4);
-    targetRLt10.in[0] <== targetR;
-    targetRLt10.in[1] <== 10;
-    targetRLt10.out === 1;
 
     component originQBits = Num2Bits(4);
     originQBits.in <== originQ;
-    component originQLt10 = LessThan(4);
-    originQLt10.in[0] <== originQ;
-    originQLt10.in[1] <== 10;
-    originQLt10.out === 1;
 
     component originRBits = Num2Bits(4);
     originRBits.in <== originR;
-    component originRLt10 = LessThan(4);
-    originRLt10.in[0] <== originR;
-    originRLt10.in[1] <== 10;
-    originRLt10.out === 1;
 
     // 2. Unit range checks: each unit in [0, 511] (9 bits)
     component vanguardBits = Num2Bits(9);
@@ -123,9 +108,9 @@ template StealthMarch() {
     squadWithinCap.out === 1;
 
     // 4. Axial hex distance: (|dq| + |dr| + |dq + dr|) / 2 <= maxRange
-    // Since target, origin in [0, 9]:
-    //   dq in [-9, 9], dr in [-9, 9], dq + dr in [-18, 18]
-    // Using OFFSET = 32, N_BITS = 6 -> shifted values lie in [14, 50] subset of [0, 63]
+    // Since target, origin in [0, 15]:
+    //   dq in [-15, 15], dr in [-15, 15], dq + dr in [-30, 30]
+    // Using OFFSET = 32, N_BITS = 6 -> shifted values lie in [2, 62] subset of [0, 63]
     signal dq <== targetQ - originQ;
     signal dr <== targetR - originR;
     signal ds <== dq + dr;

@@ -21,8 +21,12 @@ import {
   connectRealmSocket,
   fetchRealmSnapshot,
   isRealmSocketOpen,
+  listRealms,
   realmApi,
+  spawnRealm,
+  subscribeRealm,
   type BattleReportPayload,
+  type RealmSummary,
 } from './lib/api';
 import { sound } from './lib/sound';
 import { FX_SWORDS, FX_ZK_SHIELD, LOOT_CHEST_SPRITE } from './lib/sprites';
@@ -43,12 +47,26 @@ import {
 } from './lib/zkClient';
 import { Check, ChevronDown, ChevronUp, Crosshair, Sparkles, X } from 'lucide-react';
 
+const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
+
 export function App() {
   const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
+  const [realms, setRealms] = useState<RealmSummary[]>([]);
+  const [activeRealmId, setActiveRealmId] = useState<number>(1);
   const [wsConnected, setWsConnected] = useState(false);
   const [wallet, setWallet] = useState<WalletIdentity | null>(() => loadSavedWallet());
-  const [selectedCoord, setSelectedCoord] = useState<{ q: number; r: number } | null>({ q: 4, r: 4 });
+  const [selectedCoord, setSelectedCoord] = useState<{ q: number; r: number } | null>({ q: 7, r: 7 });
   const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number } | null>(null);
+
+  // Auto-Strike / Auto-Reveal on Arrival (default ON!)
+  const [autoReveal, setAutoReveal] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(AUTO_REVEAL_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
 
   // Panel layout & onboarding Quest Strip state
   const [leftCollapsed, setLeftCollapsed] = useState(false);
@@ -71,6 +89,7 @@ export function App() {
   const toastIdRef = useRef(1);
   const registeredAddrRef = useRef<string | null>(null);
   const wsHydratedRef = useRef(false);
+  const inFlightRevealsRef = useRef<Set<string>>(new Set());
 
   const pushToast = useCallback((kind: ToastItem['kind'], message: string) => {
     const id = toastIdRef.current++;
@@ -80,19 +99,52 @@ export function App() {
     }, 4400);
   }, []);
 
+  const handleToggleAutoReveal = useCallback(() => {
+    sound.play('click');
+    setAutoReveal((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(AUTO_REVEAL_KEY, next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      pushToast(
+        'info',
+        next
+          ? 'Auto-Reveal ON: arriving marches auto-strike & reinforce!'
+          : 'Auto-Reveal OFF: reveal arriving marches manually.',
+      );
+      return next;
+    });
+  }, [pushToast]);
+
   // 1-second live clock for countdowns & progress bars
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 500);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Initial live WebSocket hydration + delayed HTTP fallback (avoids noisy 403s when WS connects immediately)
-  const refreshRealm = useCallback(async () => {
+  // Initial live WebSocket hydration + delayed HTTP fallback
+  const activeRealmIdRef = useRef<number>(activeRealmId);
+  activeRealmIdRef.current = activeRealmId;
+
+  const refreshRealm = useCallback(async (realmId = activeRealmIdRef.current) => {
     try {
-      const snap = await fetchRealmSnapshot();
-      setSnapshot(snap);
+      const snap = await fetchRealmSnapshot(realmId);
+      if (activeRealmIdRef.current === realmId) {
+        setSnapshot(snap);
+      }
     } catch {
       // ignore transient network errors while node starts
+    }
+  }, []);
+
+  const refreshRealms = useCallback(async () => {
+    try {
+      const list = await listRealms();
+      if (list.length > 0) setRealms(list);
+    } catch {
+      // older single-shard server or transient error
     }
   }, []);
 
@@ -103,15 +155,19 @@ export function App() {
         setSnapshot(snap);
       },
       (connected) => setWsConnected(connected),
+      (list) => setRealms(list),
+      activeRealmIdRef.current,
     );
     const initialFallbackTimer = window.setTimeout(() => {
       if (!wsHydratedRef.current) {
-        void refreshRealm();
+        void refreshRealm(activeRealmIdRef.current);
       }
-    }, 1500);
+      void refreshRealms();
+    }, 1200);
     const poll = window.setInterval(() => {
       if (!isRealmSocketOpen()) {
-        void refreshRealm();
+        void refreshRealm(activeRealmIdRef.current);
+        void refreshRealms();
       }
     }, 5000);
     return () => {
@@ -119,7 +175,107 @@ export function App() {
       window.clearTimeout(initialFallbackTimer);
       window.clearInterval(poll);
     };
-  }, [refreshRealm]);
+  }, [refreshRealm, refreshRealms]);
+
+  const handleSwitchRealm = useCallback(
+    (realmId: number) => {
+      if (realmId === activeRealmIdRef.current) return;
+      sound.play('click');
+      activeRealmIdRef.current = realmId;
+      setActiveRealmId(realmId);
+      setTargetingFrom(null);
+      setPickedTarget(null);
+      setActiveBattleReport(null);
+      registeredAddrRef.current = null;
+      subscribeRealm(realmId);
+      void fetchRealmSnapshot(realmId)
+        .then((snap) => {
+          if (activeRealmIdRef.current !== realmId) return;
+          setSnapshot(snap);
+          const center = Math.floor(snap.gridSize / 2);
+          setSelectedCoord({ q: center, r: center });
+          pushToast('info', `Entered ${snap.name} (${snap.gridSize}×${snap.gridSize})!`);
+        })
+        .catch(() => {
+          // WS subscribe will still hydrate snapshot
+        });
+    },
+    [pushToast],
+  );
+
+  const handleSpawnRealm = useCallback(
+    async (name?: string, highStakes = false) => {
+      sound.play('click');
+      setBusy(true);
+      try {
+        const res = await spawnRealm(name, highStakes);
+        setRealms(res.realms);
+        handleSwitchRealm(res.realm.realmId);
+        sound.play('claim');
+        pushToast('success', `Spawned ${res.realm.name} (${res.realm.gridSize}×${res.realm.gridSize})!`);
+      } catch (err) {
+        sound.play('error');
+        pushToast('error', err instanceof Error ? err.message : 'Failed to spawn shard');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [handleSwitchRealm, pushToast],
+  );
+
+  // Auto-Strike / Auto-Reveal on Arrival watcher (guarded by inFlightRevealsRef Set)
+  useEffect(() => {
+    if (!autoReveal || !wallet || !snapshot) return;
+    const dueMarches = snapshot.marches.filter((m) => {
+      if (m.attacker !== wallet.address || m.status !== 'marching') return false;
+      if (nowMs < m.etaAt) return false;
+      const key = `${activeRealmId}:${m.id}`;
+      if (inFlightRevealsRef.current.has(key)) return false;
+      return Boolean(getMarchWitness(wallet.address, m.id, m.marchCommitment));
+    });
+
+    for (const march of dueMarches) {
+      const witness = getMarchWitness(wallet.address, march.id, march.marchCommitment);
+      if (!witness) continue;
+      const key = `${activeRealmId}:${march.id}`;
+      inFlightRevealsRef.current.add(key);
+
+      void realmApi
+        .revealMarch({
+          address: wallet.address,
+          marchId: march.id,
+          targetQ: witness.targetQ,
+          targetR: witness.targetR,
+          squad: witness.squad,
+          salt: witness.salt,
+        })
+        .then((res) => {
+          if (res.snapshot && activeRealmIdRef.current === activeRealmId) {
+            setSnapshot(res.snapshot);
+          }
+          if (res.battleReport) {
+            setActiveBattleReport(res.battleReport);
+          }
+          sound.play('march');
+          const summary =
+            typeof res.march === 'object' && res.march !== null && 'outcomeSummary' in res.march
+              ? String((res.march as { outcomeSummary?: string }).outcomeSummary ?? '')
+              : '';
+          pushToast(
+            'success',
+            summary
+              ? `Auto-Revealed: ${summary}`
+              : `Auto-Revealed march at (${witness.targetQ},${witness.targetR})!`,
+          );
+        })
+        .catch(() => {
+          // Allow retry after brief cooldown on transient errors
+          window.setTimeout(() => {
+            inFlightRevealsRef.current.delete(key);
+          }, 4000);
+        });
+    }
+  }, [autoReveal, wallet, snapshot, nowMs, activeRealmId, pushToast]);
 
   // Auto-register saved wallet with World Node if not yet in snapshot.lords
   useEffect(() => {
@@ -552,6 +708,8 @@ export function App() {
 
   const handleRevealMarch = async (march: StealthMarch) => {
     if (!wallet) return;
+    const key = `${activeRealmId}:${march.id}`;
+    inFlightRevealsRef.current.add(key);
     setBusy(true);
     try {
       const w = getMarchWitness(wallet.address, march.id, march.marchCommitment);
@@ -568,9 +726,18 @@ export function App() {
       });
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
+      if (res.battleReport) setActiveBattleReport(res.battleReport);
       sound.play('march');
-      pushToast('success', `Target (${w.targetQ},${w.targetR}) revealed! Clash underway!`);
+      const summary =
+        typeof res.march === 'object' && res.march !== null && 'outcomeSummary' in res.march
+          ? String((res.march as { outcomeSummary?: string }).outcomeSummary ?? '')
+          : '';
+      pushToast(
+        'success',
+        summary || `Target (${w.targetQ},${w.targetR}) revealed!`,
+      );
     } catch (err) {
+      inFlightRevealsRef.current.delete(key);
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Reveal March failed');
     } finally {
@@ -866,7 +1033,7 @@ export function App() {
 
   return (
     <div className="app-shell">
-      {/* Full-Viewport Interactive 10x10 Pixel-Art Hex Archipelago */}
+      {/* Full-Viewport Interactive Multi-Shard Pixel-Art Hex Continent */}
       <HexAtlasCanvas
         snapshot={snapshot}
         myAddress={wallet?.address ?? null}
@@ -882,6 +1049,7 @@ export function App() {
         }}
         focusRequest={focusRequest}
         onBattleReport={handleBattleReport}
+        leftCollapsed={leftCollapsed}
       />
 
       {/* Top Playful Game HUD */}
@@ -893,6 +1061,12 @@ export function App() {
         onToggleMute={handleToggleMute}
         onQuickPlay={handleQuickPlay}
         onConnectFreighter={handleConnectFreighter}
+        realms={realms}
+        activeRealmId={activeRealmId}
+        onSwitchRealm={handleSwitchRealm}
+        onSpawnRealm={handleSpawnRealm}
+        autoReveal={autoReveal}
+        onToggleAutoReveal={handleToggleAutoReveal}
         busy={busy}
       />
 
@@ -902,7 +1076,10 @@ export function App() {
           <div className="targeting-banner">
             <Crosshair size={17} style={{ flexShrink: 0 }} />
             <span>
-              Click any glowing hex within range 4 of ({targetingFrom.q},{targetingFrom.r}) to hide your Stealth March!
+              Range ≤ 4 from ({targetingFrom.q},{targetingFrom.r}):{' '}
+              <b style={{ color: '#a7f3d0' }}>Emerald = Reinforce</b> ·{' '}
+              <b style={{ color: '#fbcfe8' }}>Magenta = Rift</b> ·{' '}
+              <b style={{ color: '#fef08a' }}>Amber/Red = Conquer</b>
             </span>
             <button
               className="btn-chunky btn-slate btn-sm"
