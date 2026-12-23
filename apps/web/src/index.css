@@ -183,85 +183,220 @@ body,
   border-radius: 10px;
 }
 
-/* Header HUD */
-.hud-header {
+/* Header HUD — strictly single-row 58px with ZERO wrapping or clipping */
+.hud-header,
+.header-hud {
   position: fixed;
-  top: 10px;
-  left: 12px;
-  right: 12px;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 58px;
   z-index: 30;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 8px 12px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 8px;
+  padding: 0 12px;
+  border-top: none;
+  border-left: none;
+  border-right: none;
+  border-radius: 0 0 14px 14px;
+  box-shadow:
+    0 4px 0 var(--ink-border),
+    0 8px 20px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
   pointer-events: auto;
 }
 
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
 .brand-emblem {
-  width: 46px;
-  height: 46px;
+  width: 34px;
+  height: 34px;
   object-fit: contain;
   border: none;
   background: transparent;
-  filter: drop-shadow(0 3px 0 var(--ink-border)) drop-shadow(0 0 8px rgba(251, 191, 36, 0.35));
+  flex-shrink: 0;
+  filter: drop-shadow(0 2px 0 var(--ink-border)) drop-shadow(0 0 7px rgba(251, 191, 36, 0.35));
+}
+
+.brand-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .brand-title {
   font-family: var(--font-display);
-  font-size: 20px;
+  font-size: 16px;
   font-weight: 700;
-  line-height: 1.05;
+  line-height: 1;
   background: linear-gradient(180deg, #fef08a 0%, #fbbf24 55%, #f97316 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   filter: drop-shadow(0 2px 0 rgba(14, 10, 32, 0.9));
 }
 
-.brand-sub {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--mint);
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex-shrink: 0;
+  display: inline-block;
 }
 
 .hud-pills {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  gap: 7px;
+  flex-wrap: nowrap;
   justify-content: center;
+  min-width: 0;
 }
 
 .stat-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 11px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: 99px;
-  background: rgba(16, 12, 34, 0.85);
+  background: rgba(16, 12, 34, 0.88);
   border: 2px solid var(--ink-border);
-  box-shadow: 0 2.5px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 2px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   font-family: var(--font-display);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .stat-pill .label {
   font-family: var(--font-body);
-  font-size: 10px;
+  font-size: 9.5px;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   color: var(--text-muted);
+}
+
+.pill-sep {
+  color: rgba(184, 176, 216, 0.45);
+  font-size: 11px;
+  margin: 0 1px;
+}
+
+.treasury-pill {
+  padding-right: 4px;
+}
+
+.collect-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  margin-left: 3px;
+  padding: 0 8px;
+  border-radius: 99px;
+  border: 1.5px solid #0e0a20;
+  background: linear-gradient(180deg, #fde047 0%, #f59e0b 100%);
+  color: #271502;
+  font-family: var(--font-display);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.5);
+  animation: collectPulse 2s ease-in-out infinite;
+  transition: transform 90ms ease, filter 120ms ease;
+}
+
+.collect-pill-btn:hover:not(:disabled) {
+  filter: brightness(1.1);
+  transform: translateY(-1px);
+}
+
+.collect-pill-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  animation: none;
+}
+
+@keyframes collectPulse {
+  0%, 100% {
+    box-shadow: 0 0 6px rgba(251, 191, 36, 0.42);
+  }
+  50% {
+    box-shadow: 0 0 14px rgba(253, 224, 71, 0.85);
+  }
+}
+
+.hud-right-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  position: relative;
+}
+
+.mute-icon-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 10px;
+}
+
+.wallet-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  max-width: 170px;
+  padding: 0 10px;
+  border-radius: 99px;
+  background: linear-gradient(180deg, #4b4376 0%, #312a57 100%);
+  border: 2px solid var(--ink-border);
+  box-shadow: 0 2px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  color: #fff9f0;
+  font-family: var(--font-display);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.wallet-pill:hover {
+  filter: brightness(1.08);
+}
+
+.wallet-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 99px;
+  border: 1.5px solid #0e0a20;
+  flex-shrink: 0;
+}
+
+.wallet-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.shard-size-tag {
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: rgba(14, 10, 32, 0.78);
+  color: #5eead4;
+  font-size: 9.5px;
 }
 
 .cataclysm-pill {
@@ -308,7 +443,7 @@ body,
 /* Center Map Floating Dock (anchors cleanly between left sidebar & right drawer — ZERO overlap!) */
 .center-top-dock {
   position: fixed;
-  top: 76px;
+  top: 66px;
   left: 360px;
   right: 396px;
   z-index: 26;
@@ -521,7 +656,7 @@ body,
 /* Left Sidebar Switcher */
 .left-dock {
   position: fixed;
-  top: 76px;
+  top: 66px;
   left: 12px;
   bottom: 12px;
   width: 340px;
@@ -541,7 +676,7 @@ body,
 /* Right Contextual Action Drawer */
 .right-drawer {
   position: fixed;
-  top: 76px;
+  top: 66px;
   right: 12px;
   bottom: 12px;
   width: 375px;
@@ -619,18 +754,20 @@ body,
 .shard-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 9px;
   border-radius: 99px;
   background: linear-gradient(180deg, rgba(59, 28, 122, 0.9) 0%, rgba(30, 22, 64, 0.95) 100%);
   border: 2px solid #a855f7;
-  box-shadow: 0 2.5px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  box-shadow: 0 2px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   color: #f3e8ff;
   font-family: var(--font-display);
   font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: transform 90ms ease, filter 120ms ease;
 }
 
@@ -677,18 +814,20 @@ body,
 .auto-reveal-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
+  gap: 4px;
+  height: 32px;
+  padding: 0 9px;
   border-radius: 10px;
   border: 2px solid var(--ink-border);
   background: linear-gradient(180deg, #4b4376 0%, #312a57 100%);
-  box-shadow: 0 3px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  box-shadow: 0 2px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.16);
   color: #cbd5e1;
   font-family: var(--font-display);
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: transform 90ms ease, filter 120ms ease;
 }
 
@@ -945,23 +1084,28 @@ body,
 
 .toast-stack {
   position: fixed;
-  bottom: 72px;
-  right: 400px;
+  bottom: 68px;
+  left: 364px;
   z-index: 45;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 340px;
+  gap: 7px;
+  max-width: 310px;
   pointer-events: none;
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toast-stack.left-collapsed {
+  left: 16px;
 }
 
 .toast-item {
   pointer-events: auto;
-  padding: 10px 14px;
-  border-radius: 14px;
+  padding: 9px 12px;
+  border-radius: 13px;
   border: 2px solid var(--ink-border);
   box-shadow: 0 4px 0 var(--ink-border);
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   background: rgba(34, 29, 66, 0.96);
 }
@@ -996,7 +1140,11 @@ body,
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .toast-stack {
-    right: 20px;
+    left: 320px;
+    max-width: 270px;
+  }
+  .toast-stack.left-collapsed {
+    left: 16px;
   }
   .map-controls {
     left: 320px;
@@ -1015,6 +1163,12 @@ body,
   .battle-report-dock {
     left: 16px;
     right: 16px;
+  }
+  .toast-stack,
+  .toast-stack.left-collapsed {
+    left: 12px;
+    bottom: 66px;
+    max-width: calc(100vw - 150px);
   }
   .map-controls {
     left: 50%;

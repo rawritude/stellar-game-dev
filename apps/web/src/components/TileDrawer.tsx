@@ -93,7 +93,31 @@ interface TileDrawerProps {
 
 const UNIT_KEYS: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
 
-function buildSmartSquad(reserve: number, ratio = 0.75): Squad {
+function getCounterUnit(target: UnitKey): UnitKey {
+  if (target === 'ranger' || target === 'arcanist') return 'raider';
+  if (target === 'vanguard') return 'ranger';
+  return 'vanguard';
+}
+
+function getPackCounterTip(squad: Squad): { dominant: UnitKey; counter: UnitKey; tip: string } {
+  const keys: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
+  let dominant: UnitKey = 'vanguard';
+  let bestCount = -1;
+  for (const k of keys) {
+    if (squad[k] > bestCount) {
+      bestCount = squad[k];
+      dominant = k;
+    }
+  }
+  const counter = getCounterUnit(dominant);
+  return {
+    dominant,
+    counter,
+    tip: `${UNIT_SPECS[dominant].name} pack — ${UNIT_SPECS[counter].name}s counter them!`,
+  };
+}
+
+function buildSmartSquad(reserve: number, ratio = 0.75, counterUnit?: UnitKey): Squad {
   const safeReserve = Math.max(0, Math.floor(reserve));
   if (safeReserve === 0) return { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
   const target =
@@ -101,8 +125,10 @@ function buildSmartSquad(reserve: number, ratio = 0.75): Squad {
       ? safeReserve
       : Math.min(safeReserve, Math.max(2, Math.floor(safeReserve * ratio)));
   const squad: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
-  // Balanced round-robin weighting favoring frontline tanks & fast raiders
-  const cycle: UnitKey[] = ['vanguard', 'raider', 'ranger', 'arcanist'];
+  // Bias smart squad toward the counter class when facing a known neutral/Rift pack
+  const cycle: UnitKey[] = counterUnit
+    ? [counterUnit, counterUnit, 'vanguard', 'raider', 'ranger', 'arcanist']
+    : ['vanguard', 'raider', 'ranger', 'arcanist'];
   for (let i = 0; i < target; i++) {
     squad[cycle[i % cycle.length]] += 1;
   }
@@ -391,9 +417,27 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     return candidates[0] ?? null;
   }, [selectedTile, myAddress, myTiles]);
 
+  const packCounterInfo = useMemo(() => {
+    if (!selectedTile || isFriendlyTarget) return null;
+    if (selectedRift && selectedRift.status === 'open') {
+      return getPackCounterTip(selectedRift.guardians);
+    }
+    if (!selectedTile.owner && totalSquadUnits(selectedTile.neutralGuards) > 0) {
+      return getPackCounterTip(selectedTile.neutralGuards);
+    }
+    return null;
+  }, [selectedTile, selectedRift, isFriendlyTarget]);
+
   const quickSquad = useMemo(
-    () => (strongestInRangeOrigin ? buildSmartSquad(strongestInRangeOrigin.reserveUnits, quickRatio) : null),
-    [strongestInRangeOrigin, quickRatio],
+    () =>
+      strongestInRangeOrigin
+        ? buildSmartSquad(
+            strongestInRangeOrigin.reserveUnits,
+            quickRatio,
+            packCounterInfo?.counter,
+          )
+        : null,
+    [strongestInRangeOrigin, quickRatio, packCounterInfo?.counter],
   );
   const quickSquadTotal = quickSquad ? totalSquadUnits(quickSquad) : 0;
 
@@ -1063,8 +1107,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       Neutral Borderlands
                     </div>
                     <div style={{ fontSize: 11, color: '#cbd5e1' }}>
-                      Guarded by <b>{MOB_LABELS[getNeutralMobKind(selectedTile.q, selectedTile.r)]}</b> pack
+                      Wild <b>{MOB_LABELS[getNeutralMobKind(selectedTile.q, selectedTile.r)]}</b> territory
                     </div>
+                    {packCounterInfo && (
+                      <div style={{ fontSize: 10.5, color: UNIT_SPECS[packCounterInfo.counter].color, fontWeight: 700, marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <Swords size={11} />
+                        <span>{packCounterInfo.tip}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
@@ -1263,6 +1313,36 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           <Coins size={13} /> Harvest Gold
                         </button>
                       </div>
+                      {(() => {
+                        const localSealedTotal = savedWitness ? totalSquadUnits(savedWitness.squad) : 0;
+                        const hasUnsealed =
+                          selectedTile.reserveUnits > 0 &&
+                          (selectedTile.threatTier === 0 || selectedTile.reserveUnits > localSealedTotal);
+                        if (!hasUnsealed) return null;
+                        const unsealedCount =
+                          selectedTile.threatTier === 0
+                            ? selectedTile.reserveUnits
+                            : Math.max(0, selectedTile.reserveUnits - localSealedTotal);
+                        return (
+                          <button
+                            className="btn-chunky btn-purple btn-sm"
+                            style={{ width: '100%', marginTop: 8, fontSize: 11.5 }}
+                            disabled={busy}
+                            onClick={() => {
+                              const fullSquad = buildSmartSquad(selectedTile.reserveUnits, 1.0);
+                              void onCommitGarrison(
+                                selectedTile.q,
+                                selectedTile.r,
+                                fullSquad,
+                                savedWitness?.trap ?? 0,
+                                selectedTile.reserveUnits,
+                              );
+                            }}
+                          >
+                            <Shield size={13} /> Seal {unsealedCount} Unassigned Critter{unsealedCount === 1 ? '' : 's'} into ZK Veil
+                          </button>
+                        );
+                      })()}
                     </div>
 
                     {/* Structures Upgrade Grid */}

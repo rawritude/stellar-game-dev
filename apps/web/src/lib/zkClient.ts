@@ -173,6 +173,53 @@ async function loadCircuitPair(circuitName: 'garrison_commit' | 'scout_response'
   return { wasm, zkey };
 }
 
+const vkeyCache = new Map<string, Record<string, unknown>>();
+
+async function loadVkeyJson(
+  circuitName: 'garrison_commit' | 'scout_response' | 'stealth_march',
+): Promise<Record<string, unknown>> {
+  const cached = vkeyCache.get(circuitName);
+  if (cached) return cached;
+
+  const filename = `${circuitName}_vk.json`;
+  const { fetchCircuitArtifactViaWs, isRealmSocketOpen } = await import('./api');
+  let vkey: Record<string, unknown> | null = null;
+
+  if (isRealmSocketOpen()) {
+    try {
+      const bytes = await fetchCircuitArtifactViaWs(filename);
+      const text = new TextDecoder().decode(bytes);
+      vkey = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      // Fall back to HTTP fetch below
+    }
+  }
+
+  if (!vkey) {
+    const res = await fetch(`/circuits/${filename}`);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch verification key ${filename} (${res.status})`);
+    }
+    vkey = (await res.json()) as Record<string, unknown>;
+  }
+
+  vkeyCache.set(circuitName, vkey);
+  return vkey;
+}
+
+export async function verifyProofLiveBrowser(
+  circuitName: 'garrison_commit' | 'scout_response' | 'stealth_march',
+  publicSignals: string[],
+  proof: Record<string, unknown>,
+): Promise<{ valid: boolean; verifyMs: number }> {
+  const snarkjs = getSnarkJs();
+  const vkey = await loadVkeyJson(circuitName);
+  const t0 = performance.now();
+  const valid = await snarkjs.groth16.verify(vkey, publicSignals, proof);
+  const verifyMs = Math.max(1, Math.round(performance.now() - t0));
+  return { valid: Boolean(valid), verifyMs };
+}
+
 export async function proveGarrisonCommitBrowser(params: {
   squad: Squad;
   trap: TrapType;

@@ -365,6 +365,23 @@ export class HexDaggerAgent {
     return this.postAction('harvest', { q, r });
   }
 
+  async harvestAll(): Promise<{
+    ok: true;
+    totalGold: number;
+    totalEssence: number;
+    tilesHarvested: Array<{
+      q: number;
+      r: number;
+      gold: number;
+      essence: number;
+      domainLinks: number;
+    }>;
+    lord: LordProfile;
+    snapshot: RealmSnapshot;
+  }> {
+    return this.postAction('harvest-all', {});
+  }
+
   async commitGarrison(
     q: number,
     r: number,

@@ -165,6 +165,8 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     engine.upgradeStructure(body as Parameters<WorldEngine['upgradeStructure']>[0]),
   recruit: (engine, body) => engine.recruit(body as Parameters<WorldEngine['recruit']>[0]),
   harvest: (engine, body) => engine.harvest(body as Parameters<WorldEngine['harvest']>[0]),
+  'harvest-all': (engine, body) =>
+    engine.harvestAll(body as Parameters<WorldEngine['harvestAll']>[0]),
   'commit-garrison': (engine, body) =>
     engine.commitGarrison(body as Parameters<WorldEngine['commitGarrison']>[0]),
   'request-scout': (engine, body) =>
@@ -216,10 +218,13 @@ async function dispatchAction(
 const ALLOWED_CIRCUIT_ARTIFACTS = new Set([
   'garrison_commit.wasm',
   'garrison_commit_final.zkey',
+  'garrison_commit_vk.json',
   'scout_response.wasm',
   'scout_response_final.zkey',
+  'scout_response_vk.json',
   'stealth_march.wasm',
   'stealth_march_final.zkey',
+  'stealth_march_vk.json',
 ]);
 const circuitArtifactBase64Cache = new Map<string, { mtimeMs: number; base64: string }>();
 const webCircuitsDir = path.resolve(__dirname, '../../web/public/circuits');

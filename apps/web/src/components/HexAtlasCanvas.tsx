@@ -49,6 +49,8 @@ interface HexAtlasCanvasProps {
   focusRequest: { q: number; r: number; nonce: number } | null;
   onBattleReport?: (report: BattleReportPayload) => void;
   leftCollapsed?: boolean;
+  onEscapeKey?: () => void;
+  onQuickRightClick?: (targetQ: number, targetR: number) => void;
 }
 
 const HEX_SIZE = 48;
@@ -67,26 +69,37 @@ function axialToPixel(q: number, r: number): { x: number; y: number } {
   };
 }
 
-/** Visual odd-r hex neighbors (used for connected domain road links so lines never cross faces). */
+/**
+ * Visual odd-r hex neighbor offsets ordered strictly to match pointy-top
+ * hexCorners edges i=0..5 (edge i connects pts[i] -> pts[(i+1)%6]):
+ * 0: East (0°), 1: SE (60°), 2: SW (120°), 3: West (180°), 4: NW (240°), 5: NE (300°).
+ */
+const ODD_R_EDGE_DIRS_EVEN: ReadonlyArray<[number, number]> = [
+  [1, 0],
+  [0, 1],
+  [-1, 1],
+  [-1, 0],
+  [-1, -1],
+  [0, -1],
+];
+const ODD_R_EDGE_DIRS_ODD: ReadonlyArray<[number, number]> = [
+  [1, 0],
+  [1, 1],
+  [0, 1],
+  [-1, 0],
+  [0, -1],
+  [1, -1],
+];
+
+function oddREdgeNeighbor(q: number, r: number, edgeIdx: number): { q: number; r: number } {
+  const dirs = r % 2 === 1 ? ODD_R_EDGE_DIRS_ODD : ODD_R_EDGE_DIRS_EVEN;
+  const [dq, dr] = dirs[edgeIdx];
+  return { q: q + dq, r: r + dr };
+}
+
+/** Visual odd-r hex neighbors (used for connected domain road links & frontier checks). */
 function oddRNeighbors(q: number, r: number, gridSize = 16): Array<{ q: number; r: number }> {
-  const dirs =
-    r % 2 === 1
-      ? [
-          [1, 0],
-          [-1, 0],
-          [1, -1],
-          [0, -1],
-          [1, 1],
-          [0, 1],
-        ]
-      : [
-          [1, 0],
-          [-1, 0],
-          [0, -1],
-          [-1, -1],
-          [0, 1],
-          [-1, 1],
-        ];
+  const dirs = r % 2 === 1 ? ODD_R_EDGE_DIRS_ODD : ODD_R_EDGE_DIRS_EVEN;
   return dirs
     .map(([dq, dr]) => ({ q: q + dq, r: r + dr }))
     .filter((c) => c.q >= 0 && c.q < gridSize && c.r >= 0 && c.r < gridSize);
@@ -189,12 +202,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   focusRequest,
   onBattleReport,
   leftCollapsed = false,
+  onEscapeKey,
+  onQuickRightClick,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapDragRef = useRef(false);
   const lastBoardKeyRef = useRef<string | null>(null);
-  const reinforceRingsRef = useRef<Array<{ x: number; y: number; bornAt: number }>>([]);
+  const reinforceRingsRef = useRef<Array<{ x: number; y: number; bornAt: number; color?: string }>>([]);
+  const pressedKeysRef = useRef<Set<string>>(new Set());
 
   // Camera state in ref for 60fps silky-smooth animation without React re-renders
   const camRef = useRef({
@@ -331,6 +347,32 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           juice.spawnPopup(wx, wy - 24, gold > 0 ? `+${gold} GLD` : '+HARVEST!', '#facc15', { size: 11 });
           if (ess > 0) {
             juice.spawnPopup(wx, wy - 44, `+${ess} ESS`, '#f472b6', { size: 10 });
+          }
+          sound.playLootBurst();
+          break;
+        }
+        case 'domain_harvested': {
+          const tilesList = Array.isArray(p.tiles)
+            ? (p.tiles as Array<{ q?: number; r?: number; gold?: number; essence?: number }>)
+            : [];
+          if (tilesList.length > 0) {
+            for (const item of tilesList) {
+              if (typeof item.q !== 'number' || typeof item.r !== 'number') continue;
+              const pos = axialToPixel(item.q, item.r);
+              const g = typeof item.gold === 'number' ? Math.round(item.gold) : 0;
+              const e = typeof item.essence === 'number' ? Math.round(item.essence) : 0;
+              juice.spawnBurst(pos.x, pos.y, 'coins', 12);
+              if (g > 0) {
+                juice.spawnPopup(pos.x, pos.y - 24, `+${g}g`, '#fde047', { size: 11 });
+              }
+              if (e > 0) {
+                juice.spawnPopup(pos.x, pos.y - 42, `+${e}e`, '#f472b6', { size: 10 });
+              }
+            }
+          } else {
+            const totalGold = typeof p.totalGold === 'number' ? Math.round(p.totalGold) : 0;
+            juice.spawnBurst(wx, wy, 'coins', 20);
+            juice.spawnPopup(wx, wy - 26, totalGold > 0 ? `+${totalGold}g` : '+HARVEST!', '#fde047', { size: 12 });
           }
           sound.playLootBurst();
           break;
@@ -489,6 +531,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     targetingFrom,
     targetingMaxRange,
     leftCollapsed,
+    onEscapeKey,
+    onSelectTile,
   });
   stateRef.current = {
     snapshot,
@@ -497,6 +541,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     targetingFrom,
     targetingMaxRange,
     leftCollapsed,
+    onEscapeKey,
+    onSelectTile,
   };
 
   const resetCamera = () => {
@@ -603,6 +649,64 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     }
   }, [focusRequest]);
 
+  // Tactile RTS keyboard navigation: WASD / Arrows pan, H = My Keep, F = Fit, Esc = cancel/close
+  useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      const tag = target.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        stateRef.current.onEscapeKey?.();
+        return;
+      }
+      if (isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k.startsWith('arrow')) {
+        e.preventDefault();
+        pressedKeysRef.current.add(k);
+        return;
+      }
+      if (k === 'f') {
+        e.preventDefault();
+        resetCamera();
+        return;
+      }
+      if (k === 'h') {
+        const snap = stateRef.current.snapshot;
+        const addr = stateRef.current.myAddress;
+        if (!snap || !addr) return;
+        const sh =
+          snap.tiles.find((t) => t.owner === addr && t.isStronghold) ||
+          snap.tiles.find((t) => t.owner === addr);
+        if (sh) {
+          e.preventDefault();
+          focusCoord(sh.q, sh.r, 1.12);
+          stateRef.current.onSelectTile(sh.q, sh.r);
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      pressedKeysRef.current.delete(e.key.toLowerCase());
+    };
+
+    const onBlur = () => {
+      pressedKeysRef.current.clear();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
   // Convert screen coordinates to tile coordinate
   const hitTestTile = (clientX: number, clientY: number): TileState | null => {
     const canvas = canvasRef.current;
@@ -663,13 +767,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       ctx.save();
       ctx.imageSmoothingEnabled = false;
 
-      if (propImg) {
+      const hasProp = (((tile.q * 13 + tile.r * 29) & 0x7fffffff) % 100) < 55;
+      if (propImg && hasProp) {
         const flip = seed % 2 === 0 ? 1 : -1;
         const ox = ((seed % 5) - 2) * 2.2;
         const oy = (((seed * 3) % 3) - 1) * 1.8 - 2;
-        const size = 40;
+        const size = 38;
         ctx.save();
-        ctx.globalAlpha = 0.86;
+        ctx.globalAlpha = 0.84;
         ctx.translate(cx + ox, cy + oy);
         ctx.scale(flip, 1);
         ctx.drawImage(propImg, -size / 2, -size / 2, size, size);
@@ -824,6 +929,16 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       juice.update(dtMs);
       const shake = juice.shakeOffset;
 
+      // Smooth keyboard camera pan (WASD / Arrow keys)
+      if (pressedKeysRef.current.size > 0) {
+        const panSpeed = 480 * (dtMs / 1000);
+        const keys = pressedKeysRef.current;
+        if (keys.has('w') || keys.has('arrowup')) camRef.current.y += panSpeed;
+        if (keys.has('s') || keys.has('arrowdown')) camRef.current.y -= panSpeed;
+        if (keys.has('a') || keys.has('arrowleft')) camRef.current.x += panSpeed;
+        if (keys.has('d') || keys.has('arrowright')) camRef.current.x -= panSpeed;
+      }
+
       const rect = canvas.getBoundingClientRect();
       ctx.clearRect(0, 0, rect.width, rect.height);
 
@@ -927,26 +1042,23 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           drawBiomeDecor(tile, cx, cy, t);
         }
 
-        // Owner color inner aura & crisp colored border
+        // Owner color soft translucent wash (bold perimeter is drawn as unified Civilization-style outer border below!)
         if (owner) {
-          traceHex(ctx, cx, cy, HEX_SIZE - 5);
-          ctx.strokeStyle = owner.color;
-          ctx.lineWidth = 4;
-          ctx.stroke();
-
           traceHex(ctx, cx, cy, HEX_SIZE - 2.5);
-          ctx.fillStyle = `${owner.color}28`;
+          ctx.fillStyle = `${owner.color}2a`;
           ctx.fill();
         }
 
         // Outer dark ink outline
         traceHex(ctx, cx, cy, HEX_SIZE - 1.5);
-        ctx.lineWidth = isSelected ? 4 : isHovered ? 3 : 2;
+        ctx.lineWidth = isSelected ? 4 : isHovered ? 3 : owner ? 1.5 : 1.8;
         ctx.strokeStyle = isSelected
           ? '#fef08a'
           : isHovered
             ? '#ffffff'
-            : '#140f2b';
+            : owner
+              ? 'rgba(20, 15, 43, 0.45)'
+              : '#140f2b';
         ctx.stroke();
 
         // Color-coded range-4 target reticle glow matching Circom stealth_march (hexDistance <= 4)
@@ -1022,12 +1134,103 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           }
         }
 
-        // Subtle coordinate text on empty tiles
-        if (!tile.owner && !riftByCoord.has(`${tile.q},${tile.r}`)) {
-          ctx.fillStyle = 'rgba(14, 10, 32, 0.55)';
+        // Hide (q,r) coordinate labels when zoom < 0.85 EXCEPT on hovered, selected, owned, or Rift tiles
+        const hasRiftHere = riftByCoord.has(`${tile.q},${tile.r}`);
+        const showCoordLabel =
+          cam.zoom >= 0.85 || isHovered || isSelected || Boolean(tile.owner) || hasRiftHere;
+        if (showCoordLabel && !tile.owner && !hasRiftHere) {
+          ctx.fillStyle = 'rgba(14, 10, 32, 0.58)';
           ctx.font = '700 9px JetBrains Mono, monospace';
           ctx.textAlign = 'center';
           ctx.fillText(`${tile.q},${tile.r}`, cx, cy + 31);
+        }
+      }
+
+      // 1.35) Civilization-Style Outer Empire Borders: bold glowing faction border ONLY on exposed perimeter edges!
+      for (const tile of sortedTiles) {
+        if (!tile.owner) continue;
+        const owner = snap.lords[tile.owner];
+        if (!owner) continue;
+        const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
+        const pts = hexCorners(cx, cy, HEX_SIZE - 3.2);
+        ctx.save();
+        ctx.lineCap = 'round';
+        for (let edgeIdx = 0; edgeIdx < 6; edgeIdx++) {
+          const nbCoord = oddREdgeNeighbor(tile.q, tile.r, edgeIdx);
+          const nbTile = tileByCoord.get(`${nbCoord.q},${nbCoord.r}`);
+          if (nbTile && nbTile.owner === tile.owner) continue; // melt internal shared border!
+          const a = pts[edgeIdx];
+          const b = pts[(edgeIdx + 1) % 6];
+
+          // Dark crisp ink casing underneath
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = 'rgba(12, 8, 28, 0.78)';
+          ctx.lineWidth = 6.2;
+          ctx.shadowBlur = 0;
+          ctx.stroke();
+
+          // Bold glowing faction outer perimeter
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.strokeStyle = owner.color;
+          ctx.lineWidth = 3.5;
+          ctx.shadowColor = owner.color;
+          ctx.shadowBlur = 8;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // 1.45) 3 Pulsing Starter Hex Suggestions when player owns 0 Deeds ("SETTLE?")
+      const myOwnedCount = myAddr ? snap.tiles.filter((tl) => tl.owner === myAddr).length : 0;
+      if (myOwnedCount === 0) {
+        const mid = (snap.gridSize - 1) / 2;
+        const candidates = snap.tiles
+          .filter((tl) => {
+            if (tl.owner || riftByCoord.has(`${tl.q},${tl.r}`)) return false;
+            if (tl.q < 1 || tl.r < 1 || tl.q > snap.gridSize - 2 || tl.r > snap.gridSize - 2) return false;
+            const dCenter = Math.hypot(tl.q - mid, tl.r - mid);
+            if (dCenter < 2.2 || dCenter > Math.max(4.5, snap.gridSize * 0.36)) return false;
+            return tl.biome === 'meadow' || tl.biome === 'crags' || tl.biome === 'peaks';
+          })
+          .sort((a, b) => {
+            const sa = (a.biome === 'meadow' ? 0 : 1) + Math.abs(Math.hypot(a.q - mid, a.r - mid) - 3.6);
+            const sb = (b.biome === 'meadow' ? 0 : 1) + Math.abs(Math.hypot(b.q - mid, b.r - mid) - 3.6);
+            return sa - sb;
+          });
+        const starterPicks: TileState[] = [];
+        for (const c of candidates) {
+          if (starterPicks.length >= 3) break;
+          if (starterPicks.every((p) => hexDistance(p.q, p.r, c.q, c.r) >= 4)) {
+            starterPicks.push(c);
+          }
+        }
+        const sPulse = 0.5 + 0.5 * Math.sin(t * 3.8);
+        for (const stTile of starterPicks) {
+          const { x: sx, y: sy } = axialToPixel(stTile.q, stTile.r);
+          ctx.save();
+          traceHex(ctx, sx, sy, HEX_SIZE - 4 + sPulse * 2.5);
+          ctx.strokeStyle = `rgba(253, 224, 71, ${0.58 + sPulse * 0.42})`;
+          ctx.lineWidth = 3.2;
+          ctx.shadowColor = '#fbbf24';
+          ctx.shadowBlur = 10 + sPulse * 8;
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+
+          drawRoundedRect(ctx, sx - 25, sy - 31 - sPulse * 2.5, 50, 14, 7);
+          ctx.fillStyle = '#fde047';
+          ctx.fill();
+          ctx.strokeStyle = '#120d26';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+          ctx.fillStyle = '#271502';
+          ctx.font = '700 8.5px Fredoka, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('SETTLE?', sx, sy - 21 - sPulse * 2.5);
+          ctx.restore();
         }
       }
 
@@ -1052,17 +1255,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.beginPath();
           ctx.moveTo(p1.x, p1.y);
           ctx.lineTo(p2.x, p2.y);
-          ctx.strokeStyle = 'rgba(14, 10, 32, 0.72)';
-          ctx.lineWidth = 7.5;
+          ctx.strokeStyle = 'rgba(14, 10, 32, 0.45)';
+          ctx.lineWidth = 4.5;
           ctx.lineCap = 'round';
           ctx.stroke();
 
-          ctx.setLineDash([7, 5]);
+          ctx.setLineDash([6, 6]);
           ctx.lineDashOffset = -t * 14;
-          ctx.strokeStyle = owner.color;
-          ctx.lineWidth = 3.4;
-          ctx.shadowColor = owner.color;
-          ctx.shadowBlur = 7;
+          ctx.strokeStyle = `${owner.color}cc`;
+          ctx.lineWidth = 2.2;
           ctx.stroke();
           ctx.restore();
         }
@@ -1262,18 +1463,28 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             ctx.fillText(isMine ? 'YOU' : shortName, cx, cy - 25.5);
           }
         } else if (!rift && totalSquadUnits(tile.neutralGuards) > 0) {
-          // Gently bouncing deterministic neutral mob sprite on guarded borderland hexes!
-          const mobImg = getImg(getNeutralMobSprite(tile.q, tile.r));
-          if (mobImg) {
-            const hop = idleBounce(nowMs, tilePhase + 0.5) * 2.8;
-            ctx.save();
-            ctx.imageSmoothingEnabled = false;
-            ctx.fillStyle = 'rgba(12, 8, 28, 0.34)';
-            ctx.beginPath();
-            ctx.ellipse(cx + 12, cy + 19, 9, 3.5, 0, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.drawImage(mobImg, cx + 1, cy - 4 - hop, 24, 24);
-            ctx.restore();
+          // Calm wilderness: show neutral guardian mobs ONLY on frontier (adjacent to owned/Rift), high-guard (>=8), or ~25% of tiles!
+          const isFrontier = oddRNeighbors(tile.q, tile.r, snap.gridSize).some((n) => {
+            const nb = tileByCoord.get(`${n.q},${n.r}`);
+            return Boolean((nb && nb.owner) || riftByCoord.has(`${n.q},${n.r}`));
+          });
+          const isHighGuard = totalSquadUnits(tile.neutralGuards) >= 8;
+          const isDeterministicMob = (((tile.q * 19 + tile.r * 37 + 7) & 0x7fffffff) % 100) < 25;
+          if (isFrontier || isHighGuard || isDeterministicMob) {
+            const mobImg = getImg(getNeutralMobSprite(tile.q, tile.r));
+            if (mobImg) {
+              const hop = idleBounce(nowMs, tilePhase + 0.5) * (isFrontier ? 2.8 : 1.9);
+              const mobSize = isFrontier ? 23 : 19;
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.globalAlpha = isFrontier || isHighGuard ? 0.94 : 0.78;
+              ctx.fillStyle = 'rgba(12, 8, 28, 0.34)';
+              ctx.beginPath();
+              ctx.ellipse(cx + 12, cy + 19, mobSize * 0.36, 3.2, 0, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.drawImage(mobImg, cx + 12 - mobSize / 2, cy + 18 - mobSize - hop, mobSize, mobSize);
+              ctx.restore();
+            }
           }
         }
 
@@ -1379,26 +1590,54 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             }
           }
 
-          // Tier Stars pill on top (zero Unicode crown emoji!)
+          // Tier Stars pill or sleek Claimed Rift Countdown Bar on top!
           const stars = '★'.repeat(rift.tier);
-          drawRoundedRect(ctx, cx - 26, cy - 39, 52, 14, 7);
-          ctx.fillStyle = '#160f30';
-          ctx.fill();
-          ctx.lineWidth = 1.6;
-          ctx.strokeStyle = ringColor;
-          ctx.stroke();
-          ctx.fillStyle = rift.status === 'claimed' ? '#5eead4' : '#fde047';
-          ctx.font = '700 9.5px Fredoka, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(
-            rift.status === 'claimed' ? `HELD ${stars}` : `${stars} T${rift.tier}`,
-            cx,
-            cy - 29,
-          );
-
-          // Countdown text bottom pill
           const targetTime = rift.status === 'telegraph' ? rift.opensAt : rift.collapsesAt;
           const secsLeft = Math.max(0, Math.ceil((targetTime - nowServer) / 1000));
+          if (rift.status === 'claimed') {
+            const holdFrac = Math.max(0, Math.min(1, 1 - progress));
+            const barW = 78;
+            const barH = 16;
+            const bx = cx - barW / 2;
+            const by = cy - 42;
+            ctx.save();
+            drawRoundedRect(ctx, bx, by, barW, barH, 8);
+            ctx.fillStyle = '#0f172a';
+            ctx.fill();
+            ctx.save();
+            drawRoundedRect(ctx, bx + 1.5, by + 1.5, barW - 3, barH - 3, 6.5);
+            ctx.clip();
+            const fillGrad = ctx.createLinearGradient(bx, by, bx + barW, by);
+            fillGrad.addColorStop(0, '#14b8a6');
+            fillGrad.addColorStop(1, '#fde047');
+            ctx.fillStyle = fillGrad;
+            ctx.fillRect(bx + 1.5, by + 1.5, (barW - 3) * holdFrac, barH - 3);
+            ctx.restore();
+            drawRoundedRect(ctx, bx, by, barW, barH, 8);
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = '#5eead4';
+            ctx.stroke();
+            ctx.fillStyle = '#fff9f0';
+            ctx.font = '700 8px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.shadowColor = '#0e0a20';
+            ctx.shadowBlur = 3;
+            ctx.fillText(secsLeft === 0 ? 'RELIC READY!' : `HOLD ${secsLeft}s → RELIC!`, cx, by + 11);
+            ctx.restore();
+          } else {
+            drawRoundedRect(ctx, cx - 26, cy - 39, 52, 14, 7);
+            ctx.fillStyle = '#160f30';
+            ctx.fill();
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = ringColor;
+            ctx.stroke();
+            ctx.fillStyle = '#fde047';
+            ctx.font = '700 9.5px Fredoka, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${stars} T${rift.tier}`, cx, cy - 29);
+          }
+
+          // Countdown text bottom pill
           const statusLabel =
             rift.status === 'telegraph'
               ? `OPEN ${secsLeft}s`
@@ -1598,7 +1837,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.save();
           ctx.beginPath();
           ctx.arc(ring.x, ring.y, 18 + age * 46, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(52, 211, 153, ${(1 - age) * 0.9})`;
+          ctx.strokeStyle = ring.color ?? '#34d399';
+          ctx.globalAlpha = (1 - age) * 0.92;
           ctx.lineWidth = 4 * (1 - age) + 1;
           ctx.stroke();
           ctx.restore();
@@ -1802,6 +2042,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
   // Mouse / Wheel / Touch interactions
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button === 2) return; // handled by onContextMenu quick action
     dragRef.current = {
       dragging: true,
       moved: false,
@@ -1811,6 +2052,31 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       camStartY: camRef.current.y,
     };
     e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    e.preventDefault();
+    if (!onQuickRightClick || !snapshot || !myAddress || !selectedCoord) return;
+    const origin = snapshot.tiles.find(
+      (t) => t.q === selectedCoord.q && t.r === selectedCoord.r && t.owner === myAddress,
+    );
+    if (!origin || origin.reserveUnits < 2) return;
+    const target = hitTestTile(e.clientX, e.clientY);
+    if (!target) return;
+    const dist = hexDistance(origin.q, origin.r, target.q, target.r);
+    if (dist < 1 || dist > 4) return;
+    const riftHere = snapshot.rifts.find(
+      (rf) => rf.q === target.q && rf.r === target.r && rf.status !== 'collapsed',
+    );
+    const kind = classifyTargetTile(target, riftHere, snapshot, myAddress);
+    const pt = axialToPixel(target.q, target.r);
+    reinforceRingsRef.current.push({
+      x: pt.x,
+      y: pt.y,
+      bornAt: performance.now(),
+      color: kind === 'reinforce' ? '#34d399' : kind === 'rift' ? '#f472b6' : '#fbbf24',
+    });
+    onQuickRightClick(target.q, target.r);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1919,6 +2185,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           hoveredRef.current = null;
           setHoverInfo(null);
         }}
+        onContextMenu={handleContextMenu}
         onWheel={handleWheel}
         style={{
           position: 'fixed',

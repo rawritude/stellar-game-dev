@@ -283,6 +283,7 @@ export interface ProofReceipt {
   verified: boolean;
   provingMs?: number;
   timestamp: number;
+  proof?: Record<string, unknown>;
 }
 
 export interface GameEvent {

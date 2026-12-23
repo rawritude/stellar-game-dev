@@ -304,6 +304,9 @@ export const realmApi = {
   harvest: (payload: { address: string; q: number; r: number }) =>
     postAction('/api/action/harvest', payload),
 
+  harvestAll: (payload: { address: string }) =>
+    postAction('/api/action/harvest-all', payload),
+
   commitGarrison: (payload: {
     address: string;
     q: number;

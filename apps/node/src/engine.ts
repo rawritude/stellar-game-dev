@@ -112,6 +112,7 @@ const RIFT_SPAWN_INTERVAL_MS = 45_000;
 const CATACLYSM_ROTATE_MS = 90_000;
 const MAX_RECENT_EVENTS = 120;
 const MAX_RECENT_PROOFS = 50;
+const MAX_PROOFS_WITH_BODY = 15;
 
 export type RiftTierBias = 'balanced' | 'high_stakes';
 
@@ -320,28 +321,71 @@ export class WorldEngine {
         const dist = hexDistance(q, r, center, center);
         const b = deterministicByte(seedHex, q * 13 + r * 29 + 5);
 
+        const extra = b % 2;
+        const alt = (b >> 2) % 2;
         let neutralGuards: Squad;
         if (dist >= outerThresh) {
-          neutralGuards = {
-            vanguard: 1 + (b % 2),
-            ranger: 1,
-            arcanist: 0,
-            raider: (b >> 2) % 2,
-          };
+          switch (biome) {
+            case 'meadow': // Peepbow-heavy (weak to Stabnibs)
+              neutralGuards = { vanguard: extra, ranger: 2 + alt, arcanist: 0, raider: 0 };
+              break;
+            case 'crags': // Shellbasher-heavy (weak to Peepbows)
+              neutralGuards = { vanguard: 2 + alt, ranger: extra, arcanist: 0, raider: 0 };
+              break;
+            case 'peaks': // Fizzlewiz-heavy (weak to Stabnibs; peaks adds +20% def)
+              neutralGuards = { vanguard: 0, ranger: extra, arcanist: 2, raider: 0 };
+              break;
+            case 'marsh': // Stabnib-heavy (weak to Shellbashers)
+              neutralGuards = { vanguard: 0, ranger: extra, arcanist: 0, raider: 2 + (1 - extra) * alt };
+              break;
+            case 'ashlands': // Balanced Rift Horror mix
+            default:
+              neutralGuards = { vanguard: 1, ranger: extra, arcanist: alt, raider: 1 };
+              break;
+          }
         } else if (dist >= midThresh) {
-          neutralGuards = {
-            vanguard: 2 + (b % 2),
-            ranger: 1 + ((b >> 2) % 2),
-            arcanist: 1,
-            raider: 1,
-          };
+          switch (biome) {
+            case 'meadow':
+              neutralGuards = { vanguard: 1, ranger: 3 + extra, arcanist: 1, raider: alt };
+              break;
+            case 'crags':
+              neutralGuards = { vanguard: 3 + extra, ranger: 1, arcanist: alt, raider: 1 };
+              break;
+            case 'peaks':
+              neutralGuards = { vanguard: 1, ranger: alt, arcanist: 3, raider: extra };
+              break;
+            case 'marsh':
+              neutralGuards = { vanguard: 1, ranger: 1, arcanist: 0, raider: 3 + extra };
+              break;
+            case 'ashlands':
+            default:
+              neutralGuards = {
+                vanguard: 1 + extra,
+                ranger: 1 + alt,
+                arcanist: 1,
+                raider: 1 + ((b >> 3) % 2),
+              };
+              break;
+          }
         } else {
-          neutralGuards = {
-            vanguard: 3 + (b % 2),
-            ranger: 2,
-            arcanist: 1 + ((b >> 3) % 2),
-            raider: 2,
-          };
+          switch (biome) {
+            case 'meadow':
+              neutralGuards = { vanguard: 2, ranger: 4 + extra, arcanist: 1 + alt, raider: 1 };
+              break;
+            case 'crags':
+              neutralGuards = { vanguard: 4 + extra, ranger: 1 + alt, arcanist: 1, raider: 2 };
+              break;
+            case 'peaks':
+              neutralGuards = { vanguard: 1, ranger: 1, arcanist: 4, raider: 1 + alt };
+              break;
+            case 'marsh':
+              neutralGuards = { vanguard: 1 + extra, ranger: 1, arcanist: 1 + alt, raider: 4 };
+              break;
+            case 'ashlands':
+            default:
+              neutralGuards = { vanguard: 2, ranger: 2 + extra, arcanist: 2, raider: 2 + alt };
+              break;
+          }
         }
 
         this.tiles.push({
@@ -392,6 +436,7 @@ export class WorldEngine {
     publicSignals: string[],
     verified: boolean,
     provingMs?: number,
+    proof?: unknown,
   ): ProofReceipt {
     const receipt: ProofReceipt = {
       id: makeId('zk'),
@@ -401,10 +446,19 @@ export class WorldEngine {
       verified,
       provingMs,
       timestamp: Date.now(),
+      ...(verified && proof && typeof proof === 'object' && !Array.isArray(proof)
+        ? { proof: proof as Record<string, unknown> }
+        : {}),
     };
     this.proofs.push(receipt);
     if (this.proofs.length > MAX_RECENT_PROOFS) {
       this.proofs.splice(0, this.proofs.length - MAX_RECENT_PROOFS);
+    }
+    const stripBefore = this.proofs.length - MAX_PROOFS_WITH_BODY;
+    for (let i = 0; i < stripBefore; i++) {
+      if (this.proofs[i].proof) {
+        delete this.proofs[i].proof;
+      }
     }
     return receipt;
   }
@@ -1086,6 +1140,7 @@ export class WorldEngine {
       signals,
       true,
       body.provingMs,
+      body.proof,
     );
 
     lord.gold -= this.bondCost;
@@ -1275,6 +1330,95 @@ export class WorldEngine {
     return { ok: true, harvestedGold, harvestedEssence, domainLinks, lord, snapshot: this.getSnapshot() };
   }
 
+  harvestAll(body: { address: string }) {
+    const lord = this.getLord(body.address);
+    const now = Date.now();
+    let totalGold = 0;
+    let totalEssence = 0;
+    const tilesHarvested: Array<{
+      q: number;
+      r: number;
+      gold: number;
+      essence: number;
+      domainLinks: number;
+    }> = [];
+
+    for (const tile of this.tiles) {
+      const ownsTile = tile.owner === lord.address;
+      const rift = this.getActiveRiftAt(tile.q, tile.r);
+      const holdsRift = Boolean(rift?.status === 'claimed' && rift.claimer === lord.address);
+      if (!ownsTile && !holdsRift) continue;
+
+      const domainLinks = ownsTile ? this.countDomainLinks(tile) : 0;
+      const effectiveDomainLinks = Math.min(3, domainLinks);
+      const hasCrown = this.hasCrownOfShards(lord.address, tile);
+
+      let harvestedGold = 0;
+      if (ownsTile) {
+        const elapsedSec = Math.max(1, (now - tile.lastHarvestAt) / 1000);
+        let goldPerMin =
+          (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * this.yieldMultiplier;
+        if (tile.biome === 'meadow') goldPerMin *= 1.25;
+        if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
+        if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
+        if (hasCrown) goldPerMin *= 1.2;
+
+        const upkeepPerMin = tile.reserveUnits * 0.15;
+        const netPerMin = Math.max(6, goldPerMin - upkeepPerMin);
+        harvestedGold = Math.max(1, Math.floor((netPerMin * elapsedSec) / 60));
+        lord.gold += harvestedGold;
+        tile.lastHarvestAt = now;
+      }
+
+      let harvestedEssence = 0;
+      if (holdsRift && rift) {
+        harvestedEssence = Math.floor(rift.accumulatedEssence * this.yieldMultiplier);
+        if (hasCrown) {
+          harvestedEssence = Math.round(harvestedEssence * 1.2);
+        }
+        rift.accumulatedEssence = 0;
+        lord.essence += harvestedEssence;
+      }
+
+      if (harvestedGold > 0 || harvestedEssence > 0) {
+        totalGold += harvestedGold;
+        totalEssence += harvestedEssence;
+        tilesHarvested.push({
+          q: tile.q,
+          r: tile.r,
+          gold: harvestedGold,
+          essence: harvestedEssence,
+          domainLinks,
+        });
+      }
+    }
+
+    if (tilesHarvested.length === 0) {
+      throw new ActionError('You do not control any tiles or claimed Rifts to harvest', 400);
+    }
+
+    this.emit(
+      'domain_harvested',
+      `${lord.callsign} harvested ${tilesHarvested.length} tile${tilesHarvested.length === 1 ? '' : 's'}: +${totalGold} Gold${totalEssence > 0 ? `, +${totalEssence} Essence` : ''}.`,
+      {
+        lord: lord.address,
+        totalGold,
+        totalEssence,
+        tiles: tilesHarvested,
+      },
+    );
+    this.notify();
+
+    return {
+      ok: true,
+      totalGold,
+      totalEssence,
+      tilesHarvested,
+      lord,
+      snapshot: this.getSnapshot(),
+    };
+  }
+
   equipRelic(body: { address: string; q: number; r: number; tokenId: number }) {
     const lord = this.getLord(body.address);
     const tile = this.getTile(body.q, body.r);
@@ -1375,6 +1519,7 @@ export class WorldEngine {
       signals,
       true,
       body.provingMs,
+      body.proof,
     );
 
     if (ownsTile) {
@@ -1531,6 +1676,7 @@ export class WorldEngine {
       signals,
       true,
       body.provingMs,
+      body.proof,
     );
 
     scout.status = 'answered';
@@ -1614,6 +1760,7 @@ export class WorldEngine {
       signals,
       true,
       body.provingMs,
+      body.proof,
     );
 
     originTile.reserveUnits -= provenSquadSize;

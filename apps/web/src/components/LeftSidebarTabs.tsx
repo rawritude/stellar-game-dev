@@ -16,6 +16,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { shortAddress } from '../lib/wallet';
+import { verifyProofLiveBrowser } from '../lib/zkClient';
 import {
   BADGE_OATHBREAKER,
   BADGE_WARBAND,
@@ -26,6 +27,12 @@ import {
 } from '../lib/sprites';
 
 type LeftTab = 'feed' | 'pacts' | 'crypto' | 'agent';
+type ProofCircuit = 'garrison_commit' | 'scout_response' | 'stealth_march';
+type ProofVerifyState = {
+  status: 'verifying' | 'valid' | 'invalid' | 'error';
+  ms?: number;
+  error?: string;
+};
 
 interface LeftSidebarTabsProps {
   snapshot: RealmSnapshot | null;
@@ -79,6 +86,35 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
 
   // Copy feedback for Agent SDK snippets
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Live in-browser BN254 Groth16 proof verification state
+  const [verifyStates, setVerifyStates] = useState<Record<string, ProofVerifyState>>({});
+
+  const handleVerifyProof = async (
+    id: string,
+    circuit: ProofCircuit,
+    publicSignals: string[],
+    proof: Record<string, unknown>,
+  ) => {
+    setVerifyStates((prev) => ({ ...prev, [id]: { status: 'verifying' } }));
+    try {
+      const res = await verifyProofLiveBrowser(circuit, publicSignals, proof);
+      setVerifyStates((prev) => ({
+        ...prev,
+        [id]: res.valid
+          ? { status: 'valid', ms: res.verifyMs }
+          : { status: 'invalid', ms: res.verifyMs },
+      }));
+    } catch (err) {
+      setVerifyStates((prev) => ({
+        ...prev,
+        [id]: {
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Verify failed',
+        },
+      }));
+    }
+  };
 
   const activeRifts = useMemo(
     () => (snapshot ? snapshot.rifts.filter((r) => r.status !== 'collapsed') : []),
@@ -707,28 +743,61 @@ await agent.claimStronghold(4, 4);`;
                 Verified Groth16 Proof Receipts ({snapshot?.recentProofs.length ?? 0})
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {(snapshot?.recentProofs ?? []).slice(0, 12).map((pr) => (
-                  <div
-                    key={pr.id}
-                    style={{
-                      padding: '7px 8px',
-                      borderRadius: 9,
-                      background: 'rgba(12,9,28,0.7)',
-                      borderLeft: '3px solid #2dd4bf',
-                      fontSize: 11,
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
-                      <span className="mono" style={{ color: '#5eead4' }}>{pr.circuit}</span>
-                      <span style={{ color: '#86efac' }}>
-                        ✓ {pr.provingMs ? `${pr.provingMs}ms` : 'BN254'}
-                      </span>
+                {(snapshot?.recentProofs ?? []).slice(0, 12).map((pr) => {
+                  const proofObj = (pr as { proof?: Record<string, unknown> }).proof;
+                  const vState = verifyStates[pr.id];
+                  return (
+                    <div
+                      key={pr.id}
+                      style={{
+                        padding: '7px 8px',
+                        borderRadius: 9,
+                        background: 'rgba(12,9,28,0.7)',
+                        borderLeft: '3px solid #2dd4bf',
+                        fontSize: 11,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
+                        <span className="mono" style={{ color: '#5eead4' }}>{pr.circuit}</span>
+                        <span style={{ color: '#86efac' }}>
+                          ✓ {pr.provingMs ? `${pr.provingMs}ms` : 'BN254'}
+                        </span>
+                      </div>
+                      <div className="mono" style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+                        Prover: {shortAddress(pr.prover)} · Signals: [{pr.publicSignals.slice(0, 2).map((s) => s.length > 10 ? s.slice(0, 8) + '…' : s).join(', ')}]
+                      </div>
+                      {proofObj && (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 5 }}>
+                          {vState?.status === 'valid' ? (
+                            <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 10, padding: '2px 7px' }}>
+                              ✓ Verified in {vState.ms}ms
+                            </span>
+                          ) : vState?.status === 'invalid' ? (
+                            <span className="badge" style={{ background: '#881337', color: '#fda4af', fontSize: 10, padding: '2px 7px' }}>
+                              ✗ Invalid ({vState.ms}ms)
+                            </span>
+                          ) : vState?.status === 'error' ? (
+                            <span style={{ fontSize: 10, color: '#fda4af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={vState.error}>
+                              Verify error
+                            </span>
+                          ) : (
+                            <span style={{ fontSize: 9.5, color: '#94a3b8' }}>Proof attached</span>
+                          )}
+                          <button
+                            className="btn-chunky btn-mint btn-sm"
+                            style={{ padding: '2px 8px', fontSize: 10 }}
+                            disabled={vState?.status === 'verifying'}
+                            onClick={() =>
+                              void handleVerifyProof(pr.id, pr.circuit, pr.publicSignals, proofObj)
+                            }
+                          >
+                            {vState?.status === 'verifying' ? 'Verifying…' : 'Verify (BN254)'}
+                          </button>
+                        </div>
+                      )}
                     </div>
-                    <div className="mono" style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
-                      Prover: {shortAddress(pr.prover)} · Signals: [{pr.publicSignals.slice(0, 2).map((s) => s.length > 10 ? s.slice(0, 8) + '…' : s).join(', ')}]
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {(snapshot?.recentProofs.length ?? 0) === 0 && (
                   <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
                     Claim a Stronghold or Seal a ZK Garrison to generate your first live BN254 proof receipt!

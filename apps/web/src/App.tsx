@@ -188,19 +188,31 @@ export function App() {
       setActiveBattleReport(null);
       registeredAddrRef.current = null;
       subscribeRealm(realmId);
-      void fetchRealmSnapshot(realmId)
-        .then((snap) => {
-          if (activeRealmIdRef.current !== realmId) return;
-          setSnapshot(snap);
-          const center = Math.floor(snap.gridSize / 2);
-          setSelectedCoord({ q: center, r: center });
-          pushToast('info', `Entered ${snap.name} (${snap.gridSize}×${snap.gridSize})!`);
-        })
-        .catch(() => {
-          // WS subscribe will still hydrate snapshot
-        });
+
+      const summary = realms.find((r) => r.realmId === realmId);
+      if (summary) {
+        const center = Math.floor(summary.gridSize / 2);
+        setSelectedCoord({ q: center, r: center });
+        pushToast('info', `Entered ${summary.name} (${summary.gridSize}×${summary.gridSize})!`);
+      }
+
+      if (!isRealmSocketOpen()) {
+        void fetchRealmSnapshot(realmId)
+          .then((snap) => {
+            if (activeRealmIdRef.current !== realmId) return;
+            setSnapshot(snap);
+            const center = Math.floor(snap.gridSize / 2);
+            setSelectedCoord({ q: center, r: center });
+            if (!summary) {
+              pushToast('info', `Entered ${snap.name} (${snap.gridSize}×${snap.gridSize})!`);
+            }
+          })
+          .catch(() => {
+            // WS reconnect will still hydrate snapshot
+          });
+      }
     },
-    [pushToast],
+    [pushToast, realms],
   );
 
   const handleSpawnRealm = useCallback(
@@ -516,6 +528,29 @@ export function App() {
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Harvest failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleHarvestAll = async () => {
+    setBusy(true);
+    try {
+      const activeWallet = await ensureWallet();
+      const res = await realmApi.harvestAll({ address: activeWallet.address });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      const totalGold = typeof res.totalGold === 'number' ? Math.round(res.totalGold) : 0;
+      const totalEss = typeof res.totalEssence === 'number' ? Math.round(res.totalEssence) : 0;
+      const count = Array.isArray(res.tilesHarvested) ? res.tilesHarvested.length : 0;
+      sound.play('loot');
+      pushToast(
+        'success',
+        `Collected +${totalGold}g${totalEss > 0 ? ` +${totalEss}e` : ''} across ${count || 'all'} tile${count === 1 ? '' : 's'}!`,
+      );
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Collect All failed');
     } finally {
       setBusy(false);
     }
@@ -1031,6 +1066,26 @@ export function App() {
     [],
   );
 
+  const handleEscapeKey = useCallback(() => {
+    setTargetingFrom(null);
+    setActiveBattleReport(null);
+  }, []);
+
+  const handleQuickRightClick = (targetQ: number, targetR: number) => {
+    if (!snapshot || !wallet || !selectedCoord || busy) return;
+    const origin = snapshot.tiles.find(
+      (t) => t.q === selectedCoord.q && t.r === selectedCoord.r && t.owner === wallet.address,
+    );
+    if (!origin || origin.reserveUnits < 2) return;
+    const dist = hexDistance(origin.q, origin.r, targetQ, targetR);
+    if (dist < 1 || dist > 4) return;
+    const count = Math.min(origin.reserveUnits, Math.max(2, Math.floor(origin.reserveUnits * 0.75)));
+    const squad: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
+    const cycle: UnitKey[] = ['vanguard', 'raider', 'ranger', 'arcanist'];
+    for (let i = 0; i < count; i++) squad[cycle[i % cycle.length]] += 1;
+    void handleLaunchStealthMarch(origin.q, origin.r, targetQ, targetR, squad, origin.reserveUnits);
+  };
+
   return (
     <div className="app-shell">
       {/* Full-Viewport Interactive Multi-Shard Pixel-Art Hex Continent */}
@@ -1050,6 +1105,8 @@ export function App() {
         focusRequest={focusRequest}
         onBattleReport={handleBattleReport}
         leftCollapsed={leftCollapsed}
+        onEscapeKey={handleEscapeKey}
+        onQuickRightClick={handleQuickRightClick}
       />
 
       {/* Top Playful Game HUD */}
@@ -1061,12 +1118,14 @@ export function App() {
         onToggleMute={handleToggleMute}
         onQuickPlay={handleQuickPlay}
         onConnectFreighter={handleConnectFreighter}
+        onHarvestAll={() => void handleHarvestAll()}
         realms={realms}
         activeRealmId={activeRealmId}
         onSwitchRealm={handleSwitchRealm}
         onSpawnRealm={handleSpawnRealm}
         autoReveal={autoReveal}
         onToggleAutoReveal={handleToggleAutoReveal}
+        nowMs={nowMs}
         busy={busy}
       />
 
@@ -1214,7 +1273,7 @@ export function App() {
       )}
 
       {/* Live ZK Proving Banner & Toast Notifications */}
-      <ZkProvingToast provingLabel={provingLabel} toasts={toasts} />
+      <ZkProvingToast provingLabel={provingLabel} toasts={toasts} leftCollapsed={leftCollapsed} />
     </div>
   );
 }

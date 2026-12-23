@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import type { RealmSnapshot } from '@hex-and-dagger/game-core';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { CataclysmEvent, RealmSnapshot } from '@hex-and-dagger/game-core';
 import {
   ChevronDown,
   Coins,
@@ -29,6 +29,7 @@ interface HeaderHUDProps {
   onToggleMute: () => void;
   onQuickPlay: () => void;
   onConnectFreighter: () => void;
+  onHarvestAll: () => void;
   onOpenWalletMenu?: () => void;
   realms: RealmSummary[];
   activeRealmId: number;
@@ -36,13 +37,21 @@ interface HeaderHUDProps {
   onSpawnRealm: (name?: string, highStakes?: boolean) => Promise<void>;
   autoReveal: boolean;
   onToggleAutoReveal: () => void;
+  nowMs?: number;
   busy?: boolean;
 }
+
+const CATACLYSM_SHORT: Record<CataclysmEvent['kind'], string> = {
+  blood_moon: 'Blood Moon',
+  eclipse_veil: 'Eclipse',
+  gilded_tide: 'Gilded',
+  rift_tempest: 'Tempest',
+};
 
 function compactShardLabel(name: string, realmId: number): string {
   const m = name.match(/^(Shard\s+[IVX0-9]+)/i);
   if (m) return m[1];
-  return name.length > 16 ? `${name.slice(0, 15)}…` : name || `Shard #${realmId}`;
+  return name.length > 14 ? `${name.slice(0, 13)}…` : name || `Shard ${realmId}`;
 }
 
 export const HeaderHUD: React.FC<HeaderHUDProps> = ({
@@ -53,12 +62,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   onToggleMute,
   onQuickPlay,
   onConnectFreighter,
+  onHarvestAll,
   realms,
   activeRealmId,
   onSwitchRealm,
   onSpawnRealm,
   autoReveal,
   onToggleAutoReveal,
+  nowMs,
   busy,
 }) => {
   const [showWalletPop, setShowWalletPop] = useState(false);
@@ -66,28 +77,55 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   const [spawnHighStakes, setSpawnHighStakes] = useState(false);
   const [spawningShard, setSpawningShard] = useState(false);
   const shardPopRef = useRef<HTMLDivElement | null>(null);
+  const walletPopRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!showShardPop) return;
+    if (!showShardPop && !showWalletPop) return;
     const onDocDown = (e: MouseEvent) => {
       if (shardPopRef.current && !shardPopRef.current.contains(e.target as Node)) {
         setShowShardPop(false);
       }
+      if (walletPopRef.current && !walletPopRef.current.contains(e.target as Node)) {
+        setShowWalletPop(false);
+      }
     };
     window.addEventListener('mousedown', onDocDown);
     return () => window.removeEventListener('mousedown', onDocDown);
-  }, [showShardPop]);
+  }, [showShardPop, showWalletPop]);
 
   const me = wallet && snapshot ? snapshot.lords[wallet.address] : null;
-  const myDeeds =
-    wallet && snapshot
-      ? snapshot.tiles.filter((t) => t.owner === wallet.address).length
-      : 0;
-  const myRelics =
-    wallet && snapshot
-      ? snapshot.relics.filter((r) => r.owner === wallet.address).length
-      : 0;
+  const myTiles = useMemo(
+    () => (wallet && snapshot ? snapshot.tiles.filter((t) => t.owner === wallet.address) : []),
+    [wallet, snapshot],
+  );
+  const myDeeds = myTiles.length;
+  const myRelics = useMemo(
+    () => (wallet && snapshot ? snapshot.relics.filter((r) => r.owner === wallet.address).length : 0),
+    [wallet, snapshot],
+  );
 
+  // Estimate accrued harvestable RealmGold across owned tiles so +Collect appears cleanly
+  const accruedGold = useMemo(() => {
+    if (!snapshot || !wallet || myTiles.length === 0) return 0;
+    const refNow = nowMs ?? snapshot.serverTime ?? Date.now();
+    const hasCrown = snapshot.relics.some((r) => r.owner === wallet.address && r.kind === 'crown_of_shards');
+    const isHighStakes = Boolean(snapshot.stakesLabel && /high/i.test(snapshot.stakesLabel));
+    const yieldMult = isHighStakes ? 1.35 : 1;
+    let total = 0;
+    for (const tile of myTiles) {
+      const elapsedSec = Math.max(0, (refNow - tile.lastHarvestAt) / 1000);
+      if (elapsedSec < 2) continue;
+      let goldPerMin = (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * yieldMult;
+      if (tile.biome === 'meadow') goldPerMin *= 1.25;
+      if (snapshot.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
+      if (hasCrown) goldPerMin *= 1.2;
+      const netPerMin = Math.max(6, goldPerMin - tile.reserveUnits * 0.15);
+      total += Math.floor((netPerMin * elapsedSec) / 60);
+    }
+    return total;
+  }, [snapshot, wallet, myTiles, nowMs]);
+
+  const canCollectAll = myDeeds >= 1 && accruedGold >= 1;
   const freighterAvailable = hasFreighterExtension();
 
   const displayedRealms: RealmSummary[] =
@@ -123,29 +161,23 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   };
 
   return (
-    <header className="game-panel hud-header">
-      {/* Brand Emblem + Title + Shard Switcher Pill */}
+    <header className="game-panel hud-header header-hud">
+      {/* Pill 1: Brand + Live Dot + Compact Shard Switcher */}
       <div className="brand-group">
-        <img src={EMBLEM_SPRITE} alt="HEX & DAGGER Emblem" className="brand-emblem" />
-        <div>
+        <img src={EMBLEM_SPRITE} alt="HEX & DAGGER" className="brand-emblem" />
+        <div className="brand-title-wrap">
           <div className="brand-title">HEX &amp; DAGGER</div>
-          <div className="brand-sub" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-            <span
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: 99,
-                background: wsConnected ? '#4ade80' : '#fbbf24',
-                boxShadow: wsConnected ? '0 0 8px #4ade80' : 'none',
-                display: 'inline-block',
-              }}
-            />
-            {wsConnected ? 'LIVE STELLAR REALM' : 'CONNECTING…'}
-          </div>
+          <span
+            className="live-dot"
+            title={wsConnected ? 'Live WebSocket Connected' : 'Connecting to World Node…'}
+            style={{
+              background: wsConnected ? '#4ade80' : '#fbbf24',
+              boxShadow: wsConnected ? '0 0 7px #4ade80' : 'none',
+            }}
+          />
         </div>
 
-        {/* Multi-Shard Switcher Pill */}
-        <div ref={shardPopRef} style={{ position: 'relative', marginLeft: 4 }}>
+        <div ref={shardPopRef} style={{ position: 'relative' }}>
           <button
             className="shard-pill"
             onClick={() => {
@@ -154,22 +186,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             }}
             title={activeSummary ? `${activeSummary.name} (${activeSummary.gridSize}×${activeSummary.gridSize})` : 'Switch Continent Shard'}
           >
-            <Globe size={13} color="#d8b4fe" />
+            <Globe size={12} color="#d8b4fe" />
             <span>
               {activeSummary ? compactShardLabel(activeSummary.name, activeSummary.realmId) : `Shard ${activeRealmId}`}
             </span>
-            <span
-              style={{
-                padding: '1px 5px',
-                borderRadius: 99,
-                background: 'rgba(14,10,32,0.75)',
-                color: '#5eead4',
-                fontSize: 9.5,
-              }}
-            >
+            <span className="shard-size-tag">
               {activeSummary?.gridSize ?? snapshot?.gridSize ?? 16}×{activeSummary?.gridSize ?? snapshot?.gridSize ?? 16}
             </span>
-            <ChevronDown size={13} color="#c4b5fd" />
+            <ChevronDown size={12} color="#c4b5fd" />
           </button>
 
           {showShardPop && (
@@ -281,134 +305,128 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
         </div>
       </div>
 
-      {/* Resource & Protocol Pills */}
+      {/* Center Unified Resource & World Pulse Pills (3 Crisp Pills!) */}
       <div className="hud-pills">
-        <div className="stat-pill" title="SEP-41 RealmGold Balance">
-          <Coins size={15} color="#fbbf24" />
-          <span style={{ color: '#fde047' }}>{me ? Math.floor(me.gold) : '—'}</span>
-          <span className="label">Gold</span>
+        {/* Pill 2: Unified Treasury Pill (Gold + Essence + glowing +Collect button) */}
+        <div className="stat-pill treasury-pill" title="SEP-41 RealmGold & Rift Essence">
+          <Coins size={13} color="#fbbf24" />
+          <span style={{ color: '#fde047' }}>{me ? `${Math.floor(me.gold)}g` : '—'}</span>
+          <span className="pill-sep">·</span>
+          <Sparkles size={12} color="#f472b6" />
+          <span style={{ color: '#f9a8d4' }}>{me ? `${Math.floor(me.essence)}e` : '—'}</span>
+          {canCollectAll && (
+            <button
+              className="collect-pill-btn"
+              disabled={busy}
+              onClick={onHarvestAll}
+              title={`Harvest ~+${accruedGold}g across all ${myDeeds} owned tile${myDeeds === 1 ? '' : 's'}!`}
+            >
+              +Collect
+            </button>
+          )}
         </div>
 
-        <div className="stat-pill" title="Rift Essence Score">
-          <Sparkles size={15} color="#f472b6" />
-          <span style={{ color: '#f9a8d4' }}>{me ? Math.floor(me.essence) : '—'}</span>
-          <span className="label">Essence</span>
-        </div>
-
-        <div className="stat-pill" title="Owned SEP-50 Land Deeds">
-          <MapPin size={14} color="#2dd4bf" />
+        {/* Pill 3: Unified Assets Pill (Deeds + Relics) */}
+        <div className="stat-pill" title="Owned SEP-50 Land Deeds & Relic NFTs">
+          <MapPin size={13} color="#2dd4bf" />
           <span style={{ color: '#5eead4' }}>{myDeeds}</span>
-          <span className="label">Deeds</span>
-        </div>
-
-        <div className="stat-pill" title="Owned SEP-50 Relic NFTs">
-          <Trophy size={14} color="#c084fc" />
+          <span className="label">{myDeeds === 1 ? 'Deed' : 'Deeds'}</span>
+          <span className="pill-sep">·</span>
+          <Trophy size={12} color="#c084fc" />
           <span style={{ color: '#d8b4fe' }}>{myRelics}</span>
-          <span className="label">Relics</span>
+          <span className="label">{myRelics === 1 ? 'Relic' : 'Relics'}</span>
         </div>
 
+        {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name) */}
         <div
-          className="stat-pill"
+          className={`stat-pill ${snapshot?.activeCataclysm ? 'cataclysm-pill' : ''}`}
           title={
             snapshot
-              ? `drand quicknet (${snapshot.latestDrand.source}) — ${snapshot.latestDrand.randomness.slice(0, 16)}…`
+              ? `drand #${snapshot.latestDrand.round} (${snapshot.latestDrand.source})${snapshot.activeCataclysm ? ` — ${snapshot.activeCataclysm.name}: ${snapshot.activeCataclysm.desc}` : ''}`
               : 'drand randomness beacon'
           }
         >
-          <Radio size={14} color="#38bdf8" />
-          <span className="mono" style={{ fontSize: 12, color: '#7dd3fc' }}>
+          <Radio size={12} color="#38bdf8" />
+          <span className="mono" style={{ fontSize: 11, color: '#7dd3fc' }}>
             #{snapshot?.latestDrand.round ?? '—'}
           </span>
-          <span className="label">drand</span>
+          {snapshot?.activeCataclysm && (
+            <>
+              <span className="pill-sep">·</span>
+              <img
+                src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
+                alt={snapshot.activeCataclysm.name}
+                className="pixel-art"
+                style={{ width: 17, height: 17, flexShrink: 0, filter: 'drop-shadow(0 1px 0 #0e0a20)' }}
+              />
+              <span style={{ color: '#fbcfe8', fontSize: 11.5 }}>
+                {CATACLYSM_SHORT[snapshot.activeCataclysm.kind]}
+              </span>
+            </>
+          )}
         </div>
-
-        {snapshot?.activeCataclysm && (
-          <div
-            className="stat-pill cataclysm-pill"
-            title={snapshot.activeCataclysm.desc}
-          >
-            <img
-              src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
-              alt={snapshot.activeCataclysm.name}
-              className="pixel-art"
-              style={{ width: 20, height: 20, flexShrink: 0, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
-            />
-            <span style={{ color: '#fbcfe8' }}>{snapshot.activeCataclysm.name}</span>
-          </div>
-        )}
       </div>
 
-      {/* Right Auto-Reveal + Audio + Wallet Controls */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 7, position: 'relative' }}>
+      {/* Right Group: Pill 5 (Auto + Mute toggles) & Pill 6 (Compact Wallet Pill) */}
+      <div className="hud-right-group" ref={walletPopRef}>
         <button
           className={`auto-reveal-pill ${autoReveal ? 'on' : ''}`}
           onClick={onToggleAutoReveal}
           title={
             autoReveal
-              ? 'Auto-Reveal ON: Marches automatically reveal & strike/reinforce the instant they arrive!'
-              : 'Auto-Reveal OFF: Click manually when your stealth march reaches its ETA.'
+              ? 'Auto-Strike ON: arriving marches auto-reveal & strike/reinforce!'
+              : 'Auto-Strike OFF: click manually when your march arrives.'
           }
         >
-          <Zap size={13} />
-          <span>Auto-Reveal {autoReveal ? 'ON' : 'OFF'}</span>
+          <Zap size={12} />
+          <span>Auto</span>
         </button>
 
         <button
-          className="btn-chunky btn-slate btn-sm"
+          className="btn-chunky btn-slate btn-sm mute-icon-btn"
           onClick={onToggleMute}
           title={sfxMuted ? 'Unmute 8-bit Sound FX' : 'Mute 8-bit Sound FX'}
-          style={{ padding: '7px 9px' }}
+          aria-label={sfxMuted ? 'Unmute sound' : 'Mute sound'}
         >
-          {sfxMuted ? <VolumeX size={15} color="#94a3b8" /> : <Volume2 size={15} color="#5eead4" />}
+          {sfxMuted ? <VolumeX size={14} color="#94a3b8" /> : <Volume2 size={14} color="#5eead4" />}
         </button>
 
         {!wallet ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
             <button
               className="btn-chunky btn-gold btn-sm"
+              style={{ padding: '5px 9px', fontSize: 11.5 }}
               onClick={onQuickPlay}
               disabled={busy}
             >
-              <KeyRound size={14} /> Quick Play
+              <KeyRound size={12} /> Play
             </button>
             <button
               className="btn-chunky btn-purple btn-sm"
+              style={{ padding: '5px 8px' }}
               onClick={onConnectFreighter}
               disabled={busy}
               title={freighterAvailable ? 'Connect Freighter Stellar Wallet' : 'Install Freighter or use Quick Play'}
             >
-              <Wallet size={14} /> Freighter
+              <Wallet size={13} />
             </button>
           </div>
         ) : (
-          <div style={{ position: 'relative' }}>
+          <div style={{ position: 'relative', flexShrink: 0 }}>
             <button
-              className="btn-chunky btn-slate btn-sm"
+              className="wallet-pill"
               onClick={() => {
                 setShowWalletPop((v) => !v);
                 setShowShardPop(false);
               }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 7,
-                padding: '6px 11px',
-                borderColor: wallet.color,
-              }}
+              style={{ borderColor: wallet.color }}
+              title={`${me?.callsign || wallet.callsign} (${shortAddress(wallet.address)})`}
             >
               <span
-                style={{
-                  width: 10,
-                  height: 10,
-                  borderRadius: 99,
-                  background: wallet.color,
-                  border: '1.5px solid #0e0a20',
-                }}
+                className="wallet-dot"
+                style={{ background: wallet.color }}
               />
-              <span>{me?.callsign || wallet.callsign}</span>
-              <span className="mono" style={{ fontSize: 10.5, color: '#c4b5fd' }}>
-                {shortAddress(wallet.address)}
-              </span>
+              <span className="wallet-name">{me?.callsign || wallet.callsign}</span>
             </button>
 
             {showWalletPop && (
@@ -421,6 +439,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   width: 270,
                   padding: 12,
                   zIndex: 60,
+                  whiteSpace: 'normal',
                 }}
               >
                 <div style={{ fontSize: 11, color: '#b8b0d8', fontWeight: 700, textTransform: 'uppercase' }}>
