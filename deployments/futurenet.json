@@ -2,14 +2,14 @@
   "network": "futurenet",
   "rpcUrl": "https://rpc-futurenet.stellar.org",
   "explorerBase": "https://stellar.expert/explorer/futurenet",
-  "deployedAt": "2026-12-23T04:11:24Z",
+  "deployedAt": "2026-12-23T21:01:25Z",
   "deployer": "GAGTSTZV22WW7L2AKLWGAW2ZQX26WHKFHUFUCRWVM5VJNZVVZJNU67OI",
   "contracts": {
     "realm_gold": "CB6EY457ADDANOR3KINZA7D7QZ5CAEPVTOQI3SINEZO2CRSVUHASN7LC",
     "realm_assets": "CC53QUH6PYEGWGN5AXE242WX25SJKNA42FN3PP6AQ7CKD4UC6GTE3SAA",
     "rift_oracle": "CCCI27Q6XRWNPWIAAVH2NAKE37IULPT7HP653GZAJG4FNCOBBF5SKYR7",
     "zk_veil": "CCESNBEACIKAHKR676N6A37QKBS6A3EDTY4GVZIXB5RPCC4CA7OBD2AC",
-    "realm_core": "CAOCEXXNAHJLIZAK4OMVYYZGLHOLBL2QPC6ELAVXWASLDDPP7RGRIBKJ"
+    "realm_core": "CD5OCZ5GACBAIYTMG55V5TBDFBMKQS64KMHTHPHPCLKULYQQ4FDDATNU"
   },
   "verifications": {
     "vkeysUploaded": ["garrison_commit", "scout_response", "stealth_march"],
@@ -17,6 +17,9 @@
     "drandTxHash": "253293f57fd071b93e186c2d53cbc4a55edc82ffce80054820d3910e3627e3ba",
     "groth16VerifiedOnChain": true,
     "groth16TxHash": "bfed34bad429d7bf6759b0745f506ccf17cb286918c649c08c3a765360ef0588",
-    "realmInitTxHash": "3033db98b08e5ac1831f696e36937a3dacb73d5295f6c8abfd7fc23e74b22d8d"
+    "realmCoreWasmHash": "065491986a0f2dfd6ebab51e920beb66b5478b4ce256978ddb60908acb38197f",
+    "realmCoreDeployTxHash": "cd1ffb93aff04488ba9e0db2296c4a9248d9c29cfdf95aaffa2413547410b9f6",
+    "realmInitTxHash": "b59a3493de693d06bb30238b1dea2183a082e251509bb135d63695b5c81b9e0a",
+    "realm2InitTxHash": "f9a5feb56ae5156cfcce7bccd4e9c7e6b7cdcb12f0affeb2ef9e504f0a895f86"
   }
 }

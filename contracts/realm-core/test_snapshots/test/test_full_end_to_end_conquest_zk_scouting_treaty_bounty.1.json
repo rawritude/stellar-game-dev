@@ -608,7 +608,7 @@
                       "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4"
                     },
                     {
-                      "i128": "1000000000"
+                      "i128": "700000000"
                     }
                   ]
                 }
@@ -745,7 +745,7 @@
                       "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4"
                     },
                     {
-                      "i128": "200000000"
+                      "i128": "80000000"
                     }
                   ]
                 }
@@ -1493,7 +1493,7 @@
               },
               "durability": "persistent",
               "val": {
-                "i128": "3750000000"
+                "i128": "3480000000"
               }
             }
           },
@@ -1520,7 +1520,7 @@
               },
               "durability": "persistent",
               "val": {
-                "i128": "100918750000"
+                "i128": "100828750000"
               }
             }
           },
@@ -1547,7 +1547,7 @@
               },
               "durability": "persistent",
               "val": {
-                "i128": "101200000000"
+                "i128": "101050000000"
               }
             }
           },
@@ -2596,7 +2596,7 @@
                       "symbol": "essence"
                     },
                     "val": {
-                      "u64": "65"
+                      "u64": "117"
                     }
                   },
                   {
@@ -3080,6 +3080,12 @@
                   },
                   {
                     "key": {
+                      "symbol": "crown_winner"
+                    },
+                    "val": "void"
+                  },
+                  {
+                    "key": {
                       "symbol": "realm_id"
                     },
                     "val": {
@@ -3109,6 +3115,42 @@
           "ext": "v0"
         },
         "live_until": 518500
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "ScoutIntel"
+                  },
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
+                  },
+                  {
+                    "u32": 1
+                  },
+                  {
+                    "u32": 3
+                  },
+                  {
+                    "u32": 2
+                  }
+                ]
+              },
+              "durability": "temporary",
+              "val": {
+                "bytes": "1f720a7683bf35debe2a015178b57c7cd4f7220e3ef68266878e48143a22c2a3"
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 17380
       },
       {
         "entry": {
@@ -3175,7 +3217,7 @@
                       "symbol": "fee_escrow"
                     },
                     "val": {
-                      "i128": "200000000"
+                      "i128": "80000000"
                     }
                   },
                   {
@@ -3639,6 +3681,20 @@
                   },
                   {
                     "key": {
+                      "symbol": "pending"
+                    },
+                    "val": {
+                      "bool": false
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "proposer"
+                    },
+                    "val": "void"
+                  },
+                  {
+                    "key": {
                       "symbol": "signed_at"
                     },
                     "val": {
@@ -3652,6 +3708,95 @@
           "ext": "v0"
         },
         "live_until": 518500
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "TreatyPartners"
+                  },
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "vec": [
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5"
+                  }
+                ]
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 518500
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "TreatyPartners"
+                  },
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAARQG5"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "vec": [
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOLZM"
+                  }
+                ]
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 518500
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "UsedMarchCommitment"
+                  },
+                  {
+                    "bytes": "0d68122b7d45108c14095db45eefb12f6bdb6c508000960df22e6035d76e8403"
+                  }
+                ]
+              },
+              "durability": "temporary",
+              "val": {
+                "bool": true
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 17380
       },
       {
         "entry": {

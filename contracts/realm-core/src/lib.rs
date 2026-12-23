@@ -5,7 +5,9 @@ pub mod combat;
 pub mod types;
 
 use clients::{RealmAssetsClient, RealmGoldClient, RiftOracleClient, ZkVeilClient};
-use combat::{hex_distance, simulate_combat};
+use combat::{hex_distance, resolve_combat};
+#[cfg(test)]
+use combat::simulate_combat;
 use soroban_sdk::{
     contract, contractimpl, panic_with_error, symbol_short, vec, xdr::ToXdr, Address, Bytes,
     BytesN, Env, MuxedAddress, Symbol, U256,
@@ -180,6 +182,179 @@ fn max_units_for_tile(tile: &TileState) -> u32 {
 
 fn max_march_range(tile: &TileState) -> u32 {
     3u32.saturating_add(tile.watchtower_level)
+        .min(MAX_MARCH_RANGE)
+}
+
+fn rift_essence_cap(tier: u32) -> u64 {
+    match tier {
+        1 => RIFT_ESSENCE_CAP_T1,
+        2 => RIFT_ESSENCE_CAP_T2,
+        _ => RIFT_ESSENCE_CAP_T3,
+    }
+}
+
+/// Checks if `profile` satisfies a Crown Victory condition and freezes the season if so.
+fn check_crown_victory(env: &Env, realm: &mut RealmConfig, profile: &LordProfile) {
+    if realm.crown_winner.is_some() {
+        return;
+    }
+    let by_essence = profile.essence >= CROWN_ESSENCE_TARGET;
+    let by_deeds =
+        profile.tiles_owned >= CROWN_DEEDS_TARGET && profile.essence >= CROWN_DEEDS_ESSENCE_TARGET;
+    if by_essence || by_deeds {
+        realm.crown_winner = Some(profile.lord.clone());
+        write_realm(env, realm);
+        CrownClaimed {
+            realm_id: realm.realm_id,
+            winner: profile.lord.clone(),
+            essence: profile.essence,
+            tiles_owned: profile.tiles_owned,
+        }
+        .publish(env);
+    }
+}
+
+/// Proportionally scales `squad` down to `limit` using largest-remainder allocation
+/// so the returned squad sums to `limit` without dropping traps or routing the defender.
+fn scale_squad_to_limit(squad: &Squad, limit: u32) -> Squad {
+    let total = squad.total();
+    if total <= limit || total == 0 {
+        return squad.clone();
+    }
+    if limit == 0 {
+        return Squad::zero();
+    }
+    let total64 = total as u64;
+    let raw = [
+        (squad.shellbasher as u64) * (limit as u64),
+        (squad.peepbow as u64) * (limit as u64),
+        (squad.fizzlewiz as u64) * (limit as u64),
+        (squad.stabnib as u64) * (limit as u64),
+    ];
+    let mut out = [
+        (raw[0] / total64) as u32,
+        (raw[1] / total64) as u32,
+        (raw[2] / total64) as u32,
+        (raw[3] / total64) as u32,
+    ];
+    let mut rems = [
+        (raw[0] % total64, 0usize),
+        (raw[1] % total64, 1usize),
+        (raw[2] % total64, 2usize),
+        (raw[3] % total64, 3usize),
+    ];
+    let assigned = out[0] + out[1] + out[2] + out[3];
+    let mut leftover = limit.saturating_sub(assigned);
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            if rems[j].0 > rems[i].0 {
+                rems.swap(i, j);
+            }
+        }
+    }
+    let mut idx = 0usize;
+    while leftover > 0 && idx < 4 {
+        out[rems[idx].1] = out[rems[idx].1].saturating_add(1);
+        leftover -= 1;
+        idx += 1;
+    }
+    Squad {
+        shellbasher: out[0],
+        peepbow: out[1],
+        fizzlewiz: out[2],
+        stabnib: out[3],
+    }
+}
+
+/// Returns true if `attacker` belongs to a Warband and an allied Warband member
+/// owns a tile within `hex_distance <= 1` of `(target_q, target_r)`.
+fn has_warband_rally(
+    env: &Env,
+    realm_id: u32,
+    attacker: &Address,
+    target_q: u32,
+    target_r: u32,
+) -> bool {
+    let atk_profile = read_or_create_lord(env, attacker);
+    let Some(wb_id) = atk_profile.warband_id else {
+        return false;
+    };
+    let offsets: [(i32, i32); 7] = [
+        (0, 0),
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, -1),
+        (-1, 1),
+    ];
+    for (dq, dr) in offsets {
+        let nq = (target_q as i32) + dq;
+        let nr = (target_r as i32) + dr;
+        if nq < 0 || nr < 0 || nq >= (GRID_SIZE as i32) || nr >= (GRID_SIZE as i32) {
+            continue;
+        }
+        if let Some(adj_tile) = env.storage().persistent().get::<_, TileState>(&DataKey::Tile(
+            realm_id, nq as u32, nr as u32,
+        )) {
+            if adj_tile.owner != *attacker {
+                let adj_profile = read_or_create_lord(env, &adj_tile.owner);
+                if adj_profile.warband_id == Some(wb_id) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn record_treaty_partner(env: &Env, lord: &Address, partner: &Address) {
+    let key = DataKey::TreatyPartners(lord.clone());
+    let mut partners: soroban_sdk::Vec<Address> = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .unwrap_or_else(|| soroban_sdk::Vec::new(env));
+    let mut found = false;
+    for p in partners.iter() {
+        if p == *partner {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        partners.push_back(partner.clone());
+        env.storage().persistent().set(&key, &partners);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_EXTEND_AMOUNT,
+        );
+    }
+}
+
+fn has_active_treaty(env: &Env, lord: &Address, now: u64) -> bool {
+    let key = DataKey::TreatyPartners(lord.clone());
+    let Some(partners) = env
+        .storage()
+        .persistent()
+        .get::<_, soroban_sdk::Vec<Address>>(&key)
+    else {
+        return false;
+    };
+    for partner in partners.iter() {
+        let (p_a, p_b) = canonical_pair(lord, &partner);
+        if let Some(treaty) = env
+            .storage()
+            .persistent()
+            .get::<_, TreatyState>(&DataKey::Treaty(p_a, p_b))
+        {
+            if treaty.active && !treaty.pending && now < treaty.expires_at {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn settle_training(tile: &mut TileState, now: u64) {
@@ -273,6 +448,7 @@ impl RealmCore {
             created_at: env.ledger().timestamp(),
             active_cataclysm: CATACLYSM_NONE,
             cataclysm_until: 0,
+            crown_winner: None,
         };
         write_realm(env, &cfg);
         bump_instance(env);
@@ -521,7 +697,7 @@ impl RealmCore {
         lord.require_auth();
         validate_coords(env, q, r);
 
-        let realm = read_realm(env, realm_id);
+        let mut realm = read_realm(env, realm_id);
         let mut tile = read_tile(env, realm_id, q, r);
         if tile.owner != lord {
             panic_with_error!(env, RealmCoreError::NotTileOwner);
@@ -542,6 +718,7 @@ impl RealmCore {
             };
         }
 
+        let mut profile = read_or_create_lord(env, &lord);
         let cataclysm = active_cataclysm_kind(&realm, now);
         // Gross gold per minute at 1x speed = 10 GLD * (100 + vault_level * 25)%
         let vault_mult_bps = 10_000i128 + (tile.vault_level as i128) * 2_500;
@@ -550,17 +727,32 @@ impl RealmCore {
         } else {
             10_000i128
         };
+        // +10% Trade Gold bonus when caller has an active (non-pending) Treaty
+        let treaty_bps = if has_active_treaty(env, &lord, now) {
+            11_000i128
+        } else {
+            10_000i128
+        };
         let gross_gold = (elapsed as i128)
             .saturating_mul(10 * ONE_GOLD)
             .saturating_mul(realm.speed_bps as i128)
             .saturating_mul(vault_mult_bps)
             .saturating_mul(gold_cat_bps)
-            / (60i128 * 10_000 * 10_000 * 10_000);
+            .saturating_mul(treaty_bps)
+            / (60i128 * 10_000 * 10_000 * 10_000 * 10_000);
 
-        // Upkeep = 0.05 GLD per active unit per minute scaled by speed
+        // Steeper empire upkeep past 4 tiles: per-tile share of (n*2 + max(0, n-4)^2 * 4) GLD/min
+        // plus unit upkeep (0.05 GLD per active unit per minute), scaled by speed_bps
+        let tiles_owned = profile.tiles_owned.max(1) as i128;
+        let extra_tiles = if tiles_owned > 4 { tiles_owned - 4 } else { 0 };
+        let tile_upkeep_per_min = tiles_owned
+            .saturating_mul(2)
+            .saturating_add(extra_tiles.saturating_mul(extra_tiles).saturating_mul(4))
+            .saturating_mul(ONE_GOLD)
+            / tiles_owned;
+        let unit_upkeep_per_min = (tile.available_units as i128).saturating_mul(ONE_GOLD / 20);
         let upkeep = (elapsed as i128)
-            .saturating_mul(tile.available_units as i128)
-            .saturating_mul(ONE_GOLD / 20)
+            .saturating_mul(tile_upkeep_per_min.saturating_add(unit_upkeep_per_min))
             .saturating_mul(realm.speed_bps as i128)
             / (60i128 * 10_000);
 
@@ -570,18 +762,40 @@ impl RealmCore {
             0
         };
 
-        // Essence yield boosted on ArcaneMarsh (biome 3) and during ArcaneStorm
-        let biome_ess_mult = if tile.biome == 3 { 150u64 } else { 100u64 };
-        let cat_ess_mult = if cataclysm == CATACLYSM_ARCANE_STORM {
-            150u64
+        // Additive Keep + Vault passive Empire Essence per minute:
+        // 1 base + (3 Keep Lv.2 / 5 Keep Lv.3+) + (3 Vault Lv.2 / 5 Vault Lv.3+)
+        // Frozen (0) once realm.crown_winner is set.
+        let essence_gained = if realm.crown_winner.is_some() {
+            0u64
         } else {
-            100u64
+            let keep_ess = if tile.keep_level >= 3 {
+                5u64
+            } else if tile.keep_level == 2 {
+                3u64
+            } else {
+                0u64
+            };
+            let vault_ess = if tile.vault_level >= 3 {
+                5u64
+            } else if tile.vault_level == 2 {
+                3u64
+            } else {
+                0u64
+            };
+            let base_ess_per_min = 1u64.saturating_add(keep_ess).saturating_add(vault_ess);
+            let biome_ess_mult = if tile.biome == 3 { 150u64 } else { 100u64 };
+            let cat_ess_mult = if cataclysm == CATACLYSM_ARCANE_STORM {
+                150u64
+            } else {
+                100u64
+            };
+            elapsed
+                .saturating_mul(base_ess_per_min)
+                .saturating_mul(realm.speed_bps as u64)
+                .saturating_mul(biome_ess_mult)
+                .saturating_mul(cat_ess_mult)
+                / (60u64 * 10_000 * 100 * 100)
         };
-        let essence_gained = elapsed
-            .saturating_mul(realm.speed_bps as u64)
-            .saturating_mul(biome_ess_mult)
-            .saturating_mul(cat_ess_mult)
-            / (60u64 * 10_000 * 100 * 100);
 
         if net_gold > 0 {
             let deps = read_deps(env);
@@ -591,9 +805,9 @@ impl RealmCore {
         }
 
         if essence_gained > 0 {
-            let mut profile = read_or_create_lord(env, &lord);
             profile.essence = profile.essence.saturating_add(essence_gained);
             write_lord(env, &profile);
+            check_crown_victory(env, &mut realm, &profile);
         }
         bump_instance(env);
 
@@ -716,6 +930,9 @@ impl RealmCore {
             essence_pool,
             controller: None,
             collapsed: false,
+            claimed_at: 0,
+            delved: false,
+            relic_empowered: false,
         };
 
         env.storage().temporary().set(&rift_key, &rift);
@@ -909,13 +1126,21 @@ impl RealmCore {
             .temporary()
             .extend_ttl(&key, TEMP_TTL_LEDGERS, TEMP_TTL_LEDGERS);
 
-        // Release escrowed scout fee to defender
+        // Grant attacker ZK Scout Intel Advantage tied to the verified garrison commitment
+        let intel_key = DataKey::ScoutIntel(req.attacker.clone(), req.realm_id, req.q, req.r);
+        env.storage().temporary().set(&intel_key, &req.commitment);
+        env.storage()
+            .temporary()
+            .extend_ttl(&intel_key, TEMP_TTL_LEDGERS, TEMP_TTL_LEDGERS);
+
+        // Release defender's share of scout fee (5 GLD out of 8 GLD escrowed; remainder stays as sink)
+        let defender_payout = req.fee_escrow.min(SCOUT_DEFENDER_REWARD_GOLD);
         let self_addr = env.current_contract_address();
         let gold = RealmGoldClient::new(env, &deps.gold_token);
         gold.transfer(
             &self_addr,
             &MuxedAddress::from(defender.clone()),
-            &req.fee_escrow,
+            &defender_payout,
         );
         bump_instance(env);
 
@@ -959,7 +1184,15 @@ impl RealmCore {
             panic_with_error!(env, RealmCoreError::InsufficientUnits);
         }
 
+        let used_key = DataKey::UsedMarchCommitment(march_commitment.clone());
+        if env.storage().temporary().has(&used_key) {
+            panic_with_error!(env, RealmCoreError::CommitmentAlreadyUsed);
+        }
+
         let range = max_march_range(&origin);
+        if range < 1 || range > MAX_MARCH_RANGE {
+            panic_with_error!(env, RealmCoreError::MarchOutOfRange);
+        }
         let deps = read_deps(env);
         let zk = ZkVeilClient::new(env, &deps.zk_veil);
         // Public signals in stealth_march.circom:
@@ -976,6 +1209,12 @@ impl RealmCore {
         if !zk.verify_proof(&CIRCUIT_STEALTH_MARCH, &zk_proof, &pub_inputs) {
             panic_with_error!(env, RealmCoreError::InvalidZkProof);
         }
+
+        // Prevent replay of this march commitment across subsequent marches
+        env.storage().temporary().set(&used_key, &true);
+        env.storage()
+            .temporary()
+            .extend_ttl(&used_key, TEMP_TTL_LEDGERS, TEMP_TTL_LEDGERS);
 
         origin.available_units = origin.available_units.saturating_sub(squad_size);
         write_tile(env, &origin);
@@ -1059,7 +1298,8 @@ impl RealmCore {
         if squad.total() != march.squad_size {
             panic_with_error!(env, RealmCoreError::InvalidCommitmentPreimage);
         }
-        if hex_distance(march.from_q, march.from_r, target_q, target_r) > march.max_range {
+        let dist = hex_distance(march.from_q, march.from_r, target_q, target_r);
+        if dist > march.max_range || dist > MAX_MARCH_RANGE {
             panic_with_error!(env, RealmCoreError::MarchOutOfRange);
         }
 
@@ -1078,7 +1318,7 @@ impl RealmCore {
             panic_with_error!(env, RealmCoreError::InvalidCommitmentPreimage);
         }
 
-        // Check if target is owned by an active Treaty ally -> slash bond & mark Oathbreaker!
+        // Check if target is owned by an active (non-pending) Treaty ally -> slash bond & mark Oathbreaker!
         if let Some(target_tile) = env
             .storage()
             .persistent()
@@ -1089,7 +1329,7 @@ impl RealmCore {
                 let treaty_key = DataKey::Treaty(p_a, p_b);
                 if let Some(mut treaty) = env.storage().persistent().get::<_, TreatyState>(&treaty_key)
                 {
-                    if treaty.active && now < treaty.expires_at {
+                    if treaty.active && !treaty.pending && now < treaty.expires_at {
                         treaty.active = false;
                         treaty.broken_by = Some(attacker.clone());
                         env.storage().persistent().set(&treaty_key, &treaty);
@@ -1179,10 +1419,17 @@ impl RealmCore {
             panic_with_error!(env, RealmCoreError::InvalidMarchState);
         }
 
-        let realm = read_realm(env, march.realm_id);
+        let mut realm = read_realm(env, march.realm_id);
         let deps = read_deps(env);
         let now = env.ledger().timestamp();
         let cataclysm = active_cataclysm_kind(&realm, now);
+        let warband_rally = has_warband_rally(
+            env,
+            march.realm_id,
+            &march.attacker,
+            march.target_q,
+            march.target_r,
+        );
 
         let oracle = RiftOracleClient::new(env, &deps.rift_oracle);
         let entropy = oracle.derive_entropy(&drand_round, &symbol_short!("BTL"), &march_id);
@@ -1202,8 +1449,8 @@ impl RealmCore {
             .filter(|r| !r.collapsed && now >= r.telegraph_ends_at && now <= r.collapse_at);
 
         let outcome = if let Some(mut rift) = active_rift {
-            // Rift Dungeon assault against mechanical Guardian Roster
-            let sim = simulate_combat(
+            // Rift Dungeon assault against mechanical Guardian Roster (Warband Rally applies on all tiers >= 1)
+            let sim = resolve_combat(
                 &march.revealed_squad,
                 &rift.guardians,
                 TRAP_NONE,
@@ -1211,11 +1458,14 @@ impl RealmCore {
                 3, // ArcaneMarsh affinity
                 cataclysm,
                 false,
+                false,
+                warband_rally,
                 &entropy_arr,
             );
 
             if sim.attacker_won {
                 rift.controller = Some(march.attacker.clone());
+                rift.claimed_at = now;
                 let rkey = DataKey::Rift(rift.realm_id, rift.rift_id);
                 env.storage().temporary().set(&rkey, &rift);
                 env.storage()
@@ -1224,9 +1474,12 @@ impl RealmCore {
 
                 let mut atk_profile = read_or_create_lord(env, &march.attacker);
                 atk_profile.battles_won = atk_profile.battles_won.saturating_add(1);
-                atk_profile.essence = atk_profile.essence.saturating_add(50 * rift.tier as u64);
                 atk_profile.xp = atk_profile.xp.saturating_add(75 * rift.tier as u64);
+                if realm.crown_winner.is_none() {
+                    atk_profile.essence = atk_profile.essence.saturating_add(50 * rift.tier as u64);
+                }
                 write_lord(env, &atk_profile);
+                check_crown_victory(env, &mut realm, &atk_profile);
             }
 
             BattleOutcome {
@@ -1273,11 +1526,28 @@ impl RealmCore {
                     fizzlewiz: 0,
                     stabnib: 0,
                 }
+            } else if defender_squad.total() > tile.available_units {
+                // Proportional reserve scaling: preserve trap & non-routed status instead of rejecting reveal
+                scale_squad_to_limit(&defender_squad, tile.available_units)
             } else {
                 defender_squad
             };
 
-            let sim = simulate_combat(
+            // Check if attacker holds verified ZK Scout Intel matching the current commitment
+            let intel_key = DataKey::ScoutIntel(
+                march.attacker.clone(),
+                march.realm_id,
+                march.target_q,
+                march.target_r,
+            );
+            let scout_intel = env
+                .storage()
+                .temporary()
+                .get::<_, BytesN<32>>(&intel_key)
+                .map(|c| c == tile.garrison_commitment)
+                .unwrap_or(false);
+
+            let sim = resolve_combat(
                 &march.revealed_squad,
                 &effective_def_squad,
                 defender_trap,
@@ -1285,6 +1555,8 @@ impl RealmCore {
                 tile.biome,
                 cataclysm,
                 defender_routed,
+                scout_intel,
+                warband_rally,
                 &entropy_arr,
             );
 
@@ -1301,6 +1573,7 @@ impl RealmCore {
                 );
                 deed_transferred = true;
 
+                let is_stronghold = tile.keep_level >= 1;
                 tile.owner = march.attacker.clone();
                 tile.garrison_commitment = BytesN::from_array(env, &[0u8; 32]);
                 tile.threat_tier = 0;
@@ -1311,22 +1584,38 @@ impl RealmCore {
                 write_tile(env, &tile);
 
                 let mut atk_profile = read_or_create_lord(env, &march.attacker);
+                let mut def_profile = read_or_create_lord(env, &defender);
                 atk_profile.tiles_owned = atk_profile.tiles_owned.saturating_add(1);
                 atk_profile.battles_won = atk_profile.battles_won.saturating_add(1);
                 atk_profile.xp = atk_profile.xp.saturating_add(100);
-                atk_profile.essence = atk_profile.essence.saturating_add(40);
-                write_lord(env, &atk_profile);
-
-                let mut def_profile = read_or_create_lord(env, &defender);
                 def_profile.tiles_owned = def_profile.tiles_owned.saturating_sub(1);
+
+                // PvP Conquest Essence Siphon (frozen post-Crown)
+                if realm.crown_winner.is_none() {
+                    let (siphoned, awarded) = if is_stronghold {
+                        let s = (def_profile.essence.saturating_mul(22) / 100).min(45);
+                        (s, s.max(15))
+                    } else {
+                        let s = (def_profile.essence.saturating_mul(10) / 100).min(15);
+                        (s, s.max(6))
+                    };
+                    def_profile.essence = def_profile.essence.saturating_sub(siphoned);
+                    atk_profile.essence = atk_profile.essence.saturating_add(awarded);
+                }
+
+                write_lord(env, &atk_profile);
                 write_lord(env, &def_profile);
+                check_crown_victory(env, &mut realm, &atk_profile);
             } else {
                 // Defender holds the stronghold
                 let mut def_profile = read_or_create_lord(env, &defender);
                 def_profile.battles_won = def_profile.battles_won.saturating_add(1);
                 def_profile.xp = def_profile.xp.saturating_add(60);
-                def_profile.essence = def_profile.essence.saturating_add(25);
+                if realm.crown_winner.is_none() {
+                    def_profile.essence = def_profile.essence.saturating_add(25);
+                }
                 write_lord(env, &def_profile);
+                check_crown_victory(env, &mut realm, &def_profile);
             }
 
             BattleOutcome {
@@ -1362,8 +1651,143 @@ impl RealmCore {
         outcome
     }
 
-    /// Claims the collapse of a controlled Rift Dungeon once `now >= rift.collapse_at`.
-    /// Awards the final Essence burst, mints bonus RealmGold, and mints a SEP-50 Relic NFT!
+    /// Delves a controlled Rift Dungeon once held for at least `10s`.
+    /// - `choice == 0` (`smash_boss`): deterministic roll from `rift_id ^ now`; success grants
+    ///   `15*tier` Essence + `25*tier` GLD + empowers Relic; fail costs `min(3, max(1, units/4))`
+    ///   units with consolation `5*tier` Essence + `8*tier` GLD.
+    /// - `choice == 1` (`sneak_vault`): safe heist granting `10*tier` Essence + `20*tier` GLD
+    ///   and extending `collapse_at` by `+20s`.
+    pub fn delve_rift(
+        env: &Env,
+        claimer: Address,
+        realm_id: u32,
+        rift_id: u64,
+        choice: u32,
+    ) -> DelveOutcome {
+        claimer.require_auth();
+        if choice > 1 {
+            panic_with_error!(env, RealmCoreError::InvalidQueryType);
+        }
+
+        let mut realm = read_realm(env, realm_id);
+        let rift_key = DataKey::Rift(realm_id, rift_id);
+        let mut rift: RiftState = env
+            .storage()
+            .temporary()
+            .get(&rift_key)
+            .unwrap_or_else(|| panic_with_error!(env, RealmCoreError::RiftNotFound));
+
+        if rift.collapsed {
+            panic_with_error!(env, RealmCoreError::RiftAlreadyCollapsed);
+        }
+        if rift.controller != Some(claimer.clone()) {
+            panic_with_error!(env, RealmCoreError::NotRiftController);
+        }
+        if rift.delved {
+            panic_with_error!(env, RealmCoreError::RiftAlreadyDelved);
+        }
+
+        let now = env.ledger().timestamp();
+        if now < rift.claimed_at.saturating_add(10) {
+            panic_with_error!(env, RealmCoreError::DelveNotReady);
+        }
+
+        let mut success = true;
+        let mut units_lost = 0u32;
+        let mut essence_gained: u64;
+        let mut gold_minted: i128;
+
+        if choice == 0 {
+            // Deterministic roll from rift_id ^ now
+            let mix = rift_id ^ now;
+            let roll_hash: BytesN<32> = env
+                .crypto()
+                .sha256(&Bytes::from_array(env, &mix.to_be_bytes()))
+                .into();
+            let roll = roll_hash.to_array()[0];
+            if roll < 199 {
+                // Smash boss success (~78%)
+                success = true;
+                essence_gained = 15u64.saturating_mul(rift.tier as u64);
+                gold_minted = (25i128.saturating_mul(rift.tier as i128)).saturating_mul(ONE_GOLD);
+                rift.relic_empowered = true;
+            } else {
+                // Smash boss fail: bruise tile garrison if present, consolation loot
+                success = false;
+                if let Some(mut tile) = env
+                    .storage()
+                    .persistent()
+                    .get::<_, TileState>(&DataKey::Tile(realm_id, rift.q, rift.r))
+                {
+                    let raw_loss = 3u32.min((tile.available_units / 4).max(1));
+                    let new_units = tile.available_units.saturating_sub(raw_loss).max(1);
+                    units_lost = tile.available_units.saturating_sub(new_units);
+                    tile.available_units = new_units;
+                    write_tile(env, &tile);
+                }
+                essence_gained = 5u64.saturating_mul(rift.tier as u64);
+                gold_minted = (8i128.saturating_mul(rift.tier as i128)).saturating_mul(ONE_GOLD);
+            }
+        } else {
+            // Sneak vault: safe heist +20s stability
+            essence_gained = 10u64.saturating_mul(rift.tier as u64);
+            gold_minted = (20i128.saturating_mul(rift.tier as i128)).saturating_mul(ONE_GOLD);
+            rift.collapse_at = rift.collapse_at.saturating_add(20);
+        }
+
+        if realm.crown_winner.is_some() {
+            essence_gained = 0;
+            gold_minted = 0;
+        } else {
+            if gold_minted > 0 {
+                let deps = read_deps(env);
+                let self_addr = env.current_contract_address();
+                let gold = RealmGoldClient::new(env, &deps.gold_token);
+                gold.mint(&self_addr, &claimer, &gold_minted);
+            }
+            if essence_gained > 0 {
+                let mut profile = read_or_create_lord(env, &claimer);
+                profile.essence = profile.essence.saturating_add(essence_gained);
+                write_lord(env, &profile);
+                check_crown_victory(env, &mut realm, &profile);
+            }
+        }
+
+        rift.delved = true;
+        env.storage().temporary().set(&rift_key, &rift);
+        env.storage()
+            .temporary()
+            .extend_ttl(&rift_key, TEMP_TTL_LEDGERS, TEMP_TTL_LEDGERS);
+        bump_instance(env);
+
+        RiftDelved {
+            realm_id,
+            rift_id,
+            claimer,
+            choice,
+            success,
+            essence_gained,
+            gold_minted,
+        }
+        .publish(env);
+
+        DelveOutcome {
+            rift_id,
+            choice,
+            success,
+            essence_gained,
+            gold_minted,
+            units_lost,
+            relic_empowered: rift.relic_empowered,
+            new_collapse_at: rift.collapse_at,
+        }
+    }
+
+    /// Claims the collapse of a controlled Rift Dungeon.
+    /// - Full collapse (`now >= rift.collapse_at`): capped Essence burst (`45/85/140`), bonus
+    ///   RealmGold, and SEP-50 Relic NFT (empowered if `delve_rift` smashed the boss!).
+    /// - Early extract (`now < rift.collapse_at`): requires holding at least 25% of the collapse
+    ///   window after `claimed_at`, pays 50% capped Essence/Gold, and skips SEP-50 Relic mint (`token_id = 0`).
     pub fn claim_rift_collapse(
         env: &Env,
         caller: Address,
@@ -1372,6 +1796,7 @@ impl RealmCore {
         drand_round: u64,
     ) -> RelicAward {
         caller.require_auth();
+        let mut realm = read_realm(env, realm_id);
         let rift_key = DataKey::Rift(realm_id, rift_id);
         let mut rift: RiftState = env
             .storage()
@@ -1385,45 +1810,91 @@ impl RealmCore {
         if rift.controller != Some(caller.clone()) {
             panic_with_error!(env, RealmCoreError::NotRiftController);
         }
-        if env.ledger().timestamp() < rift.collapse_at {
-            panic_with_error!(env, RealmCoreError::RiftNotReady);
+
+        let now = env.ledger().timestamp();
+        let early_extract = now < rift.collapse_at;
+        if early_extract {
+            let hold_required = rift
+                .claimed_at
+                .saturating_add(rift.collapse_at.saturating_sub(rift.claimed_at) / 4);
+            if now < hold_required {
+                panic_with_error!(env, RealmCoreError::RiftNotReady);
+            }
         }
 
         let deps = read_deps(env);
-        let oracle = RiftOracleClient::new(env, &deps.rift_oracle);
-        let entropy = oracle.derive_entropy(&drand_round, &symbol_short!("RELIC"), &rift_id);
-        let e = entropy.to_array();
-
-        let relic_kind = (e[0] as u32) % 4; // 0..=3
-        // Rarity 1..=4 weighted by Rift Tier
-        let rarity = (rift.tier + ((e[1] as u32) % 2)).min(4);
-        let power_bonus = rarity * 10 + ((e[2] as u32) % 10);
-
-        // Collision-free Relic token ID (high bit set so it never collides with Land Deed IDs)
-        let relic_token_id =
-            0x8000_0000u32 | ((realm_id & 0xFF) << 23) | ((rift_id as u32) & 0x007F_FFFF);
-
         let self_addr = env.current_contract_address();
-        let assets = RealmAssetsClient::new(env, &deps.assets_nft);
-        assets.mint_relic(
-            &self_addr,
-            &caller,
-            &relic_token_id,
-            &relic_kind,
-            &power_bonus,
-            &rarity,
-        );
 
-        let gold_bonus = (rift.tier as i128) * 150 * ONE_GOLD;
-        let gold = RealmGoldClient::new(env, &deps.gold_token);
-        gold.mint(&self_addr, &caller, &gold_bonus);
+        let (relic_token_id, relic_kind, power_bonus, rarity) = if early_extract {
+            (0u32, 0u32, 0u32, 0u32)
+        } else {
+            let oracle = RiftOracleClient::new(env, &deps.rift_oracle);
+            let entropy = oracle.derive_entropy(&drand_round, &symbol_short!("RELIC"), &rift_id);
+            let e = entropy.to_array();
 
-        let essence_burst = rift.essence_pool;
+            let relic_kind = (e[0] as u32) % 4; // 0..=3
+            // Rarity 1..=4 weighted by Rift Tier
+            let rarity = (rift.tier + ((e[1] as u32) % 2)).min(4);
+            let base_power = rarity * 10 + ((e[2] as u32) % 10);
+            let power_bonus = if rift.relic_empowered {
+                base_power.saturating_add(10)
+            } else {
+                base_power
+            };
+
+            // Collision-free Relic token ID (high bit set so it never collides with Land Deed IDs)
+            let token_id =
+                0x8000_0000u32 | ((realm_id & 0xFF) << 23) | ((rift_id as u32) & 0x007F_FFFF);
+
+            let assets = RealmAssetsClient::new(env, &deps.assets_nft);
+            assets.mint_relic(
+                &self_addr,
+                &caller,
+                &token_id,
+                &relic_kind,
+                &power_bonus,
+                &rarity,
+            );
+            (token_id, relic_kind, power_bonus, rarity)
+        };
+
+        let tier_cap = rift_essence_cap(rift.tier);
+        let effective_cap = if early_extract {
+            tier_cap / 2
+        } else {
+            tier_cap
+        };
+        let raw_essence = if early_extract {
+            rift.essence_pool / 2
+        } else {
+            rift.essence_pool
+        };
+        let base_gold = (rift.tier as i128) * 150 * ONE_GOLD;
+        let raw_gold = if early_extract {
+            base_gold / 2
+        } else {
+            base_gold
+        };
+
+        let (essence_burst, gold_bonus) = if realm.crown_winner.is_some() {
+            (0u64, 0i128)
+        } else {
+            (raw_essence.min(effective_cap), raw_gold)
+        };
+
+        if gold_bonus > 0 {
+            let gold = RealmGoldClient::new(env, &deps.gold_token);
+            gold.mint(&self_addr, &caller, &gold_bonus);
+        }
+
         let mut profile = read_or_create_lord(env, &caller);
-        profile.essence = profile.essence.saturating_add(essence_burst);
+        if essence_burst > 0 {
+            profile.essence = profile.essence.saturating_add(essence_burst);
+        }
         profile.rifts_claimed = profile.rifts_claimed.saturating_add(1);
         profile.xp = profile.xp.saturating_add(200 * rift.tier as u64);
         write_lord(env, &profile);
+        check_crown_victory(env, &mut realm, &profile);
 
         rift.collapsed = true;
         env.storage().temporary().set(&rift_key, &rift);
@@ -1485,9 +1956,14 @@ impl RealmCore {
         warband_id
     }
 
-    /// Joins an existing Warband.
+    /// Joins an existing Warband (blocks Oathbreakers and enforces `MAX_WARBAND_MEMBERS = 5`).
     pub fn join_warband(env: &Env, member: Address, warband_id: u64) {
         member.require_auth();
+        let mut profile = read_or_create_lord(env, &member);
+        if profile.oathbreaker {
+            panic_with_error!(env, RealmCoreError::OathbreakerForbidden);
+        }
+
         let key = DataKey::Warband(warband_id);
         let mut wb: WarbandState = env
             .storage()
@@ -1495,13 +1971,16 @@ impl RealmCore {
             .get(&key)
             .unwrap_or_else(|| panic_with_error!(env, RealmCoreError::WarbandNotFound));
 
+        if wb.member_count >= MAX_WARBAND_MEMBERS {
+            panic_with_error!(env, RealmCoreError::WarbandFull);
+        }
+
         wb.member_count = wb.member_count.saturating_add(1);
         env.storage().persistent().set(&key, &wb);
         env.storage()
             .persistent()
             .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_EXTEND_AMOUNT);
 
-        let mut profile = read_or_create_lord(env, &member);
         profile.warband_id = Some(warband_id);
         write_lord(env, &profile);
         bump_instance(env);
@@ -1521,7 +2000,10 @@ impl RealmCore {
         if party_a == party_b {
             panic_with_error!(env, RealmCoreError::SelfTreatyNotAllowed);
         }
-        if bond_amount <= 0 || duration_secs == 0 {
+        if bond_amount < MIN_TREATY_BOND_GOLD
+            || bond_amount > MAX_TREATY_BOND_GOLD
+            || duration_secs == 0
+        {
             panic_with_error!(env, RealmCoreError::InvalidAmount);
         }
         party_a.require_auth();
@@ -1531,7 +2013,7 @@ impl RealmCore {
         let key = DataKey::Treaty(p_a.clone(), p_b.clone());
         let now = env.ledger().timestamp();
         if let Some(existing) = env.storage().persistent().get::<_, TreatyState>(&key) {
-            if existing.active && now < existing.expires_at {
+            if existing.pending || (existing.active && now < existing.expires_at) {
                 panic_with_error!(env, RealmCoreError::TreatyAlreadyExists);
             }
         }
@@ -1550,6 +2032,70 @@ impl RealmCore {
             signed_at: now,
             expires_at,
             active: true,
+            pending: false,
+            proposer: None,
+            broken_by: None,
+        };
+        env.storage().persistent().set(&key, &treaty);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_EXTEND_AMOUNT);
+        record_treaty_partner(env, &p_a, &p_b);
+        record_treaty_partner(env, &p_b, &p_a);
+        bump_instance(env);
+
+        TreatySigned {
+            party_a: p_a,
+            party_b: p_b,
+            bond_amount,
+            expires_at,
+        }
+        .publish(env);
+    }
+
+    /// Two-step async treaty proposal (single signer): locks only `proposer`'s bond and sets `pending = true`.
+    pub fn propose_treaty(
+        env: &Env,
+        proposer: Address,
+        partner: Address,
+        bond_gold: i128,
+        duration_secs: u64,
+    ) {
+        if proposer == partner {
+            panic_with_error!(env, RealmCoreError::SelfTreatyNotAllowed);
+        }
+        if bond_gold < MIN_TREATY_BOND_GOLD
+            || bond_gold > MAX_TREATY_BOND_GOLD
+            || duration_secs == 0
+        {
+            panic_with_error!(env, RealmCoreError::InvalidAmount);
+        }
+        proposer.require_auth();
+
+        let (p_a, p_b) = canonical_pair(&proposer, &partner);
+        let key = DataKey::Treaty(p_a.clone(), p_b.clone());
+        let now = env.ledger().timestamp();
+        if let Some(existing) = env.storage().persistent().get::<_, TreatyState>(&key) {
+            if existing.pending || (existing.active && now < existing.expires_at) {
+                panic_with_error!(env, RealmCoreError::TreatyAlreadyExists);
+            }
+        }
+
+        let deps = read_deps(env);
+        let self_addr = env.current_contract_address();
+        let gold = RealmGoldClient::new(env, &deps.gold_token);
+        gold.transfer(&proposer, &MuxedAddress::from(self_addr), &bond_gold);
+
+        let expires_at = now.saturating_add(duration_secs);
+        let treaty = TreatyState {
+            party_a: p_a,
+            party_b: p_b,
+            bond_amount: bond_gold,
+            signed_at: now,
+            expires_at,
+            active: false,
+            pending: true,
+            proposer: Some(proposer.clone()),
             broken_by: None,
         };
         env.storage().persistent().set(&key, &treaty);
@@ -1558,11 +2104,107 @@ impl RealmCore {
             .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_EXTEND_AMOUNT);
         bump_instance(env);
 
+        TreatyProposed {
+            proposer,
+            partner,
+            bond_amount: bond_gold,
+            expires_at,
+        }
+        .publish(env);
+    }
+
+    /// Accepts a pending treaty proposal: only `partner` may accept, locks `partner`'s matching bond,
+    /// activates the treaty (`pending = false, active = true`), and resets duration from acceptance.
+    pub fn accept_treaty(env: &Env, partner: Address, proposer: Address) {
+        if partner == proposer {
+            panic_with_error!(env, RealmCoreError::SelfTreatyNotAllowed);
+        }
+        partner.require_auth();
+
+        let (p_a, p_b) = canonical_pair(&partner, &proposer);
+        let key = DataKey::Treaty(p_a.clone(), p_b.clone());
+        let mut treaty: TreatyState = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| panic_with_error!(env, RealmCoreError::TreatyNotFound));
+
+        if !treaty.pending {
+            panic_with_error!(env, RealmCoreError::TreatyNotPending);
+        }
+        if treaty.proposer != Some(proposer) {
+            panic_with_error!(env, RealmCoreError::NotAuthorized);
+        }
+
+        let deps = read_deps(env);
+        let self_addr = env.current_contract_address();
+        let gold = RealmGoldClient::new(env, &deps.gold_token);
+        gold.transfer(
+            &partner,
+            &MuxedAddress::from(self_addr),
+            &treaty.bond_amount,
+        );
+
+        let now = env.ledger().timestamp();
+        let duration = treaty.expires_at.saturating_sub(treaty.signed_at).max(1);
+        treaty.signed_at = now;
+        treaty.expires_at = now.saturating_add(duration);
+        treaty.pending = false;
+        treaty.active = true;
+
+        env.storage().persistent().set(&key, &treaty);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, PERSISTENT_TTL_THRESHOLD, PERSISTENT_EXTEND_AMOUNT);
+        record_treaty_partner(env, &p_a, &p_b);
+        record_treaty_partner(env, &p_b, &p_a);
+        bump_instance(env);
+
         TreatySigned {
             party_a: p_a,
             party_b: p_b,
-            bond_amount,
-            expires_at,
+            bond_amount: treaty.bond_amount,
+            expires_at: treaty.expires_at,
+        }
+        .publish(env);
+    }
+
+    /// Declines (or cancels) a pending treaty proposal. Either party may call while `pending`;
+    /// refunds the proposer's escrowed bond and removes the treaty record.
+    pub fn decline_treaty(env: &Env, caller: Address, party_a: Address, party_b: Address) {
+        caller.require_auth();
+        if caller != party_a && caller != party_b {
+            panic_with_error!(env, RealmCoreError::NotAuthorized);
+        }
+
+        let (p_a, p_b) = canonical_pair(&party_a, &party_b);
+        let key = DataKey::Treaty(p_a.clone(), p_b.clone());
+        let treaty: TreatyState = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| panic_with_error!(env, RealmCoreError::TreatyNotFound));
+
+        if !treaty.pending {
+            panic_with_error!(env, RealmCoreError::TreatyNotPending);
+        }
+
+        let refund_to = treaty.proposer.unwrap_or_else(|| p_a.clone());
+        let bond = treaty.bond_amount;
+        env.storage().persistent().remove(&key);
+
+        let deps = read_deps(env);
+        let self_addr = env.current_contract_address();
+        let gold = RealmGoldClient::new(env, &deps.gold_token);
+        gold.transfer(&self_addr, &MuxedAddress::from(refund_to.clone()), &bond);
+        bump_instance(env);
+
+        TreatyDeclined {
+            caller,
+            party_a: p_a,
+            party_b: p_b,
+            refunded_to: refund_to,
+            bond_amount: bond,
         }
         .publish(env);
     }
@@ -1578,7 +2220,7 @@ impl RealmCore {
             .get(&key)
             .unwrap_or_else(|| panic_with_error!(env, RealmCoreError::TreatyNotFound));
 
-        if !treaty.active || env.ledger().timestamp() < treaty.expires_at {
+        if !treaty.active || treaty.pending || env.ledger().timestamp() < treaty.expires_at {
             panic_with_error!(env, RealmCoreError::TreatyNotExpired);
         }
 
@@ -1665,7 +2307,10 @@ impl RealmCore {
         if bounty.claimed {
             panic_with_error!(env, RealmCoreError::BountyAlreadyClaimed);
         }
-        if env.ledger().timestamp() > bounty.expires_at || claimant == bounty.target_lord {
+        if env.ledger().timestamp() > bounty.expires_at
+            || claimant == bounty.target_lord
+            || claimant == bounty.poster
+        {
             panic_with_error!(env, RealmCoreError::BountyNotEligible);
         }
 
@@ -1695,6 +2340,40 @@ impl RealmCore {
             bounty_id,
             claimant,
             reward_amount: bounty.reward_amount,
+        }
+        .publish(env);
+    }
+
+    /// Cancels an unclaimed bounty posted by `poster`, refunding the escrowed reward gold.
+    pub fn cancel_bounty(env: &Env, poster: Address, bounty_id: u64) {
+        poster.require_auth();
+        let key = DataKey::Bounty(bounty_id);
+        let bounty: BountyState = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| panic_with_error!(env, RealmCoreError::BountyNotFound));
+
+        if bounty.poster != poster {
+            panic_with_error!(env, RealmCoreError::NotAuthorized);
+        }
+        if bounty.claimed {
+            panic_with_error!(env, RealmCoreError::BountyAlreadyClaimed);
+        }
+
+        let refund = bounty.reward_amount;
+        env.storage().persistent().remove(&key);
+
+        let deps = read_deps(env);
+        let self_addr = env.current_contract_address();
+        let gold = RealmGoldClient::new(env, &deps.gold_token);
+        gold.transfer(&self_addr, &MuxedAddress::from(poster.clone()), &refund);
+        bump_instance(env);
+
+        BountyCancelled {
+            bounty_id,
+            poster,
+            reward_amount: refund,
         }
         .publish(env);
     }
@@ -1964,7 +2643,7 @@ mod test {
         );
         let bob_bal_before = w.gold.balance(&bob);
         w.core.respond_scout(&bob, &req_id, &true, &scout_proof);
-        assert_eq!(w.gold.balance(&bob), bob_bal_before + SCOUT_FEE_GOLD);
+        assert_eq!(w.gold.balance(&bob), bob_bal_before + SCOUT_DEFENDER_REWARD_GOLD);
         assert!(w.core.get_scout_req(&req_id).unwrap().meets_threshold);
 
         // 6. Coordination: Warband + Treaty (which Alice will break!) + Bounty on Bob's tile
@@ -2106,7 +2785,6 @@ mod test {
             .core
             .recruit_units(&alice, &1, &origin_q, &origin_r, &75);
         env.ledger().with_mut(|l| l.timestamp = done + 1);
-        w.core.harvest_tile(&alice, &1, &origin_q, &origin_r);
 
         // Spawn Rift Dungeon from drand round 101
         let rift = w.core.spawn_rift(&alice, &1, &101);
@@ -2189,7 +2867,7 @@ mod test {
         let award = w.core.claim_rift_collapse(&alice, &1, &101, &102);
         assert_eq!(w.assets.owner_of(&award.token_id), alice);
         assert!(award.rarity >= 1 && award.rarity <= 4);
-        assert_eq!(award.essence_burst, rift.essence_pool);
+        assert_eq!(award.essence_burst, rift_essence_cap(rift.tier));
         assert!(w.core.get_rift(&1, &101).unwrap().collapsed);
     }
 
@@ -2359,5 +3037,427 @@ mod test {
         );
         w.core
             .claim_stronghold(&alice, &1, &16, &0, &commit, &1, &proof);
+    }
+
+    fn claim_helper(w: &WorldFixture<'_>, lord: &Address, q: u32, r: u32, squad: (u32, u32, u32, u32), trap: u32, salt_val: u128) -> (BytesN<32>, U256, u32) {
+        let env = w.core.env.clone();
+        let salt = U256::from_u128(&env, salt_val);
+        let commit = w.zk.commit_garrison(&squad.0, &squad.1, &squad.2, &squad.3, &trap, &salt);
+        let proof = prove_for_inputs(
+            &env,
+            &w.c_garrison,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &commit),
+                U256::from_u32(&env, 1),
+                U256::from_u32(&env, STARTING_UNITS),
+            ],
+        );
+        let deed = w.core.claim_stronghold(lord, &1, &q, &r, &commit, &1, &proof);
+        (commit, salt, deed)
+    }
+
+    #[test]
+    fn test_wave13_upgrade_costs_35_70_105() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(1_000 * ONE_GOLD));
+
+        claim_helper(&w, &alice, 2, 2, (4, 3, 2, 1), 0, 1001);
+        let bal_after_claim = w.gold.balance(&alice);
+        assert_eq!(bal_after_claim, 900 * ONE_GOLD);
+
+        assert_eq!(w.core.upgrade_structure(&alice, &1, &2, &2, &STRUCT_KEEP), 2);
+        assert_eq!(w.gold.balance(&alice), bal_after_claim - 70 * ONE_GOLD); // 35 * 2 = 70
+
+        assert_eq!(w.core.upgrade_structure(&alice, &1, &2, &2, &STRUCT_KEEP), 3);
+        assert_eq!(w.gold.balance(&alice), bal_after_claim - 175 * ONE_GOLD); // 70 + 105 = 175
+
+        // Verify UPGRADE_BASE_GOLD constant = 35 GLD (Lv.1->2 = 70, Lv.2->3 = 105, base = 35)
+        assert_eq!(UPGRADE_BASE_GOLD, 35 * ONE_GOLD);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #41)")]
+    fn test_wave13_march_commitment_replay_rejected() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(1_000 * ONE_GOLD));
+        claim_helper(&w, &alice, 0, 0, (5, 5, 0, 0), 0, 2001);
+
+        // Watchtower upgrade still clamps max_range to MAX_MARCH_RANGE = 4
+        w.core.upgrade_structure(&alice, &1, &0, &0, &STRUCT_WATCHTOWER);
+        let tile = w.core.get_tile(&1, &0, &0).unwrap();
+        assert_eq!(max_march_range(&tile), MAX_MARCH_RANGE);
+        assert_eq!(MAX_MARCH_RANGE, 4);
+
+        let salt = U256::from_u32(&env, 42);
+        let mc = w.zk.commit_march(&1, &0, &2, &0, &0, &0, &salt);
+        let mp = prove_for_inputs(
+            &env,
+            &w.c_march,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &mc),
+                U256::from_u32(&env, 2),
+                U256::from_u32(&env, 0),
+                U256::from_u32(&env, 0),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 10),
+            ],
+        );
+        w.core.launch_stealth_march(&alice, &1, &0, &0, &mc, &2, &mp);
+
+        // Replay of the exact same march commitment must panic CommitmentAlreadyUsed (#41)
+        let mp2 = prove_for_inputs(
+            &env,
+            &w.c_march,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &mc),
+                U256::from_u32(&env, 2),
+                U256::from_u32(&env, 0),
+                U256::from_u32(&env, 0),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 8),
+            ],
+        );
+        w.core.launch_stealth_march(&alice, &1, &0, &0, &mc, &2, &mp2);
+    }
+
+    #[test]
+    fn test_wave13_proportional_defender_reserve_scaling() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(2_000 * ONE_GOLD));
+        w.gold.mint(&w.admin, &bob, &(2_000 * ONE_GOLD));
+
+        claim_helper(&w, &alice, 4, 4, (5, 5, 0, 0), 0, 3001);
+        let (_bob_c, bob_salt, _bob_deed) = claim_helper(&w, &bob, 5, 4, (5, 5, 0, 0), TRAP_SPIKE_PITS, 3002);
+
+        // Bob loses 6 units by marching away -> only 4 available_units remain on (5,4),
+        // while Bob's committed garrison still sums to 10 (5 shellbasher + 5 peepbow).
+        let bob_away_salt = U256::from_u32(&env, 3003);
+        let bob_mc = w.zk.commit_march(&6, &4, &3, &3, &0, &0, &bob_away_salt);
+        let bob_mp = prove_for_inputs(
+            &env,
+            &w.c_march,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &bob_mc),
+                U256::from_u32(&env, 6),
+                U256::from_u32(&env, 5),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 10),
+            ],
+        );
+        w.core.launch_stealth_march(&bob, &1, &5, &4, &bob_mc, &6, &bob_mp);
+        assert_eq!(w.core.get_tile(&1, &5, &4).unwrap().available_units, 4);
+
+        // Verify scale_squad_to_limit math directly
+        let scaled = scale_squad_to_limit(
+            &Squad { shellbasher: 5, peepbow: 5, fizzlewiz: 0, stabnib: 0 },
+            4,
+        );
+        assert_eq!(scaled.total(), 4);
+        assert_eq!(scaled.shellbasher, 2);
+        assert_eq!(scaled.peepbow, 2);
+
+        // Alice attacks Bob's tile (5,4) with 6 units
+        let atk_squad = Squad { shellbasher: 3, peepbow: 3, fizzlewiz: 0, stabnib: 0 };
+        let msalt = U256::from_u32(&env, 3004);
+        let mc = w.zk.commit_march(&5, &4, &3, &3, &0, &0, &msalt);
+        let mp = prove_for_inputs(
+            &env,
+            &w.c_march,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &mc),
+                U256::from_u32(&env, 6),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 10),
+            ],
+        );
+        let mid = w.core.launch_stealth_march(&alice, &1, &4, &4, &mc, &6, &mp);
+        let arr = w.core.get_march(&mid).unwrap().arrival_at;
+        env.ledger().with_mut(|l| l.timestamp = arr);
+        w.core.arrive_and_reveal_march(&alice, &mid, &5, &4, &atk_squad, &msalt);
+
+        // Bob reveals his original 10-unit commitment -> scaled down to 4 units instead of panicking!
+        w.oracle.submit_dev_pulse(&200, &BytesN::from_array(&env, &[0x22u8; 32]));
+        let outcome = w.core.resolve_battle(
+            &bob,
+            &mid,
+            &Squad { shellbasher: 5, peepbow: 5, fizzlewiz: 0, stabnib: 0 },
+            &TRAP_SPIKE_PITS,
+            &bob_salt,
+            &200,
+        );
+        assert!(!outcome.defender_routed);
+    }
+
+    #[test]
+    fn test_wave13_scout_intel_trap_mitigation_and_warband_rally() {
+        let neutral_entropy = [10u8, 100u8, 10u8, 100u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let atk = Squad { shellbasher: 20, peepbow: 0, fizzlewiz: 0, stabnib: 0 };
+        let empty = Squad::zero();
+
+        // Without intel: Spike Pits shreds 35% -> 20 * 0.65 * 100 = 1300
+        let blind = resolve_combat(&atk, &empty, TRAP_SPIKE_PITS, 0, 0, CATACLYSM_NONE, false, false, false, &neutral_entropy);
+        assert_eq!(blind.attacker_score, 1300);
+
+        // With Scout Intel: trap halved to 17.5% (1650) + +10% ATK (1650 * 1.10 = 1815)
+        let intel = resolve_combat(&atk, &empty, TRAP_SPIKE_PITS, 0, 0, CATACLYSM_NONE, false, true, false, &neutral_entropy);
+        assert_eq!(intel.attacker_score, 1815);
+
+        // With Scout Intel + Warband Rally (+10% + +20% = +30%): 1650 * 1.30 = 2145
+        let both = resolve_combat(&atk, &empty, TRAP_SPIKE_PITS, 0, 0, CATACLYSM_NONE, false, true, true, &neutral_entropy);
+        assert_eq!(both.attacker_score, 2145);
+
+        // Arcane Snare also shreds 35% -> 17.5% with Scout Intel
+        let ranged = Squad { shellbasher: 0, peepbow: 10, fizzlewiz: 10, stabnib: 0 };
+        let snare_blind = resolve_combat(&ranged, &empty, TRAP_ARCANE_SNARE, 0, 0, CATACLYSM_NONE, false, false, false, &neutral_entropy);
+        let snare_intel = resolve_combat(&ranged, &empty, TRAP_ARCANE_SNARE, 0, 0, CATACLYSM_NONE, false, true, false, &neutral_entropy);
+        assert_eq!(snare_blind.attacker_score, 1300);
+        assert_eq!(snare_intel.attacker_score, 1815);
+    }
+
+    #[test]
+    fn test_wave13_two_step_treaty_accept_trade_gold_and_decline_refund() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let carol = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(1_000 * ONE_GOLD));
+        w.gold.mint(&w.admin, &bob, &(1_000 * ONE_GOLD));
+        w.gold.mint(&w.admin, &carol, &(1_000 * ONE_GOLD));
+
+        // Propose & decline -> refunds only proposer's bond
+        let bond = 10 * ONE_GOLD;
+        w.core.propose_treaty(&alice, &bob, &bond, &600);
+        assert_eq!(w.gold.balance(&alice), 990 * ONE_GOLD);
+        assert_eq!(w.gold.balance(&bob), 1_000 * ONE_GOLD);
+        assert!(w.core.get_treaty(&alice, &bob).unwrap().pending);
+        assert!(!w.core.get_treaty(&alice, &bob).unwrap().active);
+
+        w.core.decline_treaty(&bob, &alice, &bob);
+        assert_eq!(w.gold.balance(&alice), 1_000 * ONE_GOLD);
+        assert!(w.core.get_treaty(&alice, &bob).is_none());
+
+        // Propose & accept -> activates treaty, unlocks +10% Trade Gold on harvest_tile!
+        claim_helper(&w, &alice, 1, 1, (5, 5, 0, 0), 0, 4001);
+        claim_helper(&w, &carol, 9, 9, (5, 5, 0, 0), 0, 4002);
+
+        env.ledger().with_mut(|l| l.timestamp += 60);
+        let no_treaty_h = w.core.harvest_tile(&carol, &1, &9, &9);
+
+        w.core.propose_treaty(&alice, &bob, &bond, &600);
+        w.core.accept_treaty(&bob, &alice);
+        let t = w.core.get_treaty(&alice, &bob).unwrap();
+        assert!(t.active && !t.pending);
+
+        let treaty_h = w.core.harvest_tile(&alice, &1, &1, &1);
+        assert!(treaty_h.gold_minted > no_treaty_h.gold_minted);
+    }
+
+    #[test]
+    fn test_wave13_cancel_bounty_and_block_self_claim() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(1_000 * ONE_GOLD));
+        w.gold.mint(&w.admin, &bob, &(1_000 * ONE_GOLD));
+
+        claim_helper(&w, &alice, 2, 2, (5, 5, 0, 0), 0, 5001);
+        let reward = 150 * ONE_GOLD;
+        let bid = w.core.post_bounty(&alice, &1, &2, &2, &bob, &reward, &3600);
+        assert_eq!(w.gold.balance(&alice), 900 * ONE_GOLD - reward);
+
+        // Cancel refunds poster and removes bounty
+        w.core.cancel_bounty(&alice, &bid);
+        assert_eq!(w.gold.balance(&alice), 900 * ONE_GOLD);
+        assert!(w.core.get_bounty(&bid).is_none());
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #36)")]
+    fn test_wave13_bounty_self_claim_blocked() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(1_000 * ONE_GOLD));
+
+        claim_helper(&w, &alice, 2, 2, (5, 5, 0, 0), 0, 5002);
+        let bid = w.core.post_bounty(&alice, &1, &2, &2, &bob, &(50 * ONE_GOLD), &3600);
+        // Poster owns tile (2,2) but cannot self-claim their own bounty!
+        w.core.claim_bounty(&alice, &bid);
+    }
+
+    #[test]
+    fn test_wave13_delve_rift_hold_gate_and_early_extract_no_relic() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(20_000 * ONE_GOLD));
+
+        w.oracle.submit_dev_pulse(&301, &BytesN::from_array(&env, &[0x31u8; 32]));
+        w.oracle.submit_dev_pulse(&302, &BytesN::from_array(&env, &[0x32u8; 32]));
+
+        let rift_ent = w.oracle.derive_entropy(&301, &symbol_short!("RIFT"), &1).to_array();
+        let rq = (rift_ent[0] as u32) % GRID_SIZE;
+        let rr = (rift_ent[1] as u32) % GRID_SIZE;
+        let oq = if rq > 0 { rq - 1 } else { rq + 1 };
+        claim_helper(&w, &alice, oq, rr, (5, 5, 0, 0), 0, 6001);
+        for _ in 0..4 {
+            w.core.upgrade_structure(&alice, &1, &oq, &rr, &STRUCT_BARRACKS);
+        }
+        for _ in 0..2 {
+            w.core.upgrade_structure(&alice, &1, &oq, &rr, &STRUCT_KEEP);
+        }
+        let done = w.core.recruit_units(&alice, &1, &oq, &rr, &75);
+        env.ledger().with_mut(|l| l.timestamp = done + 1);
+
+        let rift = w.core.spawn_rift(&alice, &1, &301);
+        let squad = Squad { shellbasher: 20, peepbow: 20, fizzlewiz: 20, stabnib: 20 };
+        let msalt = U256::from_u32(&env, 6002);
+        let mc = w.zk.commit_march(&rift.q, &rift.r, &20, &20, &20, &20, &msalt);
+        let mp = prove_for_inputs(
+            &env,
+            &w.c_march,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &mc),
+                U256::from_u32(&env, 80),
+                U256::from_u32(&env, oq),
+                U256::from_u32(&env, rr),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 85),
+            ],
+        );
+        let mid = w.core.launch_stealth_march(&alice, &1, &oq, &rr, &mc, &80, &mp);
+        let arr = w.core.get_march(&mid).unwrap().arrival_at;
+        env.ledger().with_mut(|l| l.timestamp = arr.max(rift.telegraph_ends_at + 1));
+        w.core.arrive_and_reveal_march(&alice, &mid, &rift.q, &rift.r, &squad, &msalt);
+        let btl = w.core.resolve_battle(&alice, &mid, &Squad::zero(), &0, &U256::from_u32(&env, 0), &302);
+        assert!(btl.attacker_won);
+
+        let claimed_at = w.core.get_rift(&1, &301).unwrap().claimed_at;
+        // Wait 10s hold gate -> delve sneak_vault extends collapse_at by +20s!
+        env.ledger().with_mut(|l| l.timestamp = claimed_at + 10);
+        let delve = w.core.delve_rift(&alice, &1, &301, &1);
+        assert!(delve.success);
+        assert_eq!(delve.essence_gained, 10 * rift.tier as u64);
+        assert_eq!(delve.new_collapse_at, rift.collapse_at + 20);
+
+        // Advance past 25% hold window (still before collapse_at) -> early extract pays 50% capped & NO Relic (token_id=0)!
+        let cur_rift = w.core.get_rift(&1, &301).unwrap();
+        let hold_25 = cur_rift.claimed_at + (cur_rift.collapse_at - cur_rift.claimed_at) / 4;
+        env.ledger().with_mut(|l| l.timestamp = hold_25 + 1);
+        let award = w.core.claim_rift_collapse(&alice, &1, &301, &302);
+        assert_eq!(award.token_id, 0);
+        assert_eq!(award.rarity, 0);
+        assert_eq!(award.essence_burst, rift_essence_cap(rift.tier) / 2);
+        assert_eq!(award.gold_bonus, (rift.tier as i128) * 150 * ONE_GOLD / 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #43)")]
+    fn test_wave13_warband_full_at_5_members() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let leader = Address::generate(&env);
+        let wb_id = w.core.create_warband(&leader, &symbol_short!("PACK"));
+        for _ in 0..4 {
+            let m = Address::generate(&env);
+            w.core.join_warband(&m, &wb_id);
+        }
+        assert_eq!(w.core.get_warband(&wb_id).unwrap().member_count, 5);
+        // 6th member rejected with WarbandFull (#43)
+        let extra = Address::generate(&env);
+        w.core.join_warband(&extra, &wb_id);
+    }
+
+    #[test]
+    #[should_panic(expected = "Error(Contract, #42)")]
+    fn test_wave13_oathbreaker_cannot_join_warband() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        let bob = Address::generate(&env);
+        let leader = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(1_000 * ONE_GOLD));
+        w.gold.mint(&w.admin, &bob, &(1_000 * ONE_GOLD));
+
+        claim_helper(&w, &alice, 1, 1, (5, 5, 0, 0), 0, 7001);
+        claim_helper(&w, &bob, 2, 1, (5, 5, 0, 0), 0, 7002);
+        w.core.sign_treaty(&alice, &bob, &(20 * ONE_GOLD), &3600);
+
+        // Alice breaks treaty -> flagged Oathbreaker
+        let msalt = U256::from_u32(&env, 7003);
+        let mc = w.zk.commit_march(&2, &1, &2, &0, &0, &0, &msalt);
+        let mp = prove_for_inputs(
+            &env,
+            &w.c_march,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &mc),
+                U256::from_u32(&env, 2),
+                U256::from_u32(&env, 1),
+                U256::from_u32(&env, 1),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 10),
+            ],
+        );
+        let mid = w.core.launch_stealth_march(&alice, &1, &1, &1, &mc, &2, &mp);
+        let arr = w.core.get_march(&mid).unwrap().arrival_at;
+        env.ledger().with_mut(|l| l.timestamp = arr);
+        w.core.arrive_and_reveal_march(&alice, &mid, &2, &1, &Squad { shellbasher: 2, peepbow: 0, fizzlewiz: 0, stabnib: 0 }, &msalt);
+        assert!(w.core.get_lord(&alice).oathbreaker);
+
+        let wb_id = w.core.create_warband(&leader, &symbol_short!("HONOR"));
+        w.core.join_warband(&alice, &wb_id);
+    }
+
+    #[test]
+    fn test_wave13_additive_passive_essence_and_crown_freeze() {
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(5_000 * ONE_GOLD));
+
+        claim_helper(&w, &alice, 3, 3, (5, 5, 0, 0), 0, 8001);
+        // Upgrade Keep to Lv.3 (+5E/min) and Vault to Lv.2 (+3E/min) -> 1 + 5 + 3 = 9E/min base!
+        w.core.upgrade_structure(&alice, &1, &3, &3, &STRUCT_KEEP);
+        w.core.upgrade_structure(&alice, &1, &3, &3, &STRUCT_KEEP);
+        w.core.upgrade_structure(&alice, &1, &3, &3, &STRUCT_VAULT);
+
+        // Advance 60s at 6x Blitz -> 6 min * 9 E/min = 54 E (or 81 E on ArcaneMarsh!)
+        env.ledger().with_mut(|l| l.timestamp += 60);
+        let h1 = w.core.harvest_tile(&alice, &1, &3, &3);
+        assert!(h1.essence_gained >= 54);
+        assert!(w.core.get_realm(&1).crown_winner.is_none());
+
+        // Advance 300s -> crosses CROWN_ESSENCE_TARGET (200) and crowns Alice!
+        env.ledger().with_mut(|l| l.timestamp += 300);
+        let _h2 = w.core.harvest_tile(&alice, &1, &3, &3);
+        assert_eq!(w.core.get_realm(&1).crown_winner, Some(alice.clone()));
+        let frozen_ess = w.core.get_lord(&alice).essence;
+        assert!(frozen_ess >= CROWN_ESSENCE_TARGET);
+
+        // Post-Crown harvests freeze Essence at 0
+        env.ledger().with_mut(|l| l.timestamp += 120);
+        let h3 = w.core.harvest_tile(&alice, &1, &3, &3);
+        assert_eq!(h3.essence_gained, 0);
+        assert_eq!(w.core.get_lord(&alice).essence, frozen_ess);
     }
 }

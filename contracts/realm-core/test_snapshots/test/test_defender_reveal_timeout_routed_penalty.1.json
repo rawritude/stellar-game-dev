@@ -1940,7 +1940,7 @@
                       "symbol": "essence"
                     },
                     "val": {
-                      "u64": "40"
+                      "u64": "15"
                     }
                   },
                   {
@@ -2322,6 +2322,12 @@
                   },
                   {
                     "key": {
+                      "symbol": "crown_winner"
+                    },
+                    "val": "void"
+                  },
+                  {
+                    "key": {
                       "symbol": "realm_id"
                     },
                     "val": {
@@ -2675,6 +2681,33 @@
           "ext": "v0"
         },
         "live_until": 518500
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMDR4",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "UsedMarchCommitment"
+                  },
+                  {
+                    "bytes": "10be37930c492e3afbb211d3104aebcb4be4c2b051740cb1ccb0f76d0df79999"
+                  }
+                ]
+              },
+              "durability": "temporary",
+              "val": {
+                "bool": true
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 17380
       },
       {
         "entry": {

@@ -228,6 +228,13 @@ const REALM_CORE_ERRORS: Record<number, string> = {
   38: 'Invalid realm speed setting (InvalidSpeed)',
   39: 'Cannot sign a treaty with yourself (SelfTreatyNotAllowed)',
   40: 'Insufficient available units on this hex (InsufficientUnits)',
+  41: 'Stealth march ZK commitment was already used (CommitmentAlreadyUsed)',
+  42: 'Oathbreakers cannot join a Warband (OathbreakerForbidden)',
+  43: 'Warband is already at max 5 members (WarbandFull)',
+  44: 'Rift Dungeon has already been delved (RiftAlreadyDelved)',
+  45: 'Hold the Rift for 10s before delving (DelveNotReady)',
+  46: 'Treaty is no longer pending approval (TreatyNotPending)',
+  47: 'Shard Season has already been crowned (SeasonAlreadyCrowned)',
 };
 
 const REALM_ASSETS_ERRORS: Record<number, string> = {

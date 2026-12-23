@@ -34,9 +34,22 @@ pub const MARCH_RESOLVED: u32 = 2;
 /// Economy constants (7 decimals = 10_000_000 per 1 GLD).
 pub const ONE_GOLD: i128 = 10_000_000;
 pub const CLAIM_BOND_GOLD: i128 = 100 * ONE_GOLD;
-pub const UPGRADE_BASE_GOLD: i128 = 50 * ONE_GOLD;
+pub const UPGRADE_BASE_GOLD: i128 = 35 * ONE_GOLD;
 pub const UNIT_RECRUIT_GOLD: i128 = 5 * ONE_GOLD;
-pub const SCOUT_FEE_GOLD: i128 = 20 * ONE_GOLD;
+pub const SCOUT_FEE_GOLD: i128 = 8 * ONE_GOLD;
+pub const SCOUT_DEFENDER_REWARD_GOLD: i128 = 5 * ONE_GOLD;
+pub const MIN_TREATY_BOND_GOLD: i128 = 5 * ONE_GOLD;
+pub const MAX_TREATY_BOND_GOLD: i128 = 500 * ONE_GOLD;
+
+/// Wave 13 balance, Crown & anti-cheat constants.
+pub const MAX_MARCH_RANGE: u32 = 4;
+pub const CROWN_ESSENCE_TARGET: u64 = 200;
+pub const CROWN_DEEDS_TARGET: u32 = 8;
+pub const CROWN_DEEDS_ESSENCE_TARGET: u64 = 120;
+pub const RIFT_ESSENCE_CAP_T1: u64 = 45;
+pub const RIFT_ESSENCE_CAP_T2: u64 = 85;
+pub const RIFT_ESSENCE_CAP_T3: u64 = 140;
+pub const MAX_WARBAND_MEMBERS: u32 = 5;
 
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
@@ -82,6 +95,13 @@ pub enum RealmCoreError {
     InvalidSpeed = 38,
     SelfTreatyNotAllowed = 39,
     InsufficientUnits = 40,
+    CommitmentAlreadyUsed = 41,
+    OathbreakerForbidden = 42,
+    WarbandFull = 43,
+    RiftAlreadyDelved = 44,
+    DelveNotReady = 45,
+    TreatyNotPending = 46,
+    SeasonAlreadyCrowned = 47,
 }
 
 /// Zero-contention per-entity storage keys. No global maps or shared write locks.
@@ -99,8 +119,11 @@ pub enum DataKey {
     ScoutReq(u64),
     Warband(u64),
     Treaty(Address, Address),
+    TreatyPartners(Address),
     Bounty(u64),
     Cataclysm(u32, u64),
+    UsedMarchCommitment(BytesN<32>),
+    ScoutIntel(Address, u32, u32, u32),
 }
 
 #[contracttype]
@@ -163,6 +186,7 @@ pub struct RealmConfig {
     pub created_at: u64,
     pub active_cataclysm: u32,
     pub cataclysm_until: u64,
+    pub crown_winner: Option<Address>,
 }
 
 #[contracttype]
@@ -216,6 +240,9 @@ pub struct RiftState {
     pub essence_pool: u64,
     pub controller: Option<Address>,
     pub collapsed: bool,
+    pub claimed_at: u64,
+    pub delved: bool,
+    pub relic_empowered: bool,
 }
 
 #[contracttype]
@@ -275,6 +302,8 @@ pub struct TreatyState {
     pub signed_at: u64,
     pub expires_at: u64,
     pub active: bool,
+    pub pending: bool,
+    pub proposer: Option<Address>,
     pub broken_by: Option<Address>,
 }
 
@@ -333,6 +362,19 @@ pub struct RelicAward {
     pub rarity: u32,
     pub essence_burst: u64,
     pub gold_bonus: i128,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DelveOutcome {
+    pub rift_id: u64,
+    pub choice: u32,
+    pub success: bool,
+    pub essence_gained: u64,
+    pub gold_minted: i128,
+    pub units_lost: u32,
+    pub relic_empowered: bool,
+    pub new_collapse_at: u64,
 }
 
 // ################## STRUCTURED EVENTS ##################
@@ -568,4 +610,61 @@ pub struct BountyClaimed {
     #[topic]
     pub claimant: Address,
     pub reward_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BountyCancelled {
+    #[topic]
+    pub bounty_id: u64,
+    #[topic]
+    pub poster: Address,
+    pub reward_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TreatyProposed {
+    #[topic]
+    pub proposer: Address,
+    #[topic]
+    pub partner: Address,
+    pub bond_amount: i128,
+    pub expires_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TreatyDeclined {
+    #[topic]
+    pub caller: Address,
+    pub party_a: Address,
+    pub party_b: Address,
+    pub refunded_to: Address,
+    pub bond_amount: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RiftDelved {
+    #[topic]
+    pub realm_id: u32,
+    #[topic]
+    pub rift_id: u64,
+    pub claimer: Address,
+    pub choice: u32,
+    pub success: bool,
+    pub essence_gained: u64,
+    pub gold_minted: i128,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CrownClaimed {
+    #[topic]
+    pub realm_id: u32,
+    #[topic]
+    pub winner: Address,
+    pub essence: u64,
+    pub tiles_owned: u32,
 }

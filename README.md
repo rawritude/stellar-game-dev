@@ -164,11 +164,12 @@ All 5 Soroban smart contracts (Protocol 30) are deployed live on **Stellar Testn
 | **`realm_assets`** | SEP-50 Land Deeds & Relics (`HXD`, dynamic NFTs) | `CDAJ76EJB2N6L4SMHR5KRBXVY2Q7WL5WW4CSPMJU66MCQBTYB2KGKDI7` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CDAJ76EJB2N6L4SMHR5KRBXVY2Q7WL5WW4CSPMJU66MCQBTYB2KGKDI7) |
 | **`rift_oracle`** | CAP-59 BLS12-381 `drand-quicknet` Verifier | `CBS3J6V5PCH46IOCNSFFMQP72YHYUTPJ42KWL2YIK2C567GN5WTKPHVV` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CBS3J6V5PCH46IOCNSFFMQP72YHYUTPJ42KWL2YIK2C567GN5WTKPHVV) |
 | **`zk_veil`** | CAP-74 BN254 Groth16 + CAP-75 Poseidon Verifier | `CAW3SSR4ZC3QTVFKKHGCVMHDI6VBTI5V4CXDDLDWIFMNOHMDX2ZM2QA6` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CAW3SSR4ZC3QTVFKKHGCVMHDI6VBTI5V4CXDDLDWIFMNOHMDX2ZM2QA6) |
-| **`realm_core`** | 16×16 Zero-Contention Conquest Engine | `CDXJMMXRZ4J3HVI6GLC4AJJCFYFQQC6HUKU2RR2DXZRF7IFO2WYUX7AC` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CDXJMMXRZ4J3HVI6GLC4AJJCFYFQQC6HUKU2RR2DXZRF7IFO2WYUX7AC) |
+| **`realm_core`** | 16×16 Zero-Contention Conquest Engine (Wave 13 Parity) | `CBETIRUHGQMR7E22TPZGA2TC3H7N3P2NKTHVUV6LCPDR2HBERBX7E44Y` | [View on Stellar Expert](https://stellar.expert/explorer/testnet/contract/CBETIRUHGQMR7E22TPZGA2TC3H7N3P2NKTHVUV6LCPDR2HBERBX7E44Y) |
 
 ### Verified On-Chain Transactions
 
-- **Shard I Initialized (`realm_core::init_realm`):** [`fcc847a5...9432`](https://stellar.expert/explorer/testnet/tx/fcc847a5836311c3e90cc3c415e3c9cff069ece7e2eef0e176d06896051e9432)
+- **Wave 13 `realm_core` v2 Deployed:** [`9bce60f6...c9f9`](https://stellar.expert/explorer/testnet/tx/9bce60f6eba3c3b6883cde1bb6a61b10cf7f5f1dcdeae762bbf59f84d715c9f9)
+- **Shard I & II Initialized (`realm_core::init_realm`):** [`b01ebfe5...5c69`](https://stellar.expert/explorer/testnet/tx/b01ebfe5925dc38b052878192a0f800b1ff47e84b00ab67d9339e69cb78a5c69) · [`c3d8c005...c7b8`](https://stellar.expert/explorer/testnet/tx/c3d8c005716f6a8db4a5619d2c7415ca6558c92f5787ec4b32e09f771fb7c7b8)
 - **Live `drand-quicknet` BLS12-381 Pulse (`rift_oracle::submit_drand_pulse`, round `35064638`):** [`fa67881b...63d5`](https://stellar.expert/explorer/testnet/tx/fa67881b5f25ed25ec7a6b99ab584e5bbf909046f9671d2e780b593fb3de63d5)
 - **Live Circom BN254 Groth16 Proof (`zk_veil::verify_proof`, `garrison_commit` → `true`):** [`eee68a3d...ec23`](https://stellar.expert/explorer/testnet/tx/eee68a3db057b251cafe913f3ae9ca2eb27260a7e178a681d2c226c8e102ec23)
 - **Verification Keys Uploaded (`zk_veil::set_vk`):** `garrison_commit`, `scout_response`, `stealth_march`
@@ -185,11 +186,12 @@ All 5 Soroban smart contracts (Protocol 30) are also deployed live on **Stellar 
 | **`realm_assets`** | SEP-50 Land Deeds & Relics (`HXD`, dynamic NFTs) | `CC53QUH6PYEGWGN5AXE242WX25SJKNA42FN3PP6AQ7CKD4UC6GTE3SAA` | [View on Stellar Expert](https://stellar.expert/explorer/futurenet/contract/CC53QUH6PYEGWGN5AXE242WX25SJKNA42FN3PP6AQ7CKD4UC6GTE3SAA) |
 | **`rift_oracle`** | CAP-59 BLS12-381 `drand-quicknet` Verifier | `CCCI27Q6XRWNPWIAAVH2NAKE37IULPT7HP653GZAJG4FNCOBBF5SKYR7` | [View on Stellar Expert](https://stellar.expert/explorer/futurenet/contract/CCCI27Q6XRWNPWIAAVH2NAKE37IULPT7HP653GZAJG4FNCOBBF5SKYR7) |
 | **`zk_veil`** | CAP-74 BN254 Groth16 + CAP-75 Poseidon Verifier | `CCESNBEACIKAHKR676N6A37QKBS6A3EDTY4GVZIXB5RPCC4CA7OBD2AC` | [View on Stellar Expert](https://stellar.expert/explorer/futurenet/contract/CCESNBEACIKAHKR676N6A37QKBS6A3EDTY4GVZIXB5RPCC4CA7OBD2AC) |
-| **`realm_core`** | 16×16 Zero-Contention Conquest Engine | `CAOCEXXNAHJLIZAK4OMVYYZGLHOLBL2QPC6ELAVXWASLDDPP7RGRIBKJ` | [View on Stellar Expert](https://stellar.expert/explorer/futurenet/contract/CAOCEXXNAHJLIZAK4OMVYYZGLHOLBL2QPC6ELAVXWASLDDPP7RGRIBKJ) |
+| **`realm_core`** | 16×16 Zero-Contention Conquest Engine (Wave 13 Parity) | `CD5OCZ5GACBAIYTMG55V5TBDFBMKQS64KMHTHPHPCLKULYQQ4FDDATNU` | [View on Stellar Expert](https://stellar.expert/explorer/futurenet/contract/CD5OCZ5GACBAIYTMG55V5TBDFBMKQS64KMHTHPHPCLKULYQQ4FDDATNU) |
 
 ### Verified On-Chain Transactions (Futurenet)
 
-- **Shard I Initialized (`realm_core::init_realm`):** [`3033db98...2d8d`](https://stellar.expert/explorer/futurenet/tx/3033db98b08e5ac1831f696e36937a3dacb73d5295f6c8abfd7fc23e74b22d8d)
+- **Wave 13 `realm_core` v2 Deployed:** [`cd1ffb93...b9f6`](https://stellar.expert/explorer/futurenet/tx/cd1ffb93aff04488ba9e0db2296c4a9248d9c29cfdf95aaffa2413547410b9f6)
+- **Shard I & II Initialized (`realm_core::init_realm`):** [`b59a3493...9e0a`](https://stellar.expert/explorer/futurenet/tx/b59a3493de693d06bb30238b1dea2183a082e251509bb135d63695b5c81b9e0a) · [`f9a5feb5...5f86`](https://stellar.expert/explorer/futurenet/tx/f9a5feb56ae5156cfcce7bccd4e9c7e6b7cdcb12f0affeb2ef9e504f0a895f86)
 - **Live `drand-quicknet` BLS12-381 Pulse (`rift_oracle::submit_drand_pulse`, round `35065237`):** [`253293f5...e3ba`](https://stellar.expert/explorer/futurenet/tx/253293f57fd071b93e186c2d53cbc4a55edc82ffce80054820d3910e3627e3ba)
 - **Live Circom BN254 Groth16 Proof (`zk_veil::verify_proof`, `garrison_commit` → `true`):** [`bfed34ba...0588`](https://stellar.expert/explorer/futurenet/tx/bfed34bad429d7bf6759b0745f506ccf17cb286918c649c08c3a765360ef0588)
 - **Verification Keys Uploaded (`zk_veil::set_vk`):** `garrison_commit`, `scout_response`, `stealth_march`
