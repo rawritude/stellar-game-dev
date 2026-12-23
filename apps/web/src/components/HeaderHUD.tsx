@@ -10,6 +10,7 @@ import {
   Info,
   KeyRound,
   MapPin,
+  Music,
   Plus,
   Radio,
   RefreshCw,
@@ -37,6 +38,8 @@ interface HeaderHUDProps {
   wallet: WalletIdentity | null;
   sfxMuted: boolean;
   onToggleMute: () => void;
+  bgmEnabled: boolean;
+  onToggleBgm: () => void;
   onOpenGuide?: () => void;
   onQuickPlay: () => void;
   onConnectFreighter: () => void;
@@ -78,6 +81,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   wallet,
   sfxMuted,
   onToggleMute,
+  bgmEnabled,
+  onToggleBgm,
   onOpenGuide,
   onQuickPlay,
   onConnectFreighter,
@@ -502,6 +507,16 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           {sfxMuted ? <VolumeX size={14} color="#94a3b8" /> : <Volume2 size={14} color="#5eead4" />}
         </button>
 
+        <button
+          className={`btn-chunky btn-slate btn-sm mute-icon-btn ${bgmEnabled ? 'bgm-on' : 'bgm-off'}`}
+          onClick={onToggleBgm}
+          title={bgmEnabled ? 'Pause Cozy Chiptune BGM' : 'Play Cozy Chiptune BGM'}
+          aria-label={bgmEnabled ? 'Pause background music' : 'Play background music'}
+          aria-pressed={bgmEnabled}
+        >
+          <Music size={14} color={bgmEnabled ? '#fde047' : '#94a3b8'} />
+        </button>
+
         {onOpenGuide && (
           <button
             className="btn-chunky btn-slate btn-sm mute-icon-btn"
@@ -656,8 +671,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   >
                     <Droplets size={13} />
                     {fundingTestnet
-                      ? 'Funding via Friendbot…'
-                      : 'Fund via Friendbot (10,000 XLM)'}
+                      ? 'Funding XLM + GLD…'
+                      : 'Fund Testnet (10k XLM + 500 GLD)'}
                   </button>
                 </div>
 

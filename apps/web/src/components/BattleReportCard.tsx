@@ -14,6 +14,7 @@ interface BattleReportCardProps {
   onClose: () => void;
   onFocusTile: (q: number, r: number) => void;
   leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
 }
 
 const UNIT_KEYS: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
@@ -38,6 +39,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
   onClose,
   onFocusTile,
   leftCollapsed = false,
+  rightCollapsed = false,
 }) => {
   const totalPower = Math.max(1, report.attackerPower + report.defenderPower);
   const atkPct = Math.max(10, Math.min(90, Math.round((report.attackerPower / totalPower) * 100)));
@@ -68,7 +70,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
 
   return (
     <div
-      className={`battle-report-dock ${leftCollapsed ? 'left-collapsed' : ''}`}
+      className={`battle-report-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}
       role="dialog"
       aria-label="Battle Report"
     >

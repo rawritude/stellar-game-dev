@@ -1,0 +1,34 @@
+# Version control & editor files
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Dependencies & build caches
+node_modules/
+**/node_modules/
+apps/web/dist/
+.pnpm-store/
+
+# Rust / Soroban contracts (already deployed on Stellar Testnet & Futurenet)
+contracts/
+target/
+Cargo.toml
+Cargo.lock
+
+# Persisted runtime state & logs
+data/
+apps/node/data/
+*.log
+.env
+.env.*
+
+# Large / intermediate ZK setup artifacts (keep compiled vkeys, wasm, and final zkeys)
+*.ptau
+circuits/build/ptau/
+circuits/build/zkeys/*_0000.zkey
+
+# Documentation & local scripts not needed at runtime
+docs/
+scripts/
+README.md

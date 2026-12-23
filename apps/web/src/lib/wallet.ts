@@ -1,4 +1,13 @@
-import { Keypair, TransactionBuilder } from '@stellar/stellar-sdk';
+type StellarSdkModule = typeof import('@stellar/stellar-sdk');
+
+let stellarSdkPromise: Promise<StellarSdkModule> | null = null;
+
+async function loadStellarSdk(): Promise<StellarSdkModule> {
+  if (!stellarSdkPromise) {
+    stellarSdkPromise = import('@stellar/stellar-sdk');
+  }
+  return stellarSdkPromise;
+}
 
 export interface WalletIdentity {
   address: string;
@@ -96,7 +105,8 @@ export function saveWallet(wallet: WalletIdentity): void {
   }
 }
 
-export function createQuickPlayWallet(customCallsign?: string): WalletIdentity {
+export async function createQuickPlayWallet(customCallsign?: string): Promise<WalletIdentity> {
+  const { Keypair } = await loadStellarSdk();
   const kp = Keypair.random();
   const wallet: WalletIdentity = {
     address: kp.publicKey(),
@@ -160,6 +170,7 @@ export async function signStellarXdr(
 
   // Prefer ephemeral Quick Play Ed25519 keypair when available
   if (wallet.secret) {
+    const { Keypair, TransactionBuilder } = await loadStellarSdk();
     const kp = Keypair.fromSecret(wallet.secret);
     const tx = TransactionBuilder.fromXDR(unsignedXdr, networkPassphrase);
     tx.sign(kp);

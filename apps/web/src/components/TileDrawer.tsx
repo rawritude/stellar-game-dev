@@ -22,6 +22,8 @@ import {
   Bot,
   Castle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Coins,
   Crosshair,
   Eye,
@@ -95,6 +97,8 @@ interface TileDrawerProps {
   onClaimRiftCollapse: (riftId: string) => Promise<void>;
   onDelveRift: (riftId: string, choice: 'smash_boss' | 'sneak_vault') => Promise<void>;
   onEquipRelic: (q: number, r: number, tokenId: number) => Promise<void>;
+  collapsed?: boolean;
+  onCollapsedChange?: (collapsed: boolean) => void;
 }
 
 const UNIT_KEYS: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
@@ -254,7 +258,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   onClaimRiftCollapse,
   onDelveRift,
   onEquipRelic,
+  collapsed: controlledCollapsed,
+  onCollapsedChange,
 }) => {
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (next: boolean) => {
+    setInternalCollapsed(next);
+    onCollapsedChange?.(next);
+  };
+
   // Local Garrison Editor state
   const [garrisonSquad, setGarrisonSquad] = useState<Squad>({
     vanguard: 3,
@@ -533,8 +546,52 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   const previewThreat = computeThreatTier(garrisonSquad, garrisonTrap);
   const marchTotal = totalSquadUnits(marchSquad);
 
+  if (collapsed) {
+    return (
+      <div className="right-drawer collapsed">
+        <button
+          type="button"
+          className="game-panel btn-chunky btn-purple btn-sm"
+          style={{ padding: '10px 12px' }}
+          onClick={() => setCollapsed(false)}
+          title="Expand Tile Inspector"
+        >
+          <ChevronLeft size={16} /> Tile
+        </button>
+      </div>
+    );
+  }
+
   return (
     <aside className="game-panel right-drawer" style={{ overflow: 'hidden' }}>
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 6,
+          padding: '6px 8px 0 12px',
+          flexShrink: 0,
+        }}
+      >
+        <span
+          className="font-display"
+          style={{ fontSize: 12, fontWeight: 700, color: '#c4b5fd', letterSpacing: '0.02em' }}
+        >
+          {selectedTile ? `Hex (${selectedTile.q}, ${selectedTile.r})` : 'Tile Inspector'}
+        </span>
+        <button
+          type="button"
+          className="btn-chunky btn-slate btn-sm"
+          style={{ padding: '5px 6px' }}
+          onClick={() => setCollapsed(true)}
+          title="Collapse Tile Drawer"
+          aria-label="Collapse Tile Drawer"
+        >
+          <ChevronRight size={15} />
+        </button>
+      </div>
+      <div style={{ height: 2, background: 'rgba(14,10,32,0.75)', marginTop: 6, flexShrink: 0 }} />
       <div style={{ overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 10, flex: 1 }}>
         {/* === URGENT ZK ALERTS (Incoming Scouts, Reveal Marches, Incoming Sieges) === */}
         {pendingIncomingScouts.map((req) => (

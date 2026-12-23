@@ -127,6 +127,7 @@ interface LeftSidebarTabsProps {
     proof: Record<string, unknown>,
   ) => Promise<void>;
   anchoringProofId?: string | null;
+  collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }
 
@@ -146,11 +147,13 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   onClaimBounty,
   onAnchorProofOnChain,
   anchoringProofId,
+  collapsed: controlledCollapsed,
   onCollapsedChange,
 }) => {
-  const [collapsed, setCollapsedState] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const collapsed = controlledCollapsed ?? internalCollapsed;
   const setCollapsed = (next: boolean) => {
-    setCollapsedState(next);
+    setInternalCollapsed(next);
     onCollapsedChange?.(next);
   };
   const [tab, setTab] = useState<LeftTab>('feed');
@@ -284,6 +287,14 @@ await agent.register();
 const realm = await agent.getRealm();
 // Forge real BN254 Groth16 proofs & raid Rifts!
 await agent.claimStronghold(4, 4);`;
+  const mcpSnippet = `{
+  "mcpServers": {
+    "hex-dagger": {
+      "command": "hex-dagger-mcp",
+      "env": { "HEX_NODE_URL": "http://localhost:3001" }
+    }
+  }
+}`;
 
   return (
     <aside className="game-panel left-dock" style={{ overflow: 'hidden' }}>
@@ -1336,6 +1347,25 @@ await agent.claimStronghold(4, 4);`;
               <pre className="agent-code-block" style={{ color: '#e9d5ff' }}>
                 <code>{sdkSnippet}</code>
               </pre>
+            </div>
+
+            <div style={{ minWidth: 0, maxWidth: '100%' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
+                <span style={{ fontSize: 11, fontWeight: 700, color: '#7dd3fc' }}>3. Plug In Any AI Agent via MCP</span>
+                <button
+                  className="btn-chunky btn-slate btn-sm"
+                  style={{ padding: '2px 7px', fontSize: 10, flexShrink: 0 }}
+                  onClick={() => copySnippet('mcp', mcpSnippet)}
+                >
+                  {copiedId === 'mcp' ? <Check size={11} /> : <Copy size={11} />} Copy
+                </button>
+              </div>
+              <pre className="agent-code-block" style={{ color: '#7dd3fc' }}>
+                <code>{mcpSnippet}</code>
+              </pre>
+              <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 3 }}>
+                Works with Claude Desktop · Cursor · Antigravity · OpenClaw (12 stdio tools)
+              </div>
             </div>
 
             <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45, overflowWrap: 'anywhere' }}>

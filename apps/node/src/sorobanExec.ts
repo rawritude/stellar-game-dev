@@ -55,6 +55,7 @@ export interface TestnetBuildTxResult {
   latestLedger: number;
   minResourceFee: string;
   cpuInstructions?: number;
+  fallbackReason?: string;
 }
 
 export interface TestnetSubmitTxResult {
@@ -79,6 +80,8 @@ const SUBMIT_POLL_INTERVAL_MS = 1200;
 const SUBMIT_POLL_TIMEOUT_MS = 30_000;
 const FAUCET_GOLD_AMOUNT = 500_0000000n; // 500 GLD (7 decimals)
 const FAUCET_GOLD_LOW_THRESHOLD = 150_0000000n; // 150 GLD
+export const CLAIM_STARTING_UNITS = 10; // matches realm_core::STARTING_UNITS
+export const CLAIM_BOND_GOLD = 100_0000000n; // matches realm_core::CLAIM_BOND_GOLD (100 GLD)
 
 const STRUCTURE_KIND_MAP: Record<string, number> = {
   keep: 0,
@@ -285,27 +288,58 @@ function findNativeBalance(balances: unknown): string {
 }
 
 function resolveStellarBinary(): string | null {
-  const candidates = [
-    path.join(os.homedir(), '.local', 'bin', 'stellar'),
-    'stellar',
-  ];
-  for (const bin of candidates) {
-    if (bin.includes(path.sep)) {
-      if (fs.existsSync(bin)) return bin;
-      continue;
+  const homes = new Set<string>();
+  if (process.env.HOME) homes.add(process.env.HOME);
+  try {
+    const osHome = os.homedir();
+    if (osHome) homes.add(osHome);
+  } catch {
+    // ignore
+  }
+
+  const candidates: string[] = [];
+  for (const home of homes) {
+    candidates.push(path.join(home, '.local', 'bin', 'stellar'));
+  }
+  candidates.push('/usr/local/bin/stellar', '/opt/homebrew/bin/stellar');
+
+  if (process.env.PATH) {
+    for (const dir of process.env.PATH.split(path.delimiter)) {
+      if (dir) candidates.push(path.join(dir, 'stellar'));
     }
+  }
+
+  const seen = new Set<string>();
+  for (const bin of candidates) {
+    if (seen.has(bin)) continue;
+    seen.add(bin);
     try {
-      execFileSync('which', [bin], { stdio: 'ignore' });
+      fs.accessSync(bin, fs.constants.X_OK);
       return bin;
     } catch {
       // Try next candidate
     }
   }
+
+  try {
+    const found = execFileSync('which', ['stellar'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 3000,
+    }).trim();
+    if (found) {
+      fs.accessSync(found, fs.constants.X_OK);
+      return found;
+    }
+  } catch {
+    // Not found
+  }
   return null;
 }
 
 function loadLocalDeployerKeypair(expectedPublicKey: string): Keypair | null {
-  const identityDir = path.join(os.homedir(), '.config', 'stellar', 'identity');
+  const home = process.env.HOME || os.homedir();
+  const identityDir = path.join(home, '.config', 'stellar', 'identity');
   if (!fs.existsSync(identityDir)) return null;
 
   const candidateNames = [
@@ -315,6 +349,13 @@ function loadLocalDeployerKeypair(expectedPublicKey: string): Keypair | null {
   ].filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
 
   const stellarBin = resolveStellarBinary();
+  const binDir = stellarBin ? path.dirname(stellarBin) : '';
+  const childEnv = binDir
+    ? {
+        ...process.env,
+        PATH: process.env.PATH ? `${binDir}${path.delimiter}${process.env.PATH}` : binDir,
+      }
+    : process.env;
 
   for (const name of candidateNames) {
     const tomlPath = path.join(identityDir, `${name}.toml`);
@@ -337,6 +378,7 @@ function loadLocalDeployerKeypair(expectedPublicKey: string): Keypair | null {
       try {
         const secret = execFileSync(stellarBin, ['keys', 'secret', name], {
           encoding: 'utf8',
+          env: childEnv,
           stdio: ['ignore', 'pipe', 'ignore'],
           timeout: 8000,
         }).trim();
@@ -417,6 +459,8 @@ async function maybeMintStarterGold(address: string): Promise<string | undefined
 
     const sim = await rpcServer.simulateTransaction(tx);
     if (rpc.Api.isSimulationError(sim) || !rpc.Api.isSimulationSuccess(sim)) {
+      const detail = rpc.Api.isSimulationError(sim) ? sim.error : 'unexpected simulation response';
+      console.warn(`[sorobanExec] Starter GLD mint simulation failed for ${address}: ${detail}`);
       return undefined;
     }
 
@@ -427,8 +471,10 @@ async function maybeMintStarterGold(address: string): Promise<string | undefined
       contractId: ctx.contracts.realm_gold,
     });
     return res.txHash;
-  } catch {
+  } catch (err) {
     // Graceful degradation: Friendbot XLM funding still succeeds without GLD faucet
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[sorobanExec] Starter GLD mint skipped for ${address}: ${msg}`);
     return undefined;
   }
 }
@@ -458,6 +504,54 @@ export async function getTestnetXlmBalance(address: string): Promise<string> {
   const addr = validateTestnetAddress(address);
   const record = await fetchAccountRecord(addr);
   return record.xlmBalance;
+}
+
+/**
+ * Deterministic SEP-50 Land Deed token ID matching `realm_assets::deed_token_id`:
+ * `1 + realm_id * 10_000 + q * 100 + r`.
+ */
+export function computeDeedTokenId(realmId: number, q: number, r: number): number {
+  const rid = toU32(realmId, undefined, 'realmId');
+  const qv = toU32(q, undefined, 'q');
+  const rv = toU32(r, undefined, 'r');
+  return 1 + rid * 10_000 + qv * 100 + rv;
+}
+
+/**
+ * Queries `realm_assets::owner_of(token_id)` on Stellar Testnet via read-only simulation
+ * to verify real on-chain SEP-50 Land Deed NFT ownership (`owner: null` if unminted).
+ */
+export async function getOnChainDeedOwner(
+  realmId: number,
+  q: number,
+  r: number,
+): Promise<{ tokenId: number; owner: string | null }> {
+  const tokenId = computeDeedTokenId(realmId, q, r);
+  const ctx = getTestnetContext();
+  const rpcServer = getRpcServer(ctx.rpcUrl);
+  const assets = new Contract(ctx.contracts.realm_assets);
+  const tx = new TransactionBuilder(new Account(ctx.deployer, '0'), {
+    fee: '100',
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(assets.call('owner_of', xdr.ScVal.scvU32(tokenId)))
+    .setTimeout(30)
+    .build();
+
+  const sim = await rpcServer.simulateTransaction(tx);
+  if (rpc.Api.isSimulationSuccess(sim) && sim.result) {
+    const val = scValToNative(sim.result.retval);
+    return { tokenId, owner: val ? String(val) : null };
+  }
+  if (rpc.Api.isSimulationError(sim)) {
+    // stellar_tokens::non_fungible::Base::owner_of panics with Error(Contract, #200)
+    // (NonExistentToken) when the deed has not been minted yet.
+    if (/Error\(Contract,\s*#200\)|NonExistentToken|MetadataNotFound/i.test(sim.error)) {
+      return { tokenId, owner: null };
+    }
+    throw new Error(`realm_assets::owner_of(${tokenId}) simulation failed: ${sim.error}`);
+  }
+  throw new Error(`realm_assets::owner_of(${tokenId}) returned an unexpected simulation response`);
 }
 
 /**
@@ -575,6 +669,16 @@ function buildVerifyProofOperation(params: {
   );
 }
 
+function isTileAlreadyOwnedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /Error\(Contract,\s*#6\)|TileAlreadyOwned/i.test(msg);
+}
+
+function isInsufficientGoldError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /Error\(Contract,\s*#100\)|InsufficientBalance|insufficient balance/i.test(msg);
+}
+
 /**
  * Builds, simulates, and assembles an unsigned Soroban Testnet transaction XDR
  * ready for client-side wallet signing (e.g. Freighter or ephemeral Ed25519 keypair).
@@ -606,7 +710,7 @@ export async function buildTestnetTx(
   const proofBundle = extractProofArgs(args);
   const circuit = parseCircuitName(args, params.action);
 
-  const runVerifyFallback = async (): Promise<TestnetBuildTxResult> => {
+  const runVerifyFallback = async (fallbackReason: string): Promise<TestnetBuildTxResult> => {
     if (!proofBundle) {
       throw new Error(
         `Cannot fall back to zk_veil::verify_proof for ${params.action}: missing proof/publicSignals`,
@@ -618,13 +722,17 @@ export async function buildTestnetTx(
       proof: proofBundle.proof,
       publicSignals: proofBundle.publicSignals,
     });
-    return simulateAndAssemble({
+    const res = await simulateAndAssemble({
       rpcServer,
       sourceAccount,
       operation: op,
       contractId: zkVeilId,
       action: 'verify_proof (anchored)',
     });
+    return {
+      ...res,
+      fallbackReason,
+    };
   };
 
   if (params.action === 'verify_proof') {
@@ -647,113 +755,133 @@ export async function buildTestnetTx(
   }
 
   const realmId = toU32(args.realmId ?? args.realm_id, DEFAULT_REALM_ID, 'realmId');
+  let op: xdr.Operation;
+  let claimCoords: { q: number; r: number } | null = null;
+
+  if (params.action === 'claim_stronghold') {
+    if (!proofBundle) {
+      throw new Error('claim_stronghold requires args.proof and args.publicSignals');
+    }
+    const q = toU32(args.q, undefined, 'q');
+    const r = toU32(args.r, undefined, 'r');
+    if (q >= 16 || r >= 16) {
+      throw new Error(`Invalid stronghold coordinates (${q},${r}) — realm_core GRID_SIZE is 16 (0..15)`);
+    }
+    if (proofBundle.publicSignals.length >= 3) {
+      const provedMaxUnits = Number(proofBundle.publicSignals[2]);
+      if (!Number.isInteger(provedMaxUnits) || provedMaxUnits !== CLAIM_STARTING_UNITS) {
+        throw new Error(
+          `claim_stronghold proof maxTotalUnits mismatch: realm_core requires STARTING_UNITS=${CLAIM_STARTING_UNITS}, got ${String(proofBundle.publicSignals[2])}`,
+        );
+      }
+    }
+    const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
+    const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
+    const commitmentBytes = toBytes32Buffer(commitmentSource, 'commitment');
+    if (args.commitment !== undefined && proofBundle.publicSignals[0] !== undefined) {
+      const signalBytes = toBytes32Buffer(proofBundle.publicSignals[0], 'publicSignals[0]');
+      if (!commitmentBytes.equals(signalBytes)) {
+        throw new Error(
+          'claim_stronghold commitment does not match proof publicSignals[0]',
+        );
+      }
+    }
+    const threatTier = toU32(
+      args.threatTier ?? args.threat_tier ?? proofBundle.publicSignals[1],
+      undefined,
+      'threatTier',
+    );
+    claimCoords = { q, r };
+
+    op = realmCore.call(
+      'claim_stronghold',
+      new Address(addr).toScVal(),
+      xdr.ScVal.scvU32(realmId),
+      xdr.ScVal.scvU32(q),
+      xdr.ScVal.scvU32(r),
+      xdr.ScVal.scvBytes(commitmentBytes),
+      xdr.ScVal.scvU32(threatTier),
+      proofVal,
+    );
+  } else if (params.action === 'commit_garrison') {
+    if (!proofBundle) {
+      throw new Error('commit_garrison requires args.proof and args.publicSignals');
+    }
+    const q = toU32(args.q, undefined, 'q');
+    const r = toU32(args.r, undefined, 'r');
+    const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
+    const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
+    const commitmentBytes = toBytes32Buffer(commitmentSource, 'commitment');
+    const threatTier = toU32(
+      args.threatTier ?? args.threat_tier ?? proofBundle.publicSignals[1],
+      undefined,
+      'threatTier',
+    );
+
+    op = realmCore.call(
+      'commit_garrison',
+      new Address(addr).toScVal(),
+      xdr.ScVal.scvU32(realmId),
+      xdr.ScVal.scvU32(q),
+      xdr.ScVal.scvU32(r),
+      xdr.ScVal.scvBytes(commitmentBytes),
+      xdr.ScVal.scvU32(threatTier),
+      proofVal,
+    );
+  } else if (params.action === 'launch_stealth_march') {
+    if (!proofBundle) {
+      throw new Error('launch_stealth_march requires args.proof and args.publicSignals');
+    }
+    const fromQ = toU32(
+      args.fromQ ?? args.from_q ?? args.originQ ?? proofBundle.publicSignals[2],
+      undefined,
+      'fromQ',
+    );
+    const fromR = toU32(
+      args.fromR ?? args.from_r ?? args.originR ?? proofBundle.publicSignals[3],
+      undefined,
+      'fromR',
+    );
+    const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
+    const commitmentSource =
+      args.marchCommitment ?? args.march_commitment ?? args.commitment ?? proofBundle.publicSignals[0];
+    const commitmentBytes = toBytes32Buffer(commitmentSource, 'marchCommitment');
+    const squadSize = toU32(
+      args.squadSize ?? args.squad_size ?? proofBundle.publicSignals[1],
+      undefined,
+      'squadSize',
+    );
+
+    op = realmCore.call(
+      'launch_stealth_march',
+      new Address(addr).toScVal(),
+      xdr.ScVal.scvU32(realmId),
+      xdr.ScVal.scvU32(fromQ),
+      xdr.ScVal.scvU32(fromR),
+      xdr.ScVal.scvBytes(commitmentBytes),
+      xdr.ScVal.scvU32(squadSize),
+      proofVal,
+    );
+  } else if (params.action === 'upgrade_structure') {
+    const q = toU32(args.q, undefined, 'q');
+    const r = toU32(args.r, undefined, 'r');
+    const structureKind = parseStructureKind(
+      args.structureKind ?? args.structure_kind ?? args.structure,
+    );
+
+    op = realmCore.call(
+      'upgrade_structure',
+      new Address(addr).toScVal(),
+      xdr.ScVal.scvU32(realmId),
+      xdr.ScVal.scvU32(q),
+      xdr.ScVal.scvU32(r),
+      xdr.ScVal.scvU32(structureKind),
+    );
+  } else {
+    throw new Error(`Unsupported Testnet transaction action "${String(params.action)}"`);
+  }
 
   try {
-    let op: xdr.Operation;
-
-    if (params.action === 'claim_stronghold') {
-      if (!proofBundle) {
-        throw new Error('claim_stronghold requires args.proof and args.publicSignals');
-      }
-      const q = toU32(args.q, undefined, 'q');
-      const r = toU32(args.r, undefined, 'r');
-      const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
-      const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
-      const commitmentBytes = toBytes32Buffer(commitmentSource, 'commitment');
-      const threatTier = toU32(
-        args.threatTier ?? args.threat_tier ?? proofBundle.publicSignals[1],
-        undefined,
-        'threatTier',
-      );
-
-      op = realmCore.call(
-        'claim_stronghold',
-        new Address(addr).toScVal(),
-        xdr.ScVal.scvU32(realmId),
-        xdr.ScVal.scvU32(q),
-        xdr.ScVal.scvU32(r),
-        xdr.ScVal.scvBytes(commitmentBytes),
-        xdr.ScVal.scvU32(threatTier),
-        proofVal,
-      );
-    } else if (params.action === 'commit_garrison') {
-      if (!proofBundle) {
-        throw new Error('commit_garrison requires args.proof and args.publicSignals');
-      }
-      const q = toU32(args.q, undefined, 'q');
-      const r = toU32(args.r, undefined, 'r');
-      const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
-      const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
-      const commitmentBytes = toBytes32Buffer(commitmentSource, 'commitment');
-      const threatTier = toU32(
-        args.threatTier ?? args.threat_tier ?? proofBundle.publicSignals[1],
-        undefined,
-        'threatTier',
-      );
-
-      op = realmCore.call(
-        'commit_garrison',
-        new Address(addr).toScVal(),
-        xdr.ScVal.scvU32(realmId),
-        xdr.ScVal.scvU32(q),
-        xdr.ScVal.scvU32(r),
-        xdr.ScVal.scvBytes(commitmentBytes),
-        xdr.ScVal.scvU32(threatTier),
-        proofVal,
-      );
-    } else if (params.action === 'launch_stealth_march') {
-      if (!proofBundle) {
-        throw new Error('launch_stealth_march requires args.proof and args.publicSignals');
-      }
-      const fromQ = toU32(
-        args.fromQ ?? args.from_q ?? args.originQ ?? proofBundle.publicSignals[2],
-        undefined,
-        'fromQ',
-      );
-      const fromR = toU32(
-        args.fromR ?? args.from_r ?? args.originR ?? proofBundle.publicSignals[3],
-        undefined,
-        'fromR',
-      );
-      const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
-      const commitmentSource =
-        args.marchCommitment ?? args.march_commitment ?? args.commitment ?? proofBundle.publicSignals[0];
-      const commitmentBytes = toBytes32Buffer(commitmentSource, 'marchCommitment');
-      const squadSize = toU32(
-        args.squadSize ?? args.squad_size ?? proofBundle.publicSignals[1],
-        undefined,
-        'squadSize',
-      );
-
-      op = realmCore.call(
-        'launch_stealth_march',
-        new Address(addr).toScVal(),
-        xdr.ScVal.scvU32(realmId),
-        xdr.ScVal.scvU32(fromQ),
-        xdr.ScVal.scvU32(fromR),
-        xdr.ScVal.scvBytes(commitmentBytes),
-        xdr.ScVal.scvU32(squadSize),
-        proofVal,
-      );
-    } else if (params.action === 'upgrade_structure') {
-      const q = toU32(args.q, undefined, 'q');
-      const r = toU32(args.r, undefined, 'r');
-      const structureKind = parseStructureKind(
-        args.structureKind ?? args.structure_kind ?? args.structure,
-      );
-
-      op = realmCore.call(
-        'upgrade_structure',
-        new Address(addr).toScVal(),
-        xdr.ScVal.scvU32(realmId),
-        xdr.ScVal.scvU32(q),
-        xdr.ScVal.scvU32(r),
-        xdr.ScVal.scvU32(structureKind),
-      );
-    } else {
-      throw new Error(`Unsupported Testnet transaction action "${String(params.action)}"`);
-    }
-
     return await simulateAndAssemble({
       rpcServer,
       sourceAccount,
@@ -763,7 +891,40 @@ export async function buildTestnetTx(
     });
   } catch (err) {
     if (allowVerifyFallback && proofBundle) {
-      return runVerifyFallback();
+      if (params.action === 'claim_stronghold' && claimCoords) {
+        if (isTileAlreadyOwnedError(err)) {
+          return runVerifyFallback(
+            `Tile (${claimCoords.q},${claimCoords.r}) on Testnet shard ${realmId} is already claimed (TileAlreadyOwned #6)`,
+          );
+        }
+        if (isInsufficientGoldError(err)) {
+          const gldBal = await readGoldBalance(
+            rpcServer,
+            ctx.deployer,
+            ctx.contracts.realm_gold,
+            addr,
+          );
+          const balDetail = gldBal === 0n ? ' (0 GLD)' : gldBal !== null ? ` (${Number(gldBal) / 1e7} GLD)` : '';
+          return runVerifyFallback(
+            `Wallet has insufficient RealmGold for the 100 GLD claim bond${balDetail}`,
+          );
+        }
+        const gldBal = await readGoldBalance(
+          rpcServer,
+          ctx.deployer,
+          ctx.contracts.realm_gold,
+          addr,
+        );
+        if (gldBal === 0n) {
+          return runVerifyFallback(
+            'Wallet has 0 RealmGold (GLD) on Testnet for the 100 GLD claim bond',
+          );
+        }
+        throw err;
+      }
+
+      const reason = err instanceof Error ? err.message : String(err);
+      return runVerifyFallback(reason.slice(0, 240));
     }
     throw err;
   }

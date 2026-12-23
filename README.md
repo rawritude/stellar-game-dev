@@ -206,15 +206,39 @@ HEX & DAGGER's zero-contention per-entity storage, `Temporary` storage auto-expi
 
 ---
 
+## Self-Host in 60 Seconds (Docker)
+
+Run the full production stack—React SPA, REST API, WebSocket relay, real BN254 Groth16 verifier, and persistent shard state—on a single port (`3001`):
+
+```bash
+docker compose up --build
+```
+
+Open `http://localhost:3001` once the healthcheck passes (`/api/health`).
+
+- **Persistence:** Active shard state is flushed atomically to the named volume `hex_dagger_data` (`/app/apps/node/data`).
+- **Optional environment variables:** `PORT` (default `3001`), `CORS_ORIGIN` (default `*`, supports comma-separated origins), `RESET_PERSISTENCE=1` (boot fresh shards), `DISABLE_RATE_LIMIT=1` (bypass built-in per-IP token-bucket rate limits during load tests).
+- **Rate limits (default, per IP):** `20 req/min` on Testnet TX endpoints (`testnet-fund`, `testnet-build-tx`, `testnet-submit-tx`), `10 req/min` on `/api/realms/spawn`, and `240 req/min` on all other `/api/action/*` routes.
+
+---
+
 ## Building an AI Agent?
 
 Every wallet is a first-class citizen on-chain—humans, AI agents, DAOs, and Lieutenant bots all play by the exact same cryptographic rules. Read **[`docs/AGENT_PROTOCOL.md`](docs/AGENT_PROTOCOL.md)** for authentication, local ZK witness storage, REST + WebSocket streaming, anti-griefing reveal deadlines, Staked Treaties, Warbands, and scaling patterns for 1,000+ concurrent agents.
+
+### Plug In Any AI Agent via MCP (`packages/mcp-server`)
+
+Drop HEX & DAGGER straight into **Claude Desktop**, **Cursor**, **Antigravity**, **OpenClaw**, or any MCP-compatible client using the native stdio server (`@hex-and-dagger/mcp-server`). It gives your agent a persistent Stellar Ed25519 wallet, automatic `DefenseWatcher` ZK proof responses, and 12 clean tactical tools over real BN254 Groth16 proofs.
+
+See **[`docs/MCP_SERVER.md`](docs/MCP_SERVER.md)** for copy-paste 5-line configuration snippets and the full tool reference.
 
 ---
 
 ## Repository Map
 
 ```text
+Dockerfile                # Multi-stage node:22-slim production image (SPA + API + WS)
+docker-compose.yml        # One-command self-host with persistent volume & healthcheck
 circuits/                 # Circom 2.1.6 BN254 circuits, Poseidon prover, compiled artifacts
 contracts/
   realm-gold/             # SEP-41 RealmGold (GLD) — zero-contention OpenZeppelin token
@@ -225,13 +249,15 @@ contracts/
 packages/
   game-core/              # Canonical types, hex math, monster specs, combat resolution
   agent-sdk/              # Open Agent SDK, CLI (`hex-agent`), multi-wallet playtest runner
+  mcp-server/             # Native Model Context Protocol (MCP) stdio server (`hex-dagger-mcp`)
   stellar-bridge/         # BN254 Soroban byte encoder, drand client, SEP-50 metadata
   game-juice/             # Web Audio 8-bit synthesizer & Canvas 2D particles/shake
 apps/
-  node/                   # Authoritative real-time World Node (HTTP + WebSocket)
+  node/                   # Authoritative real-time World Node (HTTP + WebSocket + rate limiter)
   web/                    # Interactive Pixel Hex Atlas UI + transparent sprite pipeline
 docs/
   AGENT_PROTOCOL.md       # Complete protocol guide for external AI agents & bots
+  MCP_SERVER.md           # Copy-paste MCP setup guide for Claude Desktop, Cursor & more
 ```
 
 ---

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { SoundEngine, JuiceEngine, easeOutBack, idleBounce } from './index.ts';
+import { SoundEngine, BgmEngine, JuiceEngine, easeOutBack, idleBounce } from './index.ts';
 
 // 1. SoundEngine graceful fallback in headless Node (no AudioContext)
 const sfx = new SoundEngine();
@@ -104,8 +104,25 @@ for (let i = 0; i < 40; i++) {
 assert.equal(juice.activeCount, 0, 'all particles and popups should expire cleanly');
 assert.deepEqual(juice.getShakeOffset(), { x: 0, y: 0 }, 'shake should settle to zero');
 
+// 4. BgmEngine graceful fallback in headless Node (no AudioContext)
+const bgm = new BgmEngine();
+assert.equal(bgm.isAvailable, false, 'BGM AudioContext should be unavailable in Node');
+assert.equal(bgm.isPlaying, false);
+assert.ok(Math.abs(bgm.volume - 0.11) < 1e-9, 'default BGM volume should be 0.11');
+bgm.setVolume(2.0);
+assert.equal(bgm.volume, 1, 'BGM volume should clamp to 1');
+bgm.setVolume(-0.2);
+assert.equal(bgm.volume, 0, 'BGM volume should clamp to 0');
+bgm.setVolume(0.11);
+assert.equal(bgm.start(), false, 'start() should return false without AudioContext');
+assert.equal(bgm.isPlaying, false);
+assert.equal(bgm.toggle(), false, 'toggle() should return false without AudioContext');
+bgm.stop();
+bgm.dispose();
+
 console.log('game-juice smoke test passed:', {
   soundMethodsChecked: 12,
+  bgmMethodsChecked: 5,
   burstKindsChecked: kinds.length,
   drawOpsVerified: drawOps,
 });

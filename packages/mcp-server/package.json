@@ -1,0 +1,26 @@
+{
+  "name": "@hex-and-dagger/mcp-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Model Context Protocol (MCP) server for HEX & DAGGER — plug any AI agent into a live Realm with real Stellar Ed25519 wallets and BN254 Groth16 ZK proofs",
+  "bin": {
+    "hex-dagger-mcp": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test-mcp.mjs"
+  },
+  "dependencies": {
+    "@hex-and-dagger/agent-sdk": "workspace:*",
+    "@hex-and-dagger/game-core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

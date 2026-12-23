@@ -26,6 +26,7 @@ import {
   type PersistedRealmState,
   type PersistedWorldFile,
 } from './persistence.js';
+import { createRateLimiter } from './rateLimit.js';
 import {
   buildTestnetTx,
   fundTestnetAccount,
@@ -40,11 +41,48 @@ const PORT = Number(process.env.PORT) || 3001;
 const MAX_REALMS = 8;
 const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII'];
 
+function parseCorsOrigin(raw: string | undefined): string | string[] {
+  const trimmed = raw?.trim();
+  if (!trimmed || trimmed === '*') return '*';
+  const origins = trimmed
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (origins.length === 0) return '*';
+  return origins.length === 1 ? origins[0] : origins;
+}
+
+const CORS_ORIGIN = parseCorsOrigin(process.env.CORS_ORIGIN);
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+const spawnRealmLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 10,
+  label: 'realm spawn',
+});
+
+const testnetTxLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 20,
+  label: 'testnet transaction',
+});
+
+const actionLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 240,
+  label: 'action',
+});
+
+const TESTNET_RATE_LIMITED_ACTIONS = new Set([
+  'testnet-fund',
+  'testnet-build-tx',
+  'testnet-submit-tx',
+]);
+
 const app = express();
-app.use(cors({ origin: '*' }));
+app.use(cors({ origin: CORS_ORIGIN }));
 app.use(express.json({ limit: '2mb' }));
 
 const server = http.createServer(app);
@@ -607,6 +645,7 @@ app.get('/api/realms', (_req, res) => {
 
 app.post(
   '/api/realms/spawn',
+  spawnRealmLimiter,
   wrap(async (req) => {
     if (realms.size >= MAX_REALMS) {
       throw new ActionError(`Maximum active shards reached (${MAX_REALMS})`, 409);
@@ -830,6 +869,16 @@ app.get(
     circuits: getEncodedSorobanVkeys(),
   })),
 );
+
+// Per-IP token-bucket rate limiting (20 req/min for Testnet tx routes, 240 req/min for all other actions)
+app.use('/api/action', (req, res, next) => {
+  const actionName = req.path.replace(/^\/+/, '').split('/')[0] ?? '';
+  if (TESTNET_RATE_LIMITED_ACTIONS.has(actionName)) {
+    testnetTxLimiter(req, res, next);
+    return;
+  }
+  actionLimiter(req, res, next);
+});
 
 // Authenticated action endpoints (optional Stellar Ed25519 signature verification)
 app.use('/api/action', verifyOptionalStellarAuth);

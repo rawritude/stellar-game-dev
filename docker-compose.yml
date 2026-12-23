@@ -1,0 +1,36 @@
+services:
+  hex-and-dagger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: hex-and-dagger:latest
+    container_name: hex-and-dagger
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:${PORT:-3001}"
+    environment:
+      # Listening port for the unified SPA + REST API + WebSocket server
+      PORT: "${PORT:-3001}"
+      # Allowed CORS origin(s) — "*" or comma-separated list (e.g. "https://game.example.com")
+      CORS_ORIGIN: "${CORS_ORIGIN:-*}"
+      # Set to "1" to ignore persisted state on boot and start fresh shards
+      RESET_PERSISTENCE: "${RESET_PERSISTENCE:-0}"
+      # Optional: set to "1" to disable per-IP API rate limiting during load tests
+      # DISABLE_RATE_LIMIT: "0"
+    volumes:
+      - hex_dagger_data:/app/apps/node/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+volumes:
+  hex_dagger_data:

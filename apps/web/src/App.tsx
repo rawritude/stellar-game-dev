@@ -86,7 +86,10 @@ export function App() {
   const [anchoringProofId, setAnchoringProofId] = useState<string | null>(null);
 
   // Panel layout & onboarding Quest Strip state
-  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [leftCollapsed, setLeftCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1120 : false,
+  );
+  const [rightCollapsed, setRightCollapsed] = useState(false);
   const [questCollapsed, setQuestCollapsed] = useState(false);
   const [questDismissed, setQuestDismissed] = useState(false);
 
@@ -104,6 +107,7 @@ export function App() {
   const [provingLabel, setProvingLabel] = useState<string | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [sfxMuted, setSfxMuted] = useState(() => sound.isMuted());
+  const [bgmEnabled, setBgmEnabled] = useState(() => sound.isBgmEnabled());
   const [nowMs, setNowMs] = useState(() => Date.now());
   const toastIdRef = useRef(1);
   const registeredAddrRef = useRef<string | null>(null);
@@ -426,7 +430,7 @@ export function App() {
       }
       return wallet;
     }
-    const created = createQuickPlayWallet();
+    const created = await createQuickPlayWallet();
     setWallet(created);
     const res = await realmApi.register({
       address: created.address,
@@ -442,7 +446,7 @@ export function App() {
     sound.play('click');
     setBusy(true);
     try {
-      const created = createQuickPlayWallet();
+      const created = await createQuickPlayWallet();
       setWallet(created);
       registeredAddrRef.current = null;
       const res = await realmApi.register({
@@ -488,6 +492,10 @@ export function App() {
 
   const handleToggleMute = () => {
     setSfxMuted(sound.toggleMute());
+  };
+
+  const handleToggleBgm = () => {
+    setBgmEnabled(sound.toggleBgm());
   };
 
   const handleSelectTile = (q: number, r: number) => {
@@ -626,7 +634,7 @@ export function App() {
       const proved = await proveGarrisonCommitBrowser({
         squad: starterSquad,
         trap: starterTrap,
-        maxTotalUnits: 12,
+        maxTotalUnits: 10,
       });
 
       const res = await realmApi.claimStronghold({
@@ -1430,6 +1438,7 @@ export function App() {
         focusRequest={focusRequest}
         onBattleReport={handleBattleReport}
         leftCollapsed={leftCollapsed}
+        rightCollapsed={rightCollapsed}
         onEscapeKey={handleEscapeKey}
         onQuickRightClick={handleQuickRightClick}
       />
@@ -1441,6 +1450,8 @@ export function App() {
         wallet={wallet}
         sfxMuted={sfxMuted}
         onToggleMute={handleToggleMute}
+        bgmEnabled={bgmEnabled}
+        onToggleBgm={handleToggleBgm}
         onOpenGuide={() => {
           sound.play('click');
           setShowFieldGuide(true);
@@ -1466,7 +1477,7 @@ export function App() {
       />
 
       {/* Center Top Viewport Dock (ZERO overlap with left/right panels!) */}
-      <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''}`}>
+      <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
         {targetingFrom && (
           <div className="targeting-banner">
             <Crosshair size={17} style={{ flexShrink: 0 }} />
@@ -1568,6 +1579,7 @@ export function App() {
         onClaimBounty={handleClaimBounty}
         onAnchorProofOnChain={handleAnchorProofOnChain}
         anchoringProofId={anchoringProofId}
+        collapsed={leftCollapsed}
         onCollapsedChange={setLeftCollapsed}
       />
 
@@ -1600,6 +1612,8 @@ export function App() {
         onClaimRiftCollapse={handleClaimRiftCollapse}
         onDelveRift={handleDelveRift}
         onEquipRelic={handleEquipRelic}
+        collapsed={rightCollapsed}
+        onCollapsedChange={setRightCollapsed}
       />
 
       {/* Dismissible Tactical Battle Report Card */}
@@ -1607,6 +1621,7 @@ export function App() {
         <BattleReportCard
           report={activeBattleReport}
           leftCollapsed={leftCollapsed}
+          rightCollapsed={rightCollapsed}
           onClose={() => setActiveBattleReport(null)}
           onFocusTile={handleFocusTile}
         />

@@ -91,6 +91,7 @@ interface HexAtlasCanvasProps {
   focusRequest: { q: number; r: number; nonce: number } | null;
   onBattleReport?: (report: BattleReportPayload) => void;
   leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
   onEscapeKey?: () => void;
   onQuickRightClick?: (targetQ: number, targetR: number) => void;
 }
@@ -244,6 +245,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   focusRequest,
   onBattleReport,
   leftCollapsed = false,
+  rightCollapsed = false,
   onEscapeKey,
   onQuickRightClick,
 }) => {
@@ -666,6 +668,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     targetingFrom,
     targetingMaxRange,
     leftCollapsed,
+    rightCollapsed,
     onEscapeKey,
     onSelectTile,
   });
@@ -676,6 +679,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     targetingFrom,
     targetingMaxRange,
     leftCollapsed,
+    rightCollapsed,
     onEscapeKey,
     onSelectTile,
   };
@@ -694,7 +698,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         : rect.width >= 900
           ? 312
           : 16;
-    const rightReserve = rect.width >= 1180 ? 387 : rect.width >= 900 ? 342 : 16;
+    const rightReserve = stateRef.current.rightCollapsed
+      ? 24
+      : rect.width >= 1180
+        ? 387
+        : rect.width >= 900
+          ? 342
+          : 16;
     const topReserve = 88;
     const bottomReserve = 84;
     const availW = Math.max(300, rect.width - leftReserve - rightReserve - 16);
@@ -729,7 +739,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         : rect.width >= 900
           ? 312
           : 16;
-    const rightReserve = rect.width >= 1180 ? 387 : rect.width >= 900 ? 342 : 16;
+    const rightReserve = stateRef.current.rightCollapsed
+      ? 24
+      : rect.width >= 1180
+        ? 387
+        : rect.width >= 900
+          ? 342
+          : 16;
     const centerScreenX = rect.width >= 900 ? leftReserve + (rect.width - leftReserve - rightReserve) / 2 : rect.width / 2;
     const next = {
       x: centerScreenX - p.x * z,
@@ -771,7 +787,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         : mainRect.width >= 900
           ? 312
           : 16;
-    const rightReserve = mainRect.width >= 1180 ? 387 : mainRect.width >= 900 ? 342 : 16;
+    const rightReserve = stateRef.current.rightCollapsed
+      ? 24
+      : mainRect.width >= 1180
+        ? 387
+        : mainRect.width >= 900
+          ? 342
+          : 16;
     const centerScreenX = mainRect.width >= 900 ? leftReserve + (mainRect.width - leftReserve - rightReserve) / 2 : mainRect.width / 2;
     const z = camRef.current.zoom;
     const next = {
@@ -2510,7 +2532,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               : rect.width >= 900
                 ? 312
                 : 0;
-          const rightInset = rect.width >= 1180 ? 387 : rect.width >= 900 ? 342 : 0;
+          const rightInset = stateRef.current.rightCollapsed
+            ? 0
+            : rect.width >= 1180
+              ? 387
+              : rect.width >= 900
+                ? 342
+                : 0;
           const visLeftW = (leftInset - cam.x) / cam.zoom;
           const visRightW = (rect.width - rightInset - cam.x) / cam.zoom;
           const visTopW = (68 - cam.y) / cam.zoom;
@@ -2833,7 +2861,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         minimapCollapsed ? (
           <button
             type="button"
-            className="minimap-pill"
+            className={`minimap-pill ${rightCollapsed ? 'right-collapsed' : ''}`}
             aria-label="Expand Continent Minimap"
             title={`Expand ${snapshot.gridSize}×${snapshot.gridSize} interactive minimap`}
             onClick={() => setMinimapCollapsed(false)}
@@ -2844,7 +2872,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             <ChevronUp size={13} color="#fde047" />
           </button>
         ) : (
-          <div className="minimap-dock" aria-label="Continent Minimap">
+          <div className={`minimap-dock ${rightCollapsed ? 'right-collapsed' : ''}`} aria-label="Continent Minimap">
             <div className="minimap-header">
               <span>{snapshot.gridSize}×{snapshot.gridSize} Atlas</span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
