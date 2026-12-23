@@ -11,16 +11,26 @@ import {
   ExternalLink,
   Flame,
   Handshake,
+  Loader2,
   Radio,
   ScrollText,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Swords,
   Target,
   Trophy,
 } from 'lucide-react';
 import { shortAddress } from '../lib/wallet';
 import { verifyProofLiveBrowser } from '../lib/zkClient';
-import { realmApi, type CrownWinnerInfo, type OnChainTxReceipt } from '../lib/api';
+import {
+  realmApi,
+  type ArenaDemoAgentInfo,
+  type BattleReportPayload,
+  type ChronicleEntry,
+  type CrownWinnerInfo,
+  type OnChainTxReceipt,
+} from '../lib/api';
 import {
   BADGE_OATHBREAKER,
   BADGE_WARBAND,
@@ -28,7 +38,23 @@ import {
   getRiftSprite,
   LOOT_CHEST_SPRITE,
   RELIC_ICONS,
+  TRAP_ICONS,
 } from '../lib/sprites';
+
+function resolveChronicleTrapIcon(trapTriggered?: string | null): string | null {
+  if (!trapTriggered) return null;
+  const lower = trapTriggered.toLowerCase();
+  if (lower.includes('spike') || lower.includes('spiky') || lower.includes('pit')) {
+    return TRAP_ICONS[1] ?? null;
+  }
+  if (lower.includes('snare') || lower.includes('fizzle') || lower.includes('arcane')) {
+    return TRAP_ICONS[2] ?? null;
+  }
+  if (lower.includes('decoy') || lower.includes('banner')) {
+    return TRAP_ICONS[3] ?? null;
+  }
+  return TRAP_ICONS[1] ?? null;
+}
 
 type LeftTab = 'feed' | 'pacts' | 'crypto' | 'agent';
 type ProofCircuit = 'garrison_commit' | 'scout_response' | 'stealth_march';
@@ -127,6 +153,11 @@ interface LeftSidebarTabsProps {
     proof: Record<string, unknown>,
   ) => Promise<void>;
   anchoringProofId?: string | null;
+  battleChronicle?: ChronicleEntry[];
+  onOpenBattleReport?: (report: BattleReportPayload) => void;
+  onStartArenaDemo?: () => Promise<void>;
+  startingArenaDemo?: boolean;
+  arenaAgents?: ArenaDemoAgentInfo[];
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }
@@ -147,6 +178,11 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   onClaimBounty,
   onAnchorProofOnChain,
   anchoringProofId,
+  battleChronicle = [],
+  onOpenBattleReport,
+  onStartArenaDemo,
+  startingArenaDemo = false,
+  arenaAgents = [],
   collapsed: controlledCollapsed,
   onCollapsedChange,
 }) => {
@@ -507,6 +543,82 @@ await agent.claimStronghold(4, 4);`;
                           <span className="mono" style={{ fontSize: 11, color: '#f9a8d4' }}>
                             {Math.floor(lord.essence)}E · {deedsCount}T
                           </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Battle Chronicle — Clickable Past Battle Reports */}
+            <div className="game-card chronicle-card" style={{ padding: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 6 }}>
+                <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Swords size={13} color="#fb923c" />
+                  Battle Chronicle
+                </span>
+                <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a', fontSize: 9.5, padding: '1px 6px' }}>
+                  {battleChronicle.length}/15
+                </span>
+              </div>
+              {battleChronicle.length === 0 ? (
+                <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.35 }}>
+                  No recorded clashes on this shard yet. Launch a Stealth March or raid a Rift to log full battle reports!
+                </div>
+              ) : (
+                <div className="chronicle-list">
+                  {battleChronicle.map((entry, idx) => {
+                    const trapIcon = resolveChronicleTrapIcon(entry.trapTriggered);
+                    const outcomeLabel = entry.riftClaimed
+                      ? 'RIFT'
+                      : entry.attackerWins
+                        ? 'WIN'
+                        : 'LOSS';
+                    const outcomeClass = entry.riftClaimed
+                      ? 'rift'
+                      : entry.attackerWins
+                        ? 'win'
+                        : 'loss';
+                    return (
+                      <button
+                        type="button"
+                        key={entry.id || `${entry.targetQ}-${entry.targetR}-${entry.drandRound ?? idx}-${idx}`}
+                        className="chronicle-row"
+                        onClick={() => onOpenBattleReport?.(entry)}
+                        title={`Reopen full battle report at (${entry.targetQ},${entry.targetR})`}
+                      >
+                        <div className="chronicle-row-top">
+                          <span className="chronicle-matchup">
+                            <span style={{ color: '#fdba74' }}>{entry.attackerName}</span>
+                            <span style={{ color: '#94a3b8', fontWeight: 600 }}> vs </span>
+                            <span style={{ color: '#7dd3fc' }}>{entry.defenderName}</span>
+                          </span>
+                          <span className={`chronicle-outcome ${outcomeClass}`}>
+                            {outcomeLabel}
+                          </span>
+                        </div>
+                        <div className="chronicle-row-meta mono">
+                          <span>({entry.targetQ},{entry.targetR})</span>
+                          <span>·</span>
+                          <span>{entry.attackerPower} vs {entry.defenderPower}</span>
+                          {entry.trapTriggered && (
+                            <span className="chronicle-trap-chip" title={`Trap triggered: ${entry.trapTriggered}`}>
+                              {trapIcon ? (
+                                <img src={trapIcon} alt="Trap" className="pixel-art" style={{ width: 11, height: 11 }} />
+                              ) : (
+                                <ShieldAlert size={9} />
+                              )}
+                              <span>TRAP</span>
+                            </span>
+                          )}
+                          {entry.drandRound ? (
+                            <span style={{ marginLeft: 'auto', color: '#8279a8' }}>#{entry.drandRound}</span>
+                          ) : entry.timestamp ? (
+                            <span style={{ marginLeft: 'auto', color: '#8279a8' }}>
+                              {new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          ) : null}
                         </div>
                       </button>
                     );
@@ -1316,6 +1428,74 @@ await agent.claimStronghold(4, 4);`;
                 </div>
               </div>
             </div>
+
+            {onStartArenaDemo && (
+              <div className="arena-demo-box">
+                <button
+                  type="button"
+                  className="btn-chunky btn-orange arena-launch-btn"
+                  disabled={startingArenaDemo || busy}
+                  onClick={() => void onStartArenaDemo()}
+                >
+                  {startingArenaDemo ? (
+                    <Loader2 size={16} className="spin-slow" />
+                  ) : (
+                    <Swords size={16} />
+                  )}
+                  <span>
+                    {startingArenaDemo
+                      ? 'Spawning Live AI Agents…'
+                      : 'Launch 3 Live AI Agents'}
+                  </span>
+                </button>
+                <div style={{ fontSize: 10.5, color: '#fde68a', lineHeight: 1.35, marginTop: 6 }}>
+                  Spawns 3 real external Ed25519 wallets proving local Groth16 ZK proofs live on this shard — zero fake NPC shortcuts.
+                </div>
+
+                {arenaAgents.length > 0 && (
+                  <div className="arena-agents-list">
+                    {arenaAgents.map((agent) => {
+                      const agentTile =
+                        snapshot?.tiles.find((t) => t.owner === agent.address && t.isStronghold) ??
+                        snapshot?.tiles.find((t) => t.owner === agent.address) ??
+                        null;
+                      return (
+                        <button
+                          key={agent.address}
+                          type="button"
+                          className="arena-agent-chip"
+                          onClick={() => {
+                            if (agentTile) onFocusTile(agentTile.q, agentTile.r);
+                            else onFocusLord?.(agent.address);
+                          }}
+                          title={
+                            agentTile
+                              ? `Jump to ${agent.callsign} (${agentTile.q},${agentTile.r})`
+                              : `${agent.callsign} (${shortAddress(agent.address)}) — proving initial Keep…`
+                          }
+                        >
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: 99,
+                              background: agent.color || '#38bdf8',
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span className="font-display" style={{ fontWeight: 700, fontSize: 10.5, color: '#fff9f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {agent.callsign}
+                          </span>
+                          <span className="mono" style={{ marginLeft: 'auto', fontSize: 9, color: '#94a3b8' }}>
+                            {agentTile ? `(${agentTile.q},${agentTile.r})` : shortAddress(agent.address)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div style={{ minWidth: 0, maxWidth: '100%' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>

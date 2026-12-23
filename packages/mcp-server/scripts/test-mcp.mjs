@@ -23,6 +23,9 @@ const EXPECTED_TOOLS = [
   'launch_stealth_march',
   'delve_or_extract_rift',
   'diplomacy_and_bounties',
+  'fund_testnet_wallet',
+  'get_onchain_status',
+  'anchor_onchain_action',
 ];
 
 function parseToolJson(result, label) {
@@ -53,7 +56,7 @@ async function main() {
   try {
     await client.connect(transport);
 
-    // 1. Verify all 12 tools are exposed
+    // 1. Verify all 15 tools are exposed
     const listed = await client.listTools();
     const names = listed.tools.map((t) => t.name);
     assert.equal(names.length, EXPECTED_TOOLS.length, `Expected ${EXPECTED_TOOLS.length} tools, got ${names.length}: ${names.join(', ')}`);
@@ -93,6 +96,23 @@ async function main() {
 
     console.log(
       `[PASS] get_realm_overview(): wallet=${ov.you.address} callsign="${ov.you.callsign}" gold=${ov.you.gold} essence=${ov.you.essence} rifts=${ov.activeRifts.length} neutrals=${ov.nearbyNeutralHexes.length} rivalKeeps=${ov.rivalKeeps.length} drand=#${ov.drand.round} (${overview.byteSize} bytes)`,
+    );
+
+    // 4. Call get_onchain_status live against Stellar Testnet via World Node
+    const onchainRes = await client.callTool({ name: 'get_onchain_status', arguments: {} });
+    const onchain = parseToolJson(onchainRes, 'get_onchain_status');
+    const oc = onchain.data;
+    assert.equal(oc.ok, true, 'get_onchain_status ok !== true');
+    assert.equal(oc.network, 'testnet', 'Expected network=testnet');
+    assert.equal(oc.address, ov.you.address, 'Expected wallet address to match overview');
+    assert.equal(typeof oc.funded, 'boolean', 'Expected boolean funded flag');
+    assert.equal(typeof oc.xlmBalance, 'string', 'Expected string xlmBalance');
+    assert.ok(Array.isArray(oc.onChainDeeds), 'Expected onChainDeeds array');
+    assert.ok(Array.isArray(oc.recentOnChainTxs), 'Expected recentOnChainTxs array');
+    assert.ok(typeof oc.explorerUrl === 'string' && oc.explorerUrl.includes(oc.address), 'Expected explorerUrl containing wallet address');
+
+    console.log(
+      `[PASS] get_onchain_status(): network=${oc.network} funded=${oc.funded} xlm=${oc.xlmBalance} gld=${oc.gldBalance ?? 'n/a'} deeds=${oc.onChainDeeds.length} txs=${oc.recentOnChainTxs.length} contracts=${oc.deployedContracts ? Object.keys(oc.deployedContracts).length : 0} (${onchain.byteSize} bytes)`,
     );
     console.log('[PASS] MCP stdio smoke test completed cleanly.');
   } finally {

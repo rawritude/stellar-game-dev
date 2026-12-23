@@ -101,10 +101,55 @@ export interface OnChainTxReceipt {
   timestamp: number;
 }
 
+export type ChronicleEntry = BattleReportPayload & {
+  id?: string;
+  timestamp?: number;
+};
+
+export interface OnChainDeedInfo {
+  tokenId: number;
+  q: number;
+  r: number;
+  realmId: number;
+}
+
 export interface TestnetBalanceResponse {
   ok?: boolean;
   address: string;
+  funded?: boolean;
   xlmBalance: string;
+  gldBalance?: string;
+  nftBalance?: number;
+  onChainDeeds?: OnChainDeedInfo[];
+  explorerUrl?: string;
+  error?: string;
+  message?: string;
+}
+
+export interface TestnetMintRelicResponse {
+  ok?: boolean;
+  txHash: string;
+  ledger: number;
+  tokenId: number;
+  contractId: string;
+  explorerUrl: string;
+  snapshot?: RealmSnapshot;
+  error?: string;
+  message?: string;
+}
+
+export interface ArenaDemoAgentInfo {
+  callsign: string;
+  address: string;
+  color: string;
+}
+
+export interface ArenaDemoResponse {
+  ok?: boolean;
+  started?: boolean;
+  alreadyRunning?: boolean;
+  realmId: number;
+  agents?: ArenaDemoAgentInfo[];
   error?: string;
   message?: string;
 }
@@ -508,11 +553,25 @@ export const realmApi = {
   verifyOnTestnet: (payload: { proofId: string; realmId?: number }) =>
     postAction('/api/action/verify-on-testnet', payload, 20000) as Promise<VerifyOnTestnetResponse>,
 
-  testnetBalance: (payload: { address: string }) =>
-    postAction('/api/action/testnet-balance', payload, 15000) as unknown as Promise<TestnetBalanceResponse>,
+  testnetBalance: (payload: {
+    address: string;
+    realmId?: number;
+    ownedCoords?: Array<{ q: number; r: number }>;
+  }) => postAction('/api/action/testnet-balance', payload, 20000) as unknown as Promise<TestnetBalanceResponse>,
 
   testnetFund: (payload: { address: string }) =>
     postAction('/api/action/testnet-fund', payload, 25000) as unknown as Promise<TestnetFundResponse>,
+
+  testnetMintRelic: (payload: {
+    address: string;
+    relicKind: string;
+    name: string;
+    bonusDesc: string;
+    realmId?: number;
+  }) => postAction('/api/action/testnet-mint-relic', payload, 35000) as unknown as Promise<TestnetMintRelicResponse>,
+
+  startArenaDemo: (payload: { realmId?: number; agentCount?: number }) =>
+    postAction('/api/action/arena-demo', payload, 15000) as unknown as Promise<ArenaDemoResponse>,
 
   testnetBuildTx: (payload: {
     action:

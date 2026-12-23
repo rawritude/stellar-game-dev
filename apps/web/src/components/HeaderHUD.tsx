@@ -1,10 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { CataclysmEvent, LordProfile, RealmSnapshot } from '@hex-and-dagger/game-core';
 import {
+  RELIC_CATALOG,
+  type CataclysmEvent,
+  type LordProfile,
+  type RealmSnapshot,
+  type RelicNFT,
+} from '@hex-and-dagger/game-core';
+import {
+  Check,
   ChevronDown,
+  ChevronRight,
   Coins,
+  Copy,
   Droplets,
   ExternalLink,
+  Eye,
+  EyeOff,
   Globe,
   HelpCircle,
   Info,
@@ -14,8 +25,10 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   Trophy,
+  Upload,
   Users,
   Volume2,
   VolumeX,
@@ -23,13 +36,38 @@ import {
   Zap,
 } from 'lucide-react';
 import { hasFreighterExtension, shortAddress, type WalletIdentity } from '../lib/wallet';
-import { CATACLYSM_ICONS, EMBLEM_SPRITE } from '../lib/sprites';
-import type { RealmSummary } from '../lib/api';
+import { CATACLYSM_ICONS, EMBLEM_SPRITE, LOOT_CHEST_SPRITE, RELIC_ICONS } from '../lib/sprites';
+import type { OnChainDeedInfo, RealmSummary } from '../lib/api';
+
+const DEFAULT_REALM_ASSETS_TESTNET = 'CDAJ76EJB2N6L4SMHR5KRBXVY2Q7WL5WW4CSPMJU66MCQBTYB2KGKDI7';
+
+function getRelicRarity(relic: { kind: RelicNFT['kind']; powerBonusBps: number }): {
+  label: 'Legendary' | 'Epic' | 'Rare';
+  bg: string;
+  color: string;
+  border: string;
+} {
+  if (relic.kind === 'crown_of_shards' || relic.powerBonusBps >= 1800) {
+    return { label: 'Legendary', bg: '#78350f', color: '#fef08a', border: '#fbbf24' };
+  }
+  if (relic.kind === 'rift_dagger' || relic.kind === 'siege_horn' || relic.powerBonusBps >= 1500) {
+    return { label: 'Epic', bg: '#581c87', color: '#e9d5ff', border: '#c084fc' };
+  }
+  return { label: 'Rare', bg: '#0c4a6e', color: '#bae6fd', border: '#38bdf8' };
+}
 
 type ExtendedLordProfile = LordProfile & {
   upkeepPerMin?: number;
   grossYieldPerMin?: number;
   netIncomePerMin?: number;
+};
+
+type ExtendedSnapshotForContracts = RealmSnapshot & {
+  deployedContracts?: {
+    contracts?: {
+      realm_assets?: string;
+    };
+  } | null;
 };
 
 interface HeaderHUDProps {
@@ -43,6 +81,7 @@ interface HeaderHUDProps {
   onOpenGuide?: () => void;
   onQuickPlay: () => void;
   onConnectFreighter: () => void;
+  onImportSecret: (secret: string) => Promise<void>;
   onHarvestAll: () => void;
   onOpenWalletMenu?: () => void;
   realms: RealmSummary[];
@@ -54,10 +93,16 @@ interface HeaderHUDProps {
   onChainMode: boolean;
   onToggleOnChainMode: () => void;
   testnetXlmBalance: string | null;
+  testnetGldBalance?: string | null;
+  testnetNftBalance?: number | null;
+  testnetOnChainDeeds?: OnChainDeedInfo[];
   testnetBalanceLoading: boolean;
   fundingTestnet: boolean;
   onFundTestnet: () => void;
   onRefreshTestnetBalance: () => void;
+  selectedCoord?: { q: number; r: number } | null;
+  onEquipRelic?: (q: number, r: number, tokenId: number) => Promise<void>;
+  onFocusTile?: (q: number, r: number) => void;
   nowMs?: number;
   busy?: boolean;
 }
@@ -86,6 +131,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   onOpenGuide,
   onQuickPlay,
   onConnectFreighter,
+  onImportSecret,
   onHarvestAll,
   realms,
   activeRealmId,
@@ -96,25 +142,44 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   onChainMode,
   onToggleOnChainMode,
   testnetXlmBalance,
+  testnetGldBalance = null,
+  testnetNftBalance = null,
+  testnetOnChainDeeds = [],
   testnetBalanceLoading,
   fundingTestnet,
   onFundTestnet,
   onRefreshTestnetBalance,
+  selectedCoord = null,
+  onEquipRelic,
+  onFocusTile,
   nowMs,
   busy,
 }) => {
   const [showWalletPop, setShowWalletPop] = useState(false);
   const [showShardPop, setShowShardPop] = useState(false);
+  const [showRelicVault, setShowRelicVault] = useState(false);
   const [showUpkeepHover, setShowUpkeepHover] = useState(false);
   const [showUpkeepPinned, setShowUpkeepPinned] = useState(false);
   const [spawnHighStakes, setSpawnHighStakes] = useState(false);
   const [spawningShard, setSpawningShard] = useState(false);
+
+  // Backup / Import S... key UI state
+  const [showKeySection, setShowKeySection] = useState(false);
+  const [revealSecret, setRevealSecret] = useState(false);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [copiedPub, setCopiedPub] = useState(false);
+  const [importInput, setImportInput] = useState('');
+  const [showImportSecret, setShowImportSecret] = useState(false);
+  const [importingKey, setImportingKey] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+
   const shardPopRef = useRef<HTMLDivElement | null>(null);
   const walletPopRef = useRef<HTMLDivElement | null>(null);
+  const relicVaultRef = useRef<HTMLDivElement | null>(null);
   const upkeepRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!showShardPop && !showWalletPop && !showUpkeepPinned) return;
+    if (!showShardPop && !showWalletPop && !showRelicVault && !showUpkeepPinned) return;
     const onDocDown = (e: MouseEvent) => {
       if (shardPopRef.current && !shardPopRef.current.contains(e.target as Node)) {
         setShowShardPop(false);
@@ -122,13 +187,36 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
       if (walletPopRef.current && !walletPopRef.current.contains(e.target as Node)) {
         setShowWalletPop(false);
       }
+      if (relicVaultRef.current && !relicVaultRef.current.contains(e.target as Node)) {
+        setShowRelicVault(false);
+      }
       if (upkeepRef.current && !upkeepRef.current.contains(e.target as Node)) {
         setShowUpkeepPinned(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowShardPop(false);
+        setShowWalletPop(false);
+        setShowRelicVault(false);
+        setShowUpkeepPinned(false);
+      }
+    };
     window.addEventListener('mousedown', onDocDown);
-    return () => window.removeEventListener('mousedown', onDocDown);
-  }, [showShardPop, showWalletPop, showUpkeepPinned]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onDocDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showShardPop, showWalletPop, showRelicVault, showUpkeepPinned]);
+
+  // Reset secret reveal whenever popover closes or wallet changes
+  useEffect(() => {
+    if (!showWalletPop) {
+      setRevealSecret(false);
+      setImportError(null);
+    }
+  }, [showWalletPop, wallet?.address]);
 
   const me = (wallet && snapshot ? snapshot.lords[wallet.address] : null) as ExtendedLordProfile | null;
   const myTiles = useMemo(
@@ -136,10 +224,39 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
     [wallet, snapshot],
   );
   const myDeeds = myTiles.length;
-  const myRelics = useMemo(
-    () => (wallet && snapshot ? snapshot.relics.filter((r) => r.owner === wallet.address).length : 0),
+  const myRelicsList = useMemo(
+    () => (wallet && snapshot ? snapshot.relics.filter((r) => r.owner === wallet.address) : []),
     [wallet, snapshot],
   );
+  const myRelics = myRelicsList.length;
+
+  const targetKeepTile = useMemo(() => {
+    if (myTiles.length === 0) return null;
+    if (selectedCoord) {
+      const match = myTiles.find((t) => t.q === selectedCoord.q && t.r === selectedCoord.r);
+      if (match) return match;
+    }
+    return myTiles.find((t) => t.isStronghold) ?? myTiles[0];
+  }, [myTiles, selectedCoord]);
+
+  const realmAssetsContractId =
+    (snapshot as ExtendedSnapshotForContracts | null)?.deployedContracts?.contracts?.realm_assets ||
+    DEFAULT_REALM_ASSETS_TESTNET;
+
+  const handleImportSubmit = async () => {
+    setImportError(null);
+    setImportingKey(true);
+    try {
+      await onImportSecret(importInput);
+      setImportInput('');
+      setShowKeySection(false);
+      setRevealSecret(false);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Invalid secret key');
+    } finally {
+      setImportingKey(false);
+    }
+  };
 
   // Estimate accrued harvestable RealmGold across owned tiles so +Collect appears cleanly
   const { accruedGold, grossYieldPerMin, upkeepPerMin, netIncomePerMin } = useMemo(() => {
@@ -442,15 +559,178 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           )}
         </div>
 
-        {/* Pill 3: Unified Assets Pill (Deeds + Relics) */}
-        <div className="stat-pill" title="Owned SEP-50 Land Deeds & Relic NFTs">
-          <MapPin size={13} color="#2dd4bf" />
-          <span style={{ color: '#5eead4' }}>{myDeeds}</span>
-          <span className="label">{myDeeds === 1 ? 'Deed' : 'Deeds'}</span>
-          <span className="pill-sep">·</span>
-          <Trophy size={12} color="#c084fc" />
-          <span style={{ color: '#d8b4fe' }}>{myRelics}</span>
-          <span className="label">{myRelics === 1 ? 'Relic' : 'Relics'}</span>
+        {/* Pill 3: Unified Assets Pill (Deeds + clickable Relic Vault trigger) */}
+        <div ref={relicVaultRef} style={{ position: 'relative' }}>
+          <div className="stat-pill" title="Owned SEP-50 Land Deeds & Relic NFTs">
+            <MapPin size={13} color="#2dd4bf" />
+            <span style={{ color: '#5eead4' }}>{myDeeds}</span>
+            <span className="label">{myDeeds === 1 ? 'Deed' : 'Deeds'}</span>
+            <span className="pill-sep">·</span>
+            <button
+              type="button"
+              className={`relics-pill-trigger ${showRelicVault ? 'active' : ''}`}
+              onClick={() => {
+                setShowRelicVault((v) => !v);
+                setShowShardPop(false);
+                setShowWalletPop(false);
+              }}
+              title="Open Relic Vault & Loadout Popover"
+              aria-expanded={showRelicVault}
+            >
+              <Trophy size={12} color="#c084fc" />
+              <span style={{ color: '#d8b4fe' }}>{myRelics}</span>
+              <span className="label">{myRelics === 1 ? 'Relic' : 'Relics'}</span>
+              <ChevronDown size={10} color="#c4b5fd" />
+            </button>
+          </div>
+
+          {showRelicVault && (
+            <div className="game-panel relic-vault-popover" role="dialog" aria-label="Relic Vault">
+              <div className="relic-vault-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                  <img
+                    src={LOOT_CHEST_SPRITE}
+                    alt="Relic Vault"
+                    className="pixel-art"
+                    style={{ width: 26, height: 26, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
+                  />
+                  <div style={{ minWidth: 0 }}>
+                    <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fef08a', lineHeight: 1.1 }}>
+                      Relic Vault ({myRelics})
+                    </div>
+                    <div style={{ fontSize: 9.5, color: '#c4b5fd' }}>
+                      {targetKeepTile
+                        ? `Equip target: Keep (${targetKeepTile.q},${targetKeepTile.r})`
+                        : 'Claim a Keep to equip SEP-50 Relics'}
+                    </div>
+                  </div>
+                </div>
+                <span className="badge" style={{ background: '#581c87', color: '#e9d5ff', fontSize: 9.5, padding: '1px 6px' }}>
+                  SEP-50
+                </span>
+              </div>
+
+              {myRelicsList.length > 0 ? (
+                <div className="relic-vault-list">
+                  {myRelicsList.map((rel) => {
+                    const rarity = getRelicRarity(rel);
+                    const equippedTile = snapshot?.tiles.find((t) => t.equippedRelicId === rel.tokenId) ?? null;
+                    const isEquippedOnTarget = Boolean(
+                      targetKeepTile && targetKeepTile.equippedRelicId === rel.tokenId,
+                    );
+                    const isEmpowered = /empowered/i.test(rel.bonusText);
+                    return (
+                      <div key={rel.tokenId} className={`relic-vault-item ${isEquippedOnTarget ? 'equipped' : ''}`}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                          <div className="relic-vault-sprite-box" style={{ borderColor: rarity.border }}>
+                            <img src={RELIC_ICONS[rel.kind]} alt={rel.name} className="relic-icon" />
+                          </div>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                              <span className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fff9f0' }}>
+                                {rel.name}
+                              </span>
+                              <span className="mono" style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                                #{rel.tokenId}
+                              </span>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: 3, flexWrap: 'wrap' }}>
+                              <span
+                                className="badge"
+                                style={{
+                                  background: rarity.bg,
+                                  color: rarity.color,
+                                  borderColor: rarity.border,
+                                  fontSize: 8.5,
+                                  padding: '0 5px',
+                                }}
+                              >
+                                {rarity.label}
+                              </span>
+                              {isEmpowered && (
+                                <span
+                                  className="badge"
+                                  style={{
+                                    background: '#9d174d',
+                                    color: '#fbcfe8',
+                                    borderColor: '#f472b6',
+                                    fontSize: 8.5,
+                                    padding: '0 5px',
+                                  }}
+                                >
+                                  Empowered
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: '#d8b4fe', marginTop: 3, lineHeight: 1.25 }}>
+                              {rel.bonusText}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="relic-vault-actions">
+                          {equippedTile ? (
+                            <button
+                              type="button"
+                              className="relic-equipped-chip"
+                              onClick={() => {
+                                onFocusTile?.(equippedTile.q, equippedTile.r);
+                                setShowRelicVault(false);
+                              }}
+                              title={`Jump to Keep (${equippedTile.q},${equippedTile.r})`}
+                            >
+                              <ShieldCheck size={10} color="#5eead4" />
+                              <span>Equipped on ({equippedTile.q},{equippedTile.r})</span>
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: 9.5, color: '#94a3b8' }}>In Vault (unequipped)</span>
+                          )}
+
+                          {targetKeepTile && onEquipRelic && (
+                            <button
+                              type="button"
+                              className={`btn-chunky btn-sm ${isEquippedOnTarget ? 'btn-mint' : 'btn-gold'}`}
+                              style={{ padding: '3px 8px', fontSize: 10 }}
+                              disabled={busy || isEquippedOnTarget}
+                              onClick={() => {
+                                void onEquipRelic(targetKeepTile.q, targetKeepTile.r, rel.tokenId);
+                              }}
+                            >
+                              {isEquippedOnTarget
+                                ? 'Active Here'
+                                : `Equip (${targetKeepTile.q},${targetKeepTile.r})`}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                  <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.35 }}>
+                    No Relics yet — raid a Rift and hit <b>Extract Loot Chest</b> to earn SEP-50 Relics!
+                  </div>
+                  <div className="relic-vault-pool-grid">
+                    {RELIC_CATALOG.map((cat) => {
+                      const rarity = getRelicRarity(cat);
+                      return (
+                        <div key={cat.kind} className="relic-vault-pool-card">
+                          <img src={RELIC_ICONS[cat.kind]} alt={cat.name} className="relic-icon" style={{ width: 24, height: 24 }} />
+                          <div style={{ minWidth: 0 }}>
+                            <div className="font-display" style={{ fontSize: 10.5, fontWeight: 700, color: rarity.color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {cat.name}
+                            </div>
+                            <div style={{ fontSize: 9, color: '#cbd5e1', lineHeight: 1.2 }}>{cat.bonusText}</div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name) */}
@@ -543,7 +823,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               style={{ padding: '5px 8px' }}
               onClick={onConnectFreighter}
               disabled={busy}
-              title={freighterAvailable ? 'Connect Freighter Stellar Wallet' : 'Install Freighter or use Quick Play'}
+              title={freighterAvailable ? 'Connect Freighter or Varial Wallet' : 'Install Freighter/Varial or use Quick Play'}
             >
               <Wallet size={13} />
             </button>
@@ -556,6 +836,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 const opening = !showWalletPop;
                 setShowWalletPop(opening);
                 setShowShardPop(false);
+                setShowRelicVault(false);
                 if (opening) onRefreshTestnetBalance();
               }}
               style={{ borderColor: onChainMode ? '#22d3ee' : wallet.color }}
@@ -581,23 +862,25 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   position: 'absolute',
                   right: 0,
                   top: 'calc(100% + 8px)',
-                  width: 296,
+                  width: 312,
+                  maxHeight: '78vh',
+                  overflowY: 'auto',
                   padding: 12,
                   zIndex: 60,
                   whiteSpace: 'normal',
                 }}
               >
                 <div style={{ fontSize: 11, color: '#b8b0d8', fontWeight: 700, textTransform: 'uppercase' }}>
-                  Stellar {wallet.mode === 'freighter' ? 'Freighter' : 'Ed25519 Quick Play'} Wallet
+                  Stellar {wallet.mode === 'freighter' ? 'Freighter / Varial' : 'Ed25519 Quick Play'} Wallet
                 </div>
                 <div
                   className="mono"
                   style={{
                     marginTop: 6,
-                    fontSize: 10.5,
+                    fontSize: 10,
                     wordBreak: 'break-all',
                     background: 'rgba(10,7,24,0.75)',
-                    padding: 8,
+                    padding: 7,
                     borderRadius: 8,
                     color: '#5eead4',
                   }}
@@ -605,7 +888,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   {wallet.address}
                 </div>
 
-                {/* Wave 8: On-Chain Stellar Testnet Mode + Balance + 1-Click Friendbot */}
+                {/* On-Chain Stellar Testnet Mode + XLM/GLD Balances + SEP-50 Deeds Shelf */}
                 <div className={`onchain-panel ${onChainMode ? 'active' : ''}`}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <div style={{ minWidth: 0 }}>
@@ -614,7 +897,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         <span>On-Chain Testnet Mode</span>
                       </div>
                       <div style={{ fontSize: 9.5, color: '#94a3b8', marginTop: 1 }}>
-                        Auto-anchor ZK proofs &amp; Keeps live
+                        Auto-anchor ZK proofs, Keeps &amp; Relics
                       </div>
                     </div>
                     <button
@@ -629,23 +912,39 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     </button>
                   </div>
 
+                  {/* Side-by-side Testnet XLM & SEP-41 GLD balance */}
                   <div className="onchain-balance-row">
-                    <span style={{ fontSize: 10.5, color: '#cbd5e1' }}>Testnet XLM:</span>
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      <span className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: testnetXlmBalance && Number(testnetXlmBalance) > 0 ? '#67e8f9' : '#fde68a' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+                      <span style={{ fontSize: 9, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                        Testnet XLM · SEP-41 GLD
+                      </span>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: testnetXlmBalance && Number(testnetXlmBalance) > 0 ? '#67e8f9' : '#fde68a',
+                        }}
+                      >
                         {testnetBalanceLoading
-                          ? 'Loading…'
+                          ? 'Loading balances…'
                           : testnetXlmBalance !== null
-                            ? `${Number(testnetXlmBalance).toLocaleString(undefined, { maximumFractionDigits: 2 })} XLM`
+                            ? `${Number(testnetXlmBalance).toLocaleString(undefined, { maximumFractionDigits: 2 })} XLM · ${
+                                testnetGldBalance !== null
+                                  ? `${Number(testnetGldBalance).toLocaleString(undefined, { maximumFractionDigits: 1 })} GLD`
+                                  : '— GLD'
+                              }`
                             : 'Not funded'}
                       </span>
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                       <button
                         type="button"
                         className="onchain-mini-icon-btn"
                         disabled={testnetBalanceLoading}
                         onClick={onRefreshTestnetBalance}
-                        title="Refresh Testnet XLM balance"
-                        aria-label="Refresh Testnet XLM balance"
+                        title="Refresh Testnet XLM, GLD & SEP-50 NFT balances"
+                        aria-label="Refresh Testnet balances"
                       >
                         <RefreshCw size={10} className={testnetBalanceLoading ? 'spin-slow' : ''} />
                       </button>
@@ -662,6 +961,52 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     </div>
                   </div>
 
+                  {/* Verified On-Chain SEP-50 Deeds Shelf */}
+                  <div className="onchain-nft-shelf">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                      <span style={{ fontSize: 9.5, fontWeight: 700, color: '#99f6e4', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <ShieldCheck size={11} color="#2dd4bf" />
+                        On-Chain SEP-50 Deeds
+                      </span>
+                      <a
+                        href={`https://stellar.expert/explorer/testnet/contract/${realmAssetsContractId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="mono testnet-contract-link"
+                        style={{ fontSize: 9 }}
+                        title="Inspect realm_assets SEP-50 NFT contract on Stellar Expert"
+                      >
+                        <span>
+                          {testnetNftBalance !== null ? `${testnetNftBalance} NFT${testnetNftBalance === 1 ? '' : 's'}` : `${testnetOnChainDeeds.length} verified`}
+                        </span>
+                        <ExternalLink size={9} />
+                      </a>
+                    </div>
+                    {testnetOnChainDeeds.length > 0 ? (
+                      <div className="onchain-deeds-badges">
+                        {testnetOnChainDeeds.map((deed) => (
+                          <a
+                            key={`${deed.realmId}-${deed.tokenId}`}
+                            href={`https://stellar.expert/explorer/testnet/contract/${realmAssetsContractId}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="onchain-deed-chip mono"
+                            title={`Verified SEP-50 Deed #${deed.tokenId} at (${deed.q},${deed.r}) on Shard ${deed.realmId}`}
+                          >
+                            <span>Deed #{deed.tokenId} ({deed.q},{deed.r})</span>
+                            <ExternalLink size={8.5} />
+                          </a>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                        {testnetBalanceLoading
+                          ? 'Checking realm_assets owner_of…'
+                          : 'No verified Testnet Deeds on this shard yet. Fund & enable On-Chain Mode to mint!'}
+                      </div>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     className="btn-chunky btn-sky btn-sm"
@@ -676,16 +1021,137 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   </button>
                 </div>
 
+                {/* Collapsible Backup / Import Key (S...) Section */}
+                <div className="key-vault-section">
+                  <button
+                    type="button"
+                    className="key-vault-toggle"
+                    onClick={() => {
+                      setShowKeySection((v) => !v);
+                      setImportError(null);
+                    }}
+                    aria-expanded={showKeySection}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <KeyRound size={12} color="#fde047" />
+                      <span>Backup / Import Key (S...)</span>
+                    </span>
+                    <ChevronRight
+                      size={13}
+                      style={{
+                        transform: showKeySection ? 'rotate(90deg)' : 'rotate(0deg)',
+                        transition: 'transform 140ms ease',
+                      }}
+                    />
+                  </button>
+
+                  {showKeySection && (
+                    <div className="key-vault-body">
+                      {wallet.secret && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                            <span style={{ fontSize: 9.5, fontWeight: 700, color: '#fde68a' }}>
+                              Local Secret Key (Backup)
+                            </span>
+                            <span style={{ fontSize: 8.5, color: '#fda4af' }}>
+                              Testnet only
+                            </span>
+                          </div>
+                          <div className="key-secret-row">
+                            <span className="mono key-secret-value">
+                              {revealSecret ? wallet.secret : '••••••••••••••••••••••••••••'}
+                            </span>
+                            <button
+                              type="button"
+                              className="onchain-mini-icon-btn"
+                              onClick={() => setRevealSecret((v) => !v)}
+                              title={revealSecret ? 'Hide secret key' : 'Reveal secret key'}
+                              aria-label={revealSecret ? 'Hide secret key' : 'Reveal secret key'}
+                            >
+                              {revealSecret ? <EyeOff size={10} /> : <Eye size={10} />}
+                            </button>
+                            <button
+                              type="button"
+                              className="onchain-mini-icon-btn"
+                              onClick={() => {
+                                if (!wallet.secret) return;
+                                void navigator.clipboard?.writeText(wallet.secret);
+                                setCopiedSecret(true);
+                                window.setTimeout(() => setCopiedSecret(false), 1600);
+                              }}
+                              title="Copy S... secret key"
+                              aria-label="Copy secret key"
+                            >
+                              {copiedSecret ? <Check size={10} color="#6ee7b7" /> : <Copy size={10} />}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                        <span style={{ fontSize: 9.5, fontWeight: 700, color: '#cbd5e1' }}>
+                          Import S... Secret
+                        </span>
+                        <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                          <input
+                            type={showImportSecret ? 'text' : 'password'}
+                            className="game-input mono"
+                            style={{ fontSize: 10, padding: '5px 7px' }}
+                            placeholder="SB... (56-char Testnet seed)"
+                            value={importInput}
+                            onChange={(e) => {
+                              setImportInput(e.target.value);
+                              if (importError) setImportError(null);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && importInput.trim()) {
+                                void handleImportSubmit();
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="onchain-mini-icon-btn"
+                            style={{ width: 26, height: 26 }}
+                            onClick={() => setShowImportSecret((v) => !v)}
+                            title={showImportSecret ? 'Mask input' : 'Show input'}
+                            aria-label={showImportSecret ? 'Mask input' : 'Show input'}
+                          >
+                            {showImportSecret ? <EyeOff size={11} /> : <Eye size={11} />}
+                          </button>
+                        </div>
+                        {importError && (
+                          <div style={{ fontSize: 9.5, color: '#fda4af', lineHeight: 1.3 }}>
+                            {importError}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-chunky btn-gold btn-sm"
+                          style={{ width: '100%', fontSize: 10.5, padding: '4px 8px' }}
+                          disabled={importingKey || busy || !importInput.trim()}
+                          onClick={() => void handleImportSubmit()}
+                        >
+                          <Upload size={11} />
+                          {importingKey ? 'Importing…' : 'Import & Switch Lord'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div style={{ display: 'flex', gap: 6, marginTop: 9 }}>
                   <button
                     className="btn-chunky btn-mint btn-sm"
                     style={{ flex: 1 }}
                     onClick={() => {
                       void navigator.clipboard?.writeText(wallet.address);
-                      setShowWalletPop(false);
+                      setCopiedPub(true);
+                      window.setTimeout(() => setCopiedPub(false), 1400);
                     }}
                   >
-                    Copy G...
+                    {copiedPub ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedPub ? 'Copied G...' : 'Copy G...'}
                   </button>
                   <button
                     className="btn-chunky btn-gold btn-sm"
@@ -706,7 +1172,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     onConnectFreighter();
                   }}
                 >
-                  <Wallet size={13} /> Connect Freighter
+                  <Wallet size={13} /> Connect Freighter / Varial
                 </button>
               </div>
             )}

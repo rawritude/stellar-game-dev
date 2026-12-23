@@ -8,6 +8,7 @@ import {
   type RiftDungeon,
   type Squad,
   type TileState,
+  type UnitKey,
 } from '@hex-and-dagger/game-core';
 import { JuiceEngine, idleBounce } from '@hex-and-dagger/game-juice';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
@@ -234,6 +235,205 @@ function classifyTargetTile(
   return 'conquer';
 }
 
+const MARCH_UNIT_ORDER: ReadonlyArray<UnitKey> = ['vanguard', 'ranger', 'arcanist', 'raider'];
+
+/**
+ * Pick 1–3 chunky pixel critter sprites to march together across the hex map.
+ * Uses known squad composition when available; otherwise derives a deterministic
+ * playful mix from the march ID (used strictly for own/ally marches where exact
+ * composition is hidden across tabs, never for rival secret stealth marches).
+ */
+function getMarchSquadUnits(
+  squad: Squad | null,
+  seed: string,
+  countHint: number,
+): UnitKey[] {
+  if (squad) {
+    const total = totalSquadUnits(squad);
+    const targetLen = total <= 1 ? 1 : total <= 4 ? 2 : 3;
+    const ranked = MARCH_UNIT_ORDER
+      .filter((k) => squad[k] > 0)
+      .sort((a, b) => squad[b] - squad[a]);
+    if (ranked.length === 0) {
+      return [hashToUnitKey(seed)];
+    }
+    const result: UnitKey[] = [];
+    for (let i = 0; i < Math.min(targetLen, ranked.length); i++) {
+      result.push(ranked[i]);
+    }
+    let fillIdx = 0;
+    while (result.length < targetLen) {
+      result.push(ranked[fillIdx % ranked.length]);
+      fillIdx++;
+    }
+    return result;
+  }
+
+  const desired = countHint <= 2 ? 1 : countHint <= 5 ? 2 : 3;
+  const picks: UnitKey[] = [];
+  for (let i = 0; i < desired; i++) {
+    picks.push(hashToUnitKey(`${seed}:${i}`));
+  }
+  return picks;
+}
+
+/**
+ * Compute position and normalized tangent along a subtle parabolic lift arc
+ * between two hex centers so marching squads pop cleanly over terrain.
+ */
+function sampleMarchArc(
+  fromPt: { x: number; y: number },
+  toPt: { x: number; y: number },
+  arcHeight: number,
+  u: number,
+): { x: number; y: number; tx: number; ty: number } {
+  const x = fromPt.x + (toPt.x - fromPt.x) * u;
+  const y = fromPt.y + (toPt.y - fromPt.y) * u - 2 * (1 - u) * u * arcHeight;
+  const dx = toPt.x - fromPt.x;
+  const dy = toPt.y - fromPt.y - 2 * (1 - 2 * u) * arcHeight;
+  const len = Math.hypot(dx, dy) || 1;
+  return { x, y, tx: dx / len, ty: dy / len };
+}
+
+/**
+ * Render 3 fading tiny pixel dust puffs trailing behind hopping marching feet.
+ */
+function drawPixelDustPuffs(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  dirX: number,
+  dirY: number,
+  nowMs: number,
+  phase: number,
+  isStealth: boolean,
+) {
+  ctx.save();
+  for (let i = 0; i < 3; i++) {
+    const life = (((nowMs * 0.0036 + i * 0.33 + phase) % 1) + 1) % 1;
+    const back = 5 + life * 20;
+    const side = Math.sin(i * 2.5 + phase * 3.1) * (1.5 + life * 5);
+    const px = x - dirX * back - dirY * side;
+    const py = y - dirY * back + dirX * side - life * 8;
+    const sz = Math.max(2, Math.round(5 - life * 3));
+    ctx.globalAlpha = (1 - life) * (isStealth ? 0.65 : 0.78);
+    ctx.fillStyle = isStealth
+      ? i % 2 === 0
+        ? '#d8b4fe'
+        : '#a855f7'
+      : i % 2 === 0
+        ? '#fef3c7'
+        : '#e7d7b8';
+    ctx.fillRect(Math.round(px - sz / 2), Math.round(py - sz / 2), sz, sz);
+  }
+  ctx.restore();
+}
+
+// 12x12 chunky pixel hooded stealth silhouette ('.' empty, 'k' ink, 'd' deep cloak, 'm' mid violet, 'h' rim highlight, 's' hood shadow, 'e' glowing eyes)
+const STEALTH_HOOD_SPRITE: ReadonlyArray<string> = [
+  '.....kk.....',
+  '....khhk....',
+  '...khmmhk...',
+  '..khmddmhk..',
+  '..kmssssmk..',
+  '.khseksesmk.',
+  '.khmssssmhk.',
+  '.kdmddddmdk.',
+  '.kdmddddmdk.',
+  '..kddmmddk..',
+  '..kdk..kdk..',
+  '...k....k...',
+];
+
+/**
+ * Cheeky cloaked purple stealth critter silhouette with pulsing violet aura
+ * and orbiting '?' / sparkle pixels — preserves strict ZK Fog-of-War secrecy.
+ */
+function drawStealthCritter(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  nowMs: number,
+  phase: number,
+  headingLeft: boolean,
+) {
+  const hop = Math.abs(Math.sin(nowMs * 0.014 + phase)) * 6;
+  const tilt = Math.sin(nowMs * 0.014 + phase) * 0.08;
+  const auraPulse = 0.5 + 0.5 * Math.sin(nowMs * 0.006 + phase);
+  const blink = Math.sin(nowMs * 0.002 + phase * 1.7) > 0.96;
+
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+
+  // Pulsing purple aura behind the cloaked raider
+  const auraR = size * (0.58 + auraPulse * 0.18);
+  const auraGrad = ctx.createRadialGradient(x, y - hop * 0.5, 2, x, y - hop * 0.5, auraR);
+  auraGrad.addColorStop(0, 'rgba(192, 132, 252, 0.55)');
+  auraGrad.addColorStop(0.6, 'rgba(126, 34, 206, 0.25)');
+  auraGrad.addColorStop(1, 'rgba(126, 34, 206, 0)');
+  ctx.fillStyle = auraGrad;
+  ctx.beginPath();
+  ctx.arc(x, y - hop * 0.5, auraR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Contact shadow
+  const shadowScale = Math.max(0.65, 1 - hop * 0.045);
+  ctx.fillStyle = 'rgba(12, 8, 28, 0.44)';
+  ctx.beginPath();
+  ctx.ellipse(x, y + size * 0.4, size * 0.32 * shadowScale, size * 0.12 * shadowScale, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Draw chunky pixel hooded silhouette
+  ctx.save();
+  ctx.translate(x, y - hop);
+  ctx.rotate(headingLeft ? -tilt : tilt);
+  if (headingLeft) ctx.scale(-1, 1);
+
+  const px = size / 12;
+  const half = size / 2;
+  for (let row = 0; row < STEALTH_HOOD_SPRITE.length; row++) {
+    const line = STEALTH_HOOD_SPRITE[row];
+    for (let col = 0; col < line.length; col++) {
+      const ch = line[col];
+      if (ch === '.') continue;
+      if (ch === 'k') ctx.fillStyle = '#120926';
+      else if (ch === 'd') ctx.fillStyle = '#3b0764';
+      else if (ch === 'm') ctx.fillStyle = '#6b21a8';
+      else if (ch === 'h') ctx.fillStyle = '#c084fc';
+      else if (ch === 's') ctx.fillStyle = '#090414';
+      else if (ch === 'e') ctx.fillStyle = blink ? '#3b0764' : '#fde047';
+      ctx.fillRect(-half + col * px, -half + row * px, Math.ceil(px), Math.ceil(px));
+    }
+  }
+  ctx.restore();
+
+  // Orbiting '?' glyph & violet sparkle pixels
+  const orbitT = nowMs * 0.0028 + phase;
+  for (let i = 0; i < 3; i++) {
+    const ang = orbitT + (i * Math.PI * 2) / 3;
+    const ox = x + Math.cos(ang) * (size * 0.56);
+    const oy = y - hop * 0.4 + Math.sin(ang) * (size * 0.28) - 6;
+    if (i === 0) {
+      ctx.font = '700 10px Fredoka, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#120926';
+      ctx.strokeText('?', ox, oy + 3);
+      ctx.fillStyle = '#e9d5ff';
+      ctx.fillText('?', ox, oy + 3);
+    } else {
+      const sp = i === 1 ? 3.5 : 2.5;
+      ctx.fillStyle = i === 1 ? '#fde047' : '#d8b4fe';
+      ctx.globalAlpha = 0.65 + 0.35 * Math.sin(nowMs * 0.01 + i * 2);
+      ctx.fillRect(Math.round(ox - sp / 2), Math.round(oy - sp / 2), sp, sp);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  ctx.restore();
+}
+
 export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   snapshot,
   myAddress,
@@ -275,6 +475,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     camStartX: 0,
     camStartY: 0,
   });
+  // Multi-touch pointer tracking for pinch-to-zoom & simultaneous two-finger pan
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef({
+    active: false,
+    lastDist: 0,
+    lastMidX: 0,
+    lastMidY: 0,
+  });
+  const suppressClickRef = useRef(false);
 
   const hoveredRef = useRef<{ q: number; r: number } | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{
@@ -1956,14 +2165,40 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
-      // 3) Draw Animated Stealth Marches along dashed trails with 2-frame bouncing monster sprites!
+      // 3) Draw Animated Marching Pixel Critter Squads (Advance Wars x Clash Royale) with strict ZK Fog-of-War!
       const nowClient = Date.now();
       const swordsImg = getImg(FX_SWORDS);
+      const drawFormationOffsets = (count: number, headingLeft: boolean): Array<{ ox: number; oy: number; size: number }> => {
+        const flip = headingLeft ? -1 : 1;
+        if (count <= 1) {
+          return [{ ox: 0, oy: 0, size: 30 }];
+        }
+        if (count === 2) {
+          return [
+            { ox: -10 * flip, oy: -4, size: 25 },
+            { ox: 10 * flip, oy: 4, size: 26 },
+          ];
+        }
+        // Wedge squad formation (lead critter in front!)
+        return [
+          { ox: -13 * flip, oy: -5, size: 22 },
+          { ox: -11 * flip, oy: 7, size: 23 },
+          { ox: 11 * flip, oy: 1, size: 25 },
+        ];
+      };
+
       for (const march of snap.marches) {
-        if (march.status !== 'marching' && march.status !== 'awaiting_defender_reveal') continue;
+        if (march.status === 'resolved' || march.status === 'expired') continue;
         const fromPt = axialToPixel(march.fromQ, march.fromR);
         const lord = snap.lords[march.attacker];
-        const marchColor = lord?.color || '#fb923c';
+        const isMineMarch = Boolean(myAddr && march.attacker === myAddr);
+        const isAllyMarch = Boolean(
+          !isMineMarch && myWarbandId !== null && lord?.warbandId === myWarbandId,
+        );
+        const isPubliclyRevealed = Boolean(march.revealedSquad);
+        const isCompositionKnown = isMineMarch || isAllyMarch || isPubliclyRevealed;
+        const trailColor = isCompositionKnown ? (lord?.color || '#fb923c') : '#c084fc';
+        const marchPhase = (march.fromQ * 1.3 + march.fromR * 2.1) % 6.28;
 
         // Check if destination is revealed OR locally known by current player
         let targetQ = march.revealedTargetQ;
@@ -1978,140 +2213,239 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           }
         }
 
-        const marchUnit = marchSquad
-          ? getDominantUnit(marchSquad, 'raider')
-          : hashToUnitKey(march.id);
-
-        const totalMs = Math.max(1000, march.etaAt - march.launchedAt);
-        const frac = Math.max(0, Math.min(1, (nowClient - march.launchedAt) / totalMs));
+        const totalMs = Math.max(1500, march.etaAt - march.launchedAt);
+        const progress = Math.max(0, Math.min(1, (nowClient - march.launchedAt) / totalMs));
         const secsLeft = Math.max(0, Math.ceil((march.etaAt - nowClient) / 1000));
+        const timerLabel =
+          march.status === 'awaiting_defender_reveal'
+            ? 'SIEGE!'
+            : secsLeft === 0
+              ? 'REVEAL!'
+              : `${secsLeft}s`;
 
         if (targetQ !== undefined && targetR !== undefined) {
           const toPt = axialToPixel(targetQ, targetR);
           const headingLeft = toPt.x < fromPt.x;
+          const distPx = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y);
+          const arcHeight = Math.min(34, Math.max(16, distPx * 0.14));
+          const steps = Math.max(14, Math.min(28, Math.round(distPx / 14)));
 
-          // Dashed glowing trail
+          // Faint full preview path ahead so destination stays readable
           ctx.save();
           ctx.beginPath();
-          ctx.setLineDash([7, 6]);
-          ctx.lineDashOffset = -t * 26;
-          ctx.moveTo(fromPt.x, fromPt.y);
-          ctx.lineTo(toPt.x, toPt.y);
-          ctx.strokeStyle = '#120d26';
-          ctx.lineWidth = 6;
-          ctx.stroke();
-
-          ctx.strokeStyle = marchColor;
-          ctx.lineWidth = 3.2;
+          for (let i = 0; i <= steps; i++) {
+            const pt = sampleMarchArc(fromPt, toPt, arcHeight, i / steps);
+            if (i === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          }
+          ctx.setLineDash([4, 7]);
+          ctx.strokeStyle = isCompositionKnown
+            ? `${trailColor}55`
+            : 'rgba(192, 132, 252, 0.35)';
+          ctx.lineWidth = 2.4;
           ctx.stroke();
           ctx.restore();
 
-          // Current squad position along trail with joyful bounce
-          const mx = fromPt.x + (toPt.x - fromPt.x) * frac;
-          const my = fromPt.y + (toPt.y - fromPt.y) * frac;
+          // Animated dotted marching trail behind the squad along the parabolic arc
+          if (progress > 0.01) {
+            const trailSteps = Math.max(4, Math.round(steps * progress));
+            ctx.save();
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            for (let i = 0; i <= trailSteps; i++) {
+              const u = (i / trailSteps) * progress;
+              const pt = sampleMarchArc(fromPt, toPt, arcHeight, u);
+              if (i === 0) ctx.moveTo(pt.x, pt.y);
+              else ctx.lineTo(pt.x, pt.y);
+            }
+            ctx.setLineDash([6, 6]);
+            ctx.lineDashOffset = -t * 28;
+            ctx.strokeStyle = 'rgba(18, 13, 38, 0.9)';
+            ctx.lineWidth = 6.2;
+            ctx.stroke();
 
-          // Target ring pulse
+            ctx.strokeStyle = trailColor;
+            ctx.lineWidth = 3.2;
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Pulsing target reticle at (toPt.x, toPt.y)
+          const retPulse = 0.5 + 0.5 * Math.sin(t * 6.5 + marchPhase);
+          const retR = 14 + retPulse * 5;
+          ctx.save();
+          ctx.strokeStyle = trailColor;
+          ctx.lineWidth = 2.4;
+          ctx.globalAlpha = 0.65 + retPulse * 0.35;
           ctx.beginPath();
-          ctx.arc(toPt.x, toPt.y, 15 + Math.sin(t * 6) * 3, 0, Math.PI * 2);
-          ctx.strokeStyle = marchColor;
-          ctx.lineWidth = 2.5;
+          ctx.arc(toPt.x, toPt.y, retR, 0, Math.PI * 2);
           ctx.stroke();
 
-          // Bouncing 2-frame pixel monster sprite!
-          const drewSprite = drawAnimatedMonster(
-            marchUnit,
-            mx,
-            my - 2,
-            34,
-            march.fromQ + march.fromR,
-            7.2,
-            5.5,
-            headingLeft,
-          );
-          if (!drewSprite) {
+          ctx.translate(toPt.x, toPt.y);
+          ctx.rotate(t * 1.15);
+          ctx.lineWidth = 2;
+          for (let i = 0; i < 4; i++) {
+            const ang = (i * Math.PI) / 2;
             ctx.beginPath();
-            ctx.arc(mx, my, 13, 0, Math.PI * 2);
-            ctx.fillStyle = marchColor;
-            ctx.fill();
-            ctx.lineWidth = 2.5;
-            ctx.strokeStyle = '#120d26';
+            ctx.moveTo(Math.cos(ang) * (retR - 4), Math.sin(ang) * (retR - 4));
+            ctx.lineTo(Math.cos(ang) * (retR + 5), Math.sin(ang) * (retR + 5));
             ctx.stroke();
           }
+          ctx.restore();
 
-          // Squad size pill below feet with crisp fx-swords sprite!
-          drawRoundedRect(ctx, mx - 20, my + 12, 40, 14, 6);
-          ctx.fillStyle = marchColor;
-          ctx.fill();
-          ctx.lineWidth = 1.6;
-          ctx.strokeStyle = '#120d26';
-          ctx.stroke();
-          if (swordsImg) {
-            ctx.save();
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(swordsImg, mx - 16, my + 13, 12, 12);
-            ctx.restore();
-            ctx.fillStyle = '#120d26';
-            ctx.font = '700 8.5px Fredoka, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(`${march.squadSize}`, mx + 6, my + 22);
-          } else {
-            ctx.fillStyle = '#120d26';
-            ctx.font = '700 8.5px Fredoka, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(`${march.squadSize}`, mx, my + 22);
+          // Interpolated parabolic squad position & heading tangent
+          const cur = sampleMarchArc(fromPt, toPt, arcHeight, progress);
+          const mx = cur.x;
+          const my = cur.y;
+
+          // Fading cream/sand (or violet stealth) pixel dust puffs trailing behind hopping feet
+          if (march.status === 'marching' && progress < 0.99) {
+            drawPixelDustPuffs(
+              ctx,
+              mx,
+              my + 10,
+              cur.tx,
+              cur.ty,
+              nowMs,
+              marchPhase,
+              !isCompositionKnown,
+            );
           }
 
-          // Timer chip above squad
-          const label =
-            march.status === 'awaiting_defender_reveal'
-              ? 'SIEGE!'
-              : secsLeft === 0
-                ? 'REVEAL!'
-                : `${secsLeft}s`;
-          drawRoundedRect(ctx, mx - 22, my - 35, 44, 14, 6);
-          ctx.fillStyle = '#140f2b';
-          ctx.fill();
-          ctx.lineWidth = 1.5;
-          ctx.strokeStyle = marchColor;
-          ctx.stroke();
-          ctx.fillStyle = '#fef08a';
-          ctx.font = '700 9px Fredoka, sans-serif';
-          ctx.fillText(label, mx, my - 25);
+          if (isCompositionKnown) {
+            // Render 1–3 hopping chunky pixel critter sprites in formation!
+            const units = getMarchSquadUnits(marchSquad, march.id, march.squadSize);
+            const slots = drawFormationOffsets(units.length, headingLeft)
+              .map((slot, idx) => ({ ...slot, unit: units[idx], idx }))
+              .sort((a, b) => a.oy - b.oy);
+
+            for (const member of slots) {
+              const pair = UNIT_SPRITES[member.unit];
+              const frameIdx = Math.floor(t * 7.5 + member.idx * 0.6 + marchPhase) % 2;
+              const img = getImg(frameIdx === 0 ? pair.f0 : pair.f1) ?? getImg(pair.idle);
+              const hop = Math.abs(Math.sin(nowMs * 0.014 + member.idx * 1.4)) * 6;
+              const tilt = Math.sin(nowMs * 0.014 + member.idx * 1.4) * 0.08;
+              const fx = mx + member.ox;
+              const fy = my + member.oy;
+              const shadowScale = Math.max(0.62, 1 - hop * 0.045);
+
+              ctx.save();
+              ctx.imageSmoothingEnabled = false;
+              ctx.fillStyle = 'rgba(12, 8, 28, 0.38)';
+              ctx.beginPath();
+              ctx.ellipse(
+                fx,
+                fy + member.size * 0.38,
+                member.size * 0.32 * shadowScale,
+                member.size * 0.12 * shadowScale,
+                0,
+                0,
+                Math.PI * 2,
+              );
+              ctx.fill();
+
+              if (img) {
+                ctx.translate(fx, fy - hop);
+                ctx.rotate(headingLeft ? -tilt : tilt);
+                if (headingLeft) ctx.scale(-1, 1);
+                ctx.drawImage(img, -member.size / 2, -member.size / 2, member.size, member.size);
+              } else {
+                ctx.beginPath();
+                ctx.arc(fx, fy - hop, member.size * 0.42, 0, Math.PI * 2);
+                ctx.fillStyle = trailColor;
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#120d26';
+                ctx.stroke();
+              }
+              ctx.restore();
+            }
+          } else {
+            // ZK Privacy Guard: rival enemy march with unrevealed composition — cloaked purple silhouette!
+            drawStealthCritter(ctx, mx, my, 30, nowMs, marchPhase, headingLeft);
+          }
+
+          // Compact pill countdown right underneath the marching squad (never leak exact unit counts on secret rival marches!)
+          const pillY = my + 16;
+          if (isCompositionKnown) {
+            const pillText = `${march.squadSize} · ${timerLabel}`;
+            ctx.save();
+            ctx.font = '700 8.5px Fredoka, sans-serif';
+            const textW = ctx.measureText(pillText).width;
+            const pillW = Math.max(46, textW + (swordsImg ? 24 : 14));
+            drawRoundedRect(ctx, mx - pillW / 2, pillY, pillW, 14, 7);
+            ctx.fillStyle = '#140f2b';
+            ctx.fill();
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = trailColor;
+            ctx.stroke();
+            if (swordsImg) {
+              ctx.imageSmoothingEnabled = false;
+              ctx.drawImage(swordsImg, mx - pillW / 2 + 4, pillY + 1.5, 11, 11);
+              ctx.fillStyle = '#fef08a';
+              ctx.textAlign = 'left';
+              ctx.fillText(pillText, mx - pillW / 2 + 17, pillY + 10);
+            } else {
+              ctx.fillStyle = '#fef08a';
+              ctx.textAlign = 'center';
+              ctx.fillText(pillText, mx, pillY + 10);
+            }
+            ctx.restore();
+          } else {
+            const pillText = `? · ${timerLabel}`;
+            ctx.save();
+            ctx.font = '700 8.5px Fredoka, sans-serif';
+            const textW = ctx.measureText(pillText).width;
+            const pillW = Math.max(40, textW + 14);
+            drawRoundedRect(ctx, mx - pillW / 2, pillY, pillW, 14, 7);
+            ctx.fillStyle = '#2e1065';
+            ctx.fill();
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = '#c084fc';
+            ctx.stroke();
+            ctx.fillStyle = '#f3e8ff';
+            ctx.textAlign = 'center';
+            ctx.fillText(pillText, mx, pillY + 10);
+            ctx.restore();
+          }
         } else {
-          // Rival hidden stealth march — destination concealed by ZK!
-          const radarR = 24 + ((t * 36) % 42);
-          const radarAlpha = Math.max(0, 1 - (radarR - 24) / 42);
+          // Rival hidden stealth march — destination & army composition strictly concealed by ZK!
+          const radarR = 24 + ((t * 36 + marchPhase * 5) % 44);
+          const radarAlpha = Math.max(0, 1 - (radarR - 24) / 44);
+          ctx.save();
           ctx.beginPath();
           ctx.arc(fromPt.x, fromPt.y, radarR, 0, Math.PI * 2);
-          ctx.strokeStyle = `rgba(244, 114, 182, ${radarAlpha * 0.85})`;
-          ctx.lineWidth = 2.5;
+          ctx.strokeStyle = `rgba(192, 132, 252, ${radarAlpha * 0.88})`;
+          ctx.lineWidth = 2.6;
           ctx.stroke();
+          ctx.restore();
 
-          const ox = fromPt.x + Math.cos(t * 2.5) * 18;
-          const oy = fromPt.y - 26;
-          drawAnimatedMonster(marchUnit, ox - 20, oy - 2, 22, t * 0.2, 6.0, 3.0, false);
+          const orbitAng = t * 2.2 + marchPhase;
+          const ox = fromPt.x + Math.cos(orbitAng) * 20;
+          const oy = fromPt.y - 26 + Math.sin(orbitAng * 2) * 3;
+          const headingLeft = Math.sin(orbitAng) > 0;
+          const dirX = -Math.sin(orbitAng);
+          const dirY = Math.cos(orbitAng * 2) * 0.3;
 
-          drawRoundedRect(ctx, ox - 10, oy - 9, 58, 18, 9);
-          ctx.fillStyle = '#be185d';
+          drawPixelDustPuffs(ctx, ox, oy + 10, dirX, dirY, nowMs, marchPhase, true);
+          drawStealthCritter(ctx, ox, oy, 28, nowMs, marchPhase, headingLeft);
+
+          // Compact stealth countdown pill right underneath silhouette — NEVER leaks exact unit count!
+          const pillText = `? · ${timerLabel}`;
+          ctx.save();
+          ctx.font = '700 8.5px Fredoka, sans-serif';
+          const textW = ctx.measureText(pillText).width;
+          const pillW = Math.max(40, textW + 14);
+          drawRoundedRect(ctx, ox - pillW / 2, oy + 15, pillW, 14, 7);
+          ctx.fillStyle = '#2e1065';
           ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = '#120d26';
+          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = '#c084fc';
           ctx.stroke();
-          if (swordsImg) {
-            ctx.save();
-            ctx.imageSmoothingEnabled = false;
-            ctx.drawImage(swordsImg, ox - 4, oy - 6, 12, 12);
-            ctx.restore();
-            ctx.fillStyle = '#ffffff';
-            ctx.font = '700 9px Fredoka, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(`? ${march.squadSize} · ${secsLeft}s`, ox + 26, oy + 3);
-          } else {
-            ctx.fillStyle = '#ffffff';
-            ctx.font = '700 9px Fredoka, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.fillText(`? ${march.squadSize} ${secsLeft}s`, ox + 19, oy + 3);
-          }
+          ctx.fillStyle = '#f3e8ff';
+          ctx.textAlign = 'center';
+          ctx.fillText(pillText, ox, oy + 25);
+          ctx.restore();
         }
       }
 
@@ -2488,12 +2822,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             mctx.restore();
           }
 
-          // White dashed lines for active marches
+          // Animated dashed lines + moving squad dot for active marches on minimap
           mctx.save();
           mctx.setLineDash([2.5, 2]);
           mctx.lineDashOffset = -t * 10;
+          const nowMm = Date.now();
           for (const march of snap.marches) {
-            if (march.status !== 'marching' && march.status !== 'awaiting_defender_reveal') continue;
+            if (march.status === 'resolved' || march.status === 'expired') continue;
             const fromW = axialToPixel(march.fromQ, march.fromR);
             const fromM = toMm(fromW.x, fromW.y);
             let tq = march.revealedTargetQ;
@@ -2508,17 +2843,38 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             if (tq !== undefined && tr !== undefined) {
               const toW = axialToPixel(tq, tr);
               const toM = toMm(toW.x, toW.y);
-              mctx.strokeStyle = '#ffffff';
+              const lordMm = snap.lords[march.attacker];
+              const isKnownMm = Boolean(
+                (myAddr && march.attacker === myAddr) ||
+                  (myWarbandId !== null && lordMm?.warbandId === myWarbandId) ||
+                  march.revealedSquad,
+              );
+              const mColor = isKnownMm ? '#ffffff' : '#c084fc';
+              const totMm = Math.max(1500, march.etaAt - march.launchedAt);
+              const progMm = Math.max(0, Math.min(1, (nowMm - march.launchedAt) / totMm));
+              mctx.strokeStyle = mColor;
               mctx.lineWidth = 1.5;
               mctx.beginPath();
               mctx.moveTo(fromM.x, fromM.y);
               mctx.lineTo(toM.x, toM.y);
               mctx.stroke();
-            } else {
-              // Hidden rival march origin ping
-              mctx.fillStyle = '#fde047';
+
+              mctx.fillStyle = isKnownMm ? (lordMm?.color || '#fde047') : '#c084fc';
               mctx.beginPath();
-              mctx.arc(fromM.x, fromM.y, 2.2, 0, Math.PI * 2);
+              mctx.arc(
+                fromM.x + (toM.x - fromM.x) * progMm,
+                fromM.y + (toM.y - fromM.y) * progMm,
+                2.2,
+                0,
+                Math.PI * 2,
+              );
+              mctx.fill();
+            } else {
+              // Hidden rival march origin ping (stealth violet!)
+              const ping = 0.6 + 0.4 * Math.sin(t * 7 + march.fromQ);
+              mctx.fillStyle = `rgba(192, 132, 252, ${ping})`;
+              mctx.beginPath();
+              mctx.arc(fromM.x, fromM.y, 2.5, 0, Math.PI * 2);
               mctx.fill();
             }
           }
@@ -2571,19 +2927,52 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     };
   }, []);
 
-  // Mouse / Wheel / Touch interactions
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button === 2) return; // handled by onContextMenu quick action
-    cameraTargetRef.current = null;
-    dragRef.current = {
-      dragging: true,
-      moved: false,
-      startX: e.clientX,
-      startY: e.clientY,
-      camStartX: camRef.current.x,
-      camStartY: camRef.current.y,
+  // Mouse / Wheel / Multi-Touch Pointer Events (1-finger pan/tap <= 6px, 2-finger pinch-to-zoom + pan)
+  const syncPinchState = (canvas: HTMLCanvasElement) => {
+    const pts = Array.from(activePointersRef.current.values());
+    if (pts.length < 2) {
+      pinchRef.current.active = false;
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const p1 = pts[0];
+    const p2 = pts[1];
+    pinchRef.current = {
+      active: true,
+      lastDist: Math.hypot(p2.x - p1.x, p2.y - p1.y),
+      lastMidX: (p1.x + p2.x) / 2 - rect.left,
+      lastMidY: (p1.y + p2.y) / 2 - rect.top,
     };
-    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType === 'mouse' && e.button === 2) return; // handled by onContextMenu quick action
+    cameraTargetRef.current = null;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Some synthetic events cannot capture pointers
+    }
+
+    if (activePointersRef.current.size === 1) {
+      suppressClickRef.current = false;
+      dragRef.current = {
+        dragging: true,
+        moved: false,
+        startX: e.clientX,
+        startY: e.clientY,
+        camStartX: camRef.current.x,
+        camStartY: camRef.current.y,
+      };
+    } else if (activePointersRef.current.size >= 2) {
+      suppressClickRef.current = true;
+      dragRef.current.dragging = false;
+      dragRef.current.moved = true;
+      hoveredRef.current = null;
+      setHoverInfo(null);
+      syncPinchState(e.currentTarget);
+    }
   };
 
   const handleContextMenu = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -2612,18 +3001,56 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (dragRef.current.dragging) {
-      const dx = e.clientX - dragRef.current.startX;
-      const dy = e.clientY - dragRef.current.startY;
-      if (Math.hypot(dx, dy) > 5) {
-        dragRef.current.moved = true;
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Two-finger simultaneous pinch-to-zoom around midpoint & two-finger pan
+    if (activePointersRef.current.size >= 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const rect = e.currentTarget.getBoundingClientRect();
+      const p1 = pts[0];
+      const p2 = pts[1];
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const midX = (p1.x + p2.x) / 2 - rect.left;
+      const midY = (p1.y + p2.y) / 2 - rect.top;
+
+      if (!pinchRef.current.active) {
+        pinchRef.current = { active: true, lastDist: dist, lastMidX: midX, lastMidY: midY };
+        setHoverInfo(null);
+        return;
       }
-      camRef.current.x = dragRef.current.camStartX + dx;
-      camRef.current.y = dragRef.current.camStartY + dy;
+
+      const oldZoom = camRef.current.zoom;
+      const worldX = (pinchRef.current.lastMidX - camRef.current.x) / oldZoom;
+      const worldY = (pinchRef.current.lastMidY - camRef.current.y) / oldZoom;
+      const ratio = pinchRef.current.lastDist > 4 && dist > 4 ? dist / pinchRef.current.lastDist : 1;
+      const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, oldZoom * ratio));
+
+      camRef.current.x = midX - worldX * newZoom;
+      camRef.current.y = midY - worldY * newZoom;
+      camRef.current.zoom = newZoom;
+
+      pinchRef.current = { active: true, lastDist: dist, lastMidX: midX, lastMidY: midY };
       setHoverInfo(null);
       return;
     }
 
+    if (dragRef.current.dragging) {
+      const dx = e.clientX - dragRef.current.startX;
+      const dy = e.clientY - dragRef.current.startY;
+      if (Math.hypot(dx, dy) > 6) {
+        dragRef.current.moved = true;
+      }
+      if (dragRef.current.moved) {
+        camRef.current.x = dragRef.current.camStartX + dx;
+        camRef.current.y = dragRef.current.camStartY + dy;
+        setHoverInfo(null);
+      }
+      return;
+    }
+
+    if (e.pointerType === 'touch') return;
     const tile = hitTestTile(e.clientX, e.clientY);
     hoveredRef.current = tile ? { q: tile.q, r: tile.r } : null;
     if (tile && snapshot) {
@@ -2636,14 +3063,46 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     }
   };
 
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const wasMoved = dragRef.current.moved;
-    dragRef.current.dragging = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+  const releasePointer = (e: React.PointerEvent<HTMLCanvasElement>, allowClick: boolean) => {
+    const hadPointer = activePointersRef.current.delete(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore release errors for synthetic events
     }
 
-    if (!wasMoved) {
+    const remaining = activePointersRef.current.size;
+    if (remaining >= 2) {
+      syncPinchState(e.currentTarget);
+      return;
+    }
+    if (remaining === 1) {
+      // Smooth handoff from 2-finger pinch to 1-finger pan while keeping tap suppressed
+      pinchRef.current.active = false;
+      suppressClickRef.current = true;
+      const [onlyPt] = Array.from(activePointersRef.current.values());
+      dragRef.current = {
+        dragging: true,
+        moved: true,
+        startX: onlyPt.x,
+        startY: onlyPt.y,
+        camStartX: camRef.current.x,
+        camStartY: camRef.current.y,
+      };
+      return;
+    }
+
+    const wasDragging = dragRef.current.dragging;
+    const wasMoved = dragRef.current.moved;
+    const wasSuppressed = suppressClickRef.current;
+    dragRef.current.dragging = false;
+    dragRef.current.moved = false;
+    pinchRef.current.active = false;
+    suppressClickRef.current = false;
+
+    if (allowClick && hadPointer && wasDragging && !wasMoved && !wasSuppressed) {
       const tile = hitTestTile(e.clientX, e.clientY);
       if (tile) {
         if (targetingFrom && onPickTarget) {
@@ -2655,6 +3114,28 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
         onSelectTile(tile.q, tile.r);
       }
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    releasePointer(e, true);
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    releasePointer(e, false);
+  };
+
+  const handlePointerLeave = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    hoveredRef.current = null;
+    setHoverInfo(null);
+    let captured = false;
+    try {
+      captured = e.currentTarget.hasPointerCapture(e.pointerId);
+    } catch {
+      captured = false;
+    }
+    if (!captured && activePointersRef.current.has(e.pointerId)) {
+      releasePointer(e, false);
     }
   };
 
@@ -2717,10 +3198,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerLeave={() => {
-          hoveredRef.current = null;
-          setHoverInfo(null);
-        }}
+        onPointerCancel={handlePointerCancel}
+        onPointerLeave={handlePointerLeave}
         onContextMenu={handleContextMenu}
         onWheel={handleWheel}
         style={{

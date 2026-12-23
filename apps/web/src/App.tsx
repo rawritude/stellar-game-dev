@@ -3,6 +3,7 @@ import {
   hexDistance,
   type Bounty,
   type RealmSnapshot,
+  type RelicNFT,
   type ScoutQueryType,
   type ScoutRequest,
   type Squad,
@@ -26,8 +27,11 @@ import {
   realmApi,
   spawnRealm,
   subscribeRealm,
+  type ArenaDemoAgentInfo,
   type BattleReportPayload,
+  type ChronicleEntry,
   type CrownWinnerInfo,
+  type OnChainDeedInfo,
   type RealmSummary,
 } from './lib/api';
 import { sound } from './lib/sound';
@@ -35,6 +39,7 @@ import { FX_SWORDS, FX_ZK_SHIELD, LOOT_CHEST_SPRITE, RELIC_ICONS } from './lib/s
 import {
   connectFreighterWallet,
   createQuickPlayWallet,
+  importSecretWallet,
   loadSavedWallet,
   signStellarXdr,
   type WalletIdentity,
@@ -52,6 +57,34 @@ import { Check, ChevronDown, ChevronUp, Crosshair, RotateCcw, Sparkles, Trophy, 
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
 const ON_CHAIN_MODE_KEY = 'hex_dagger_onchain_mode';
+const MAX_CHRONICLE_ENTRIES = 15;
+
+function chronicleStorageKey(realmId: number): string {
+  return `hex_dagger_chronicle_v1_r${realmId}`;
+}
+
+function battleDedupeKey(report: BattleReportPayload): string {
+  return `${report.targetQ},${report.targetR}|${report.attackerName}|${report.defenderName}|${report.attackerPower}|${report.defenderPower}|${report.drandRound ?? 0}`;
+}
+
+function loadChronicle(realmId: number): ChronicleEntry[] {
+  try {
+    const raw = sessionStorage.getItem(chronicleStorageKey(realmId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed.slice(0, MAX_CHRONICLE_ENTRIES) as ChronicleEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveChronicle(realmId: number, entries: ChronicleEntry[]): void {
+  try {
+    sessionStorage.setItem(chronicleStorageKey(realmId), JSON.stringify(entries.slice(0, MAX_CHRONICLE_ENTRIES)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function App() {
   const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
@@ -81,9 +114,19 @@ export function App() {
     }
   });
   const [testnetXlmBalance, setTestnetXlmBalance] = useState<string | null>(null);
+  const [testnetGldBalance, setTestnetGldBalance] = useState<string | null>(null);
+  const [testnetNftBalance, setTestnetNftBalance] = useState<number | null>(null);
+  const [testnetOnChainDeeds, setTestnetOnChainDeeds] = useState<OnChainDeedInfo[]>([]);
   const [testnetBalanceLoading, setTestnetBalanceLoading] = useState(false);
   const [fundingTestnet, setFundingTestnet] = useState(false);
   const [anchoringProofId, setAnchoringProofId] = useState<string | null>(null);
+
+  // Live Agent Arena Demo state
+  const [startingArenaDemo, setStartingArenaDemo] = useState(false);
+  const [arenaAgentsByRealm, setArenaAgentsByRealm] = useState<Record<number, ArenaDemoAgentInfo[]>>({});
+
+  // Battle Chronicle (last 15 battles, persisted per shard in sessionStorage)
+  const [battleChronicle, setBattleChronicle] = useState<ChronicleEntry[]>(() => loadChronicle(1));
 
   // Panel layout & onboarding Quest Strip state
   const [leftCollapsed, setLeftCollapsed] = useState(() =>
@@ -113,6 +156,8 @@ export function App() {
   const registeredAddrRef = useRef<string | null>(null);
   const wsHydratedRef = useRef(false);
   const inFlightRevealsRef = useRef<Set<string>>(new Set());
+  const snapshotRef = useRef<RealmSnapshot | null>(null);
+  snapshotRef.current = snapshot;
 
   const pushToast = useCallback(
     (kind: ToastItem['kind'], message: string, link?: ToastItem['link']) => {
@@ -130,23 +175,47 @@ export function App() {
     const targetAddr = address || wallet?.address;
     if (!targetAddr) {
       setTestnetXlmBalance(null);
+      setTestnetGldBalance(null);
+      setTestnetNftBalance(null);
+      setTestnetOnChainDeeds([]);
       return;
     }
+    const snap = snapshotRef.current;
+    const realmId = snap?.realmId ?? activeRealmIdRef.current;
+    const ownedCoords = snap
+      ? snap.tiles
+          .filter((t) => t.owner === targetAddr)
+          .slice(0, 12)
+          .map((t) => ({ q: t.q, r: t.r }))
+      : [];
     setTestnetBalanceLoading(true);
     try {
-      const res = await realmApi.testnetBalance({ address: targetAddr });
+      const res = await realmApi.testnetBalance({
+        address: targetAddr,
+        realmId,
+        ownedCoords: ownedCoords.length > 0 ? ownedCoords : undefined,
+      });
       setTestnetXlmBalance(res.xlmBalance ?? '0');
+      setTestnetGldBalance(typeof res.gldBalance === 'string' ? res.gldBalance : null);
+      setTestnetNftBalance(typeof res.nftBalance === 'number' ? res.nftBalance : null);
+      setTestnetOnChainDeeds(Array.isArray(res.onChainDeeds) ? res.onChainDeeds : []);
     } catch {
       setTestnetXlmBalance(null);
+      setTestnetGldBalance(null);
+      setTestnetNftBalance(null);
+      setTestnetOnChainDeeds([]);
     } finally {
       setTestnetBalanceLoading(false);
     }
   }, [wallet?.address]);
 
-  // Refresh Testnet XLM balance when wallet changes or On-Chain mode is enabled
+  // Refresh Testnet balances when wallet changes or On-Chain mode is enabled
   useEffect(() => {
     if (!wallet?.address) {
       setTestnetXlmBalance(null);
+      setTestnetGldBalance(null);
+      setTestnetNftBalance(null);
+      setTestnetOnChainDeeds([]);
       return;
     }
     if (onChainMode) {
@@ -176,6 +245,68 @@ export function App() {
     });
   }, [pushToast, wallet?.address, refreshTestnetBalance]);
 
+  const recordBattleChronicle = useCallback(
+    (report: BattleReportPayload, meta?: { id?: string; timestamp?: number; realmId?: number }) => {
+      const targetRealmId = meta?.realmId ?? activeRealmIdRef.current;
+      const key = battleDedupeKey(report);
+      setBattleChronicle((prev) => {
+        if (targetRealmId !== activeRealmIdRef.current) return prev;
+        if (prev.some((item) => battleDedupeKey(item) === key)) {
+          return prev;
+        }
+        const entry: ChronicleEntry = {
+          ...report,
+          id: meta?.id || `bt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: meta?.timestamp ?? Date.now(),
+        };
+        const next = [entry, ...prev].slice(0, MAX_CHRONICLE_ENTRIES);
+        saveChronicle(targetRealmId, next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Silently hydrate Battle Chronicle from live snapshot.recentEvents so WS battles are never missed
+  useEffect(() => {
+    if (!snapshot?.recentEvents || snapshot.recentEvents.length === 0) return;
+    const realmId = snapshot.realmId ?? activeRealmIdRef.current;
+    const battleEvents = snapshot.recentEvents.filter(
+      (ev) =>
+        (ev.type === 'battle_resolved' ||
+          ev.type === 'pvp_battle_resolved' ||
+          ev.type === 'neutral_battle_resolved' ||
+          ev.type === 'rift_battle_resolved') &&
+        ev.payload &&
+        typeof ev.payload === 'object' &&
+        'battleReport' in ev.payload &&
+        ev.payload.battleReport,
+    );
+    if (battleEvents.length === 0) return;
+    setBattleChronicle((prev) => {
+      const seen = new Set(prev.map((item) => battleDedupeKey(item)));
+      const additions: ChronicleEntry[] = [];
+      for (const ev of battleEvents) {
+        const rep = (ev.payload as { battleReport?: BattleReportPayload }).battleReport;
+        if (!rep) continue;
+        const k = battleDedupeKey(rep);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        additions.push({
+          ...rep,
+          id: String(ev.id),
+          timestamp: ev.timestamp,
+        });
+      }
+      if (additions.length === 0) return prev;
+      const merged = [...additions, ...prev]
+        .sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0))
+        .slice(0, MAX_CHRONICLE_ENTRIES);
+      saveChronicle(realmId, merged);
+      return merged;
+    });
+  }, [snapshot?.realmId, snapshot?.recentEvents]);
+
   const handleFundTestnet = useCallback(async () => {
     if (!wallet?.address) {
       pushToast('info', 'Connect a wallet or click Play first!');
@@ -191,16 +322,43 @@ export function App() {
         'success',
         res.alreadyFunded
           ? `Testnet account already funded (${Number(res.xlmBalance).toLocaleString()} XLM)!`
-          : `Friendbot funded +10,000 Testnet XLM! Balance: ${Number(res.xlmBalance).toLocaleString()} XLM`,
+          : `Friendbot funded +10,000 Testnet XLM${res.goldFaucetTxHash ? ' + 500 GLD' : ''}! Balance: ${Number(res.xlmBalance).toLocaleString()} XLM`,
         res.explorerAccountUrl ? { label: 'Stellar Expert Account', href: res.explorerAccountUrl } : undefined,
       );
+      void refreshTestnetBalance(wallet.address);
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Friendbot funding failed');
     } finally {
       setFundingTestnet(false);
     }
-  }, [wallet?.address, pushToast]);
+  }, [wallet?.address, pushToast, refreshTestnetBalance]);
+
+  const handleStartArenaDemo = useCallback(async () => {
+    const targetRealmId = activeRealmIdRef.current;
+    sound.play('click');
+    setStartingArenaDemo(true);
+    try {
+      const res = await realmApi.startArenaDemo({ realmId: targetRealmId, agentCount: 3 });
+      if (Array.isArray(res.agents) && res.agents.length > 0) {
+        setArenaAgentsByRealm((prev) => ({ ...prev, [targetRealmId]: res.agents! }));
+      }
+      if (res.alreadyRunning) {
+        pushToast('info', 'Live AI Agent Arena is already running on this shard!');
+      } else {
+        sound.play('rift');
+        pushToast(
+          'success',
+          `Spawned ${res.agents?.length ?? 3} real AI agents proving Groth16 ZK proofs live!`,
+        );
+      }
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Failed to launch Live Agent Arena');
+    } finally {
+      setStartingArenaDemo(false);
+    }
+  }, [pushToast]);
 
   const handleToggleAutoReveal = useCallback(() => {
     sound.play('click');
@@ -289,6 +447,7 @@ export function App() {
       setTargetingFrom(null);
       setPickedTarget(null);
       setActiveBattleReport(null);
+      setBattleChronicle(loadChronicle(realmId));
       registeredAddrRef.current = null;
       subscribeRealm(realmId);
 
@@ -370,6 +529,7 @@ export function App() {
           }
           if (res.battleReport) {
             setActiveBattleReport(res.battleReport);
+            recordBattleChronicle(res.battleReport, { realmId: activeRealmId });
           }
           sound.play('march');
           const summary =
@@ -390,7 +550,7 @@ export function App() {
           }, 4000);
         });
     }
-  }, [autoReveal, wallet, snapshot, nowMs, activeRealmId, pushToast]);
+  }, [autoReveal, wallet, snapshot, nowMs, activeRealmId, pushToast, recordBattleChronicle]);
 
   // Auto-register saved wallet with World Node if not yet in snapshot.lords
   useEffect(() => {
@@ -485,6 +645,33 @@ export function App() {
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Freighter connection failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportSecret = async (secret: string) => {
+    sound.play('click');
+    setBusy(true);
+    try {
+      const imported = await importSecretWallet(secret);
+      setWallet(imported);
+      registeredAddrRef.current = null;
+      const res = await realmApi.register({
+        address: imported.address,
+        callsign: imported.callsign,
+        isAgent: false,
+        color: imported.color,
+      });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      sound.play('claim');
+      pushToast('success', `Imported Lord ${imported.callsign} (${imported.address.slice(0, 5)}…${imported.address.slice(-4)})!`);
+      void refreshTestnetBalance(imported.address);
+    } catch (err) {
+      sound.play('error');
+      const message = err instanceof Error ? err.message : 'Invalid secret key';
+      pushToast('error', message);
+      throw err instanceof Error ? err : new Error(message);
     } finally {
       setBusy(false);
     }
@@ -1015,7 +1202,10 @@ export function App() {
       });
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
-      if (res.battleReport) setActiveBattleReport(res.battleReport);
+      if (res.battleReport) {
+        setActiveBattleReport(res.battleReport);
+        recordBattleChronicle(res.battleReport);
+      }
       sound.play('march');
       const summary =
         typeof res.march === 'object' && res.march !== null && 'outcomeSummary' in res.march
@@ -1067,7 +1257,10 @@ export function App() {
       const res = await realmApi.resolveBattle(payload);
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
-      if (res.battleReport) setActiveBattleReport(res.battleReport);
+      if (res.battleReport) {
+        setActiveBattleReport(res.battleReport);
+        recordBattleChronicle(res.battleReport);
+      }
       sound.play('loot');
       pushToast('success', 'Battle resolved with verifiable drand randomness!');
     } catch (err) {
@@ -1103,7 +1296,45 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('loot');
-      pushToast('success', 'Rift collapsed! Loot burst + SEP-50 Relic NFT minted!');
+      const mintedRelic = (res.relic ?? null) as RelicNFT | null;
+      pushToast(
+        'success',
+        mintedRelic
+          ? `Rift collapsed! Loot burst + Relic "${mintedRelic.name}" (#${mintedRelic.tokenId})!`
+          : 'Rift collapsed! Loot burst + SEP-50 Relic NFT minted!',
+      );
+
+      // Non-blocking real Testnet SEP-50 Relic NFT mint when On-Chain Mode is ON
+      if (onChainMode && mintedRelic) {
+        const targetRealmId = activeRealmIdRef.current;
+        pushToast('info', `Minting SEP-50 Relic "${mintedRelic.name}" on Stellar Testnet…`);
+        void realmApi
+          .testnetMintRelic({
+            address: activeWallet.address,
+            relicKind: mintedRelic.kind,
+            name: mintedRelic.name,
+            bonusDesc: mintedRelic.bonusText,
+            realmId: targetRealmId,
+          })
+          .then((mintRes) => {
+            if (mintRes.snapshot && activeRealmIdRef.current === targetRealmId) {
+              setSnapshot(mintRes.snapshot);
+            }
+            sound.play('zkSeal');
+            pushToast(
+              'success',
+              `SEP-50 Relic #${mintRes.tokenId} minted on Testnet Ledger #${mintRes.ledger}!`,
+              mintRes.explorerUrl
+                ? { label: `TX ${mintRes.txHash.slice(0, 6)}…${mintRes.txHash.slice(-4)}`, href: mintRes.explorerUrl }
+                : undefined,
+            );
+            void refreshTestnetBalance(activeWallet.address);
+          })
+          .catch((mintErr) => {
+            const msg = mintErr instanceof Error ? mintErr.message : 'Testnet Relic mint failed';
+            pushToast('error', `Testnet Relic mint skipped: ${msg}`);
+          });
+      }
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Rift collapse claim failed');
@@ -1343,8 +1574,9 @@ export function App() {
   const handleBattleReport = useCallback(
     (report: BattleReportPayload) => {
       setActiveBattleReport(report);
+      recordBattleChronicle(report);
     },
-    [],
+    [recordBattleChronicle],
   );
 
   const extSnapshot = snapshot as (RealmSnapshot & {
@@ -1458,6 +1690,7 @@ export function App() {
         }}
         onQuickPlay={handleQuickPlay}
         onConnectFreighter={handleConnectFreighter}
+        onImportSecret={handleImportSecret}
         onHarvestAll={() => void handleHarvestAll()}
         realms={realms}
         activeRealmId={activeRealmId}
@@ -1468,10 +1701,16 @@ export function App() {
         onChainMode={onChainMode}
         onToggleOnChainMode={handleToggleOnChainMode}
         testnetXlmBalance={testnetXlmBalance}
+        testnetGldBalance={testnetGldBalance}
+        testnetNftBalance={testnetNftBalance}
+        testnetOnChainDeeds={testnetOnChainDeeds}
         testnetBalanceLoading={testnetBalanceLoading}
         fundingTestnet={fundingTestnet}
         onFundTestnet={() => void handleFundTestnet()}
         onRefreshTestnetBalance={() => void refreshTestnetBalance()}
+        selectedCoord={selectedCoord}
+        onEquipRelic={handleEquipRelic}
+        onFocusTile={handleFocusTile}
         nowMs={nowMs}
         busy={busy}
       />
@@ -1579,6 +1818,14 @@ export function App() {
         onClaimBounty={handleClaimBounty}
         onAnchorProofOnChain={handleAnchorProofOnChain}
         anchoringProofId={anchoringProofId}
+        battleChronicle={battleChronicle}
+        onOpenBattleReport={(report) => {
+          sound.play('click');
+          setActiveBattleReport(report);
+        }}
+        onStartArenaDemo={handleStartArenaDemo}
+        startingArenaDemo={startingArenaDemo}
+        arenaAgents={arenaAgentsByRealm[activeRealmId] ?? []}
         collapsed={leftCollapsed}
         onCollapsedChange={setLeftCollapsed}
       />

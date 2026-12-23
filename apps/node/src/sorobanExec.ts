@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -32,6 +33,66 @@ export interface TestnetFundResult {
   xlmBalance: string;
   goldFaucetTxHash?: string;
   explorerAccountUrl: string;
+}
+
+export interface TestnetOnChainDeed {
+  tokenId: number;
+  q: number;
+  r: number;
+  realmId: number;
+}
+
+export interface TestnetBalanceParams {
+  address: string;
+  realmId?: number;
+  ownedCoords?: Array<{ q: number; r: number }>;
+}
+
+export interface TestnetBalanceResult {
+  ok: true;
+  address: string;
+  funded: boolean;
+  xlmBalance: string;
+  gldBalance: string;
+  nftBalance: number;
+  onChainDeeds: TestnetOnChainDeed[];
+  explorerUrl: string;
+}
+
+export interface TestnetMintRelicParams {
+  recipient: string;
+  relicKind: number | string;
+  name?: string;
+  bonusDesc?: string;
+  realmId?: number;
+  tokenId?: number;
+  powerBonus?: number;
+  rarity?: number;
+}
+
+export interface TestnetMintRelicResult {
+  ok: true;
+  txHash: string;
+  ledger: number;
+  tokenId: number;
+  contractId: string;
+  explorerUrl: string;
+  recipient: string;
+  relicKind: number;
+  powerBonus: number;
+  rarity: number;
+  name?: string;
+  bonusDesc?: string;
+  realmId?: number;
+}
+
+export interface EnsureRealmResult {
+  ok: true;
+  realmId: number;
+  alreadyInitialized: boolean;
+  txHash?: string;
+  ledger?: number;
+  explorerUrl?: string;
 }
 
 export interface TestnetBuildTxParams {
@@ -89,6 +150,27 @@ const STRUCTURE_KIND_MAP: Record<string, number> = {
   watchtower: 2,
   vault: 3,
 };
+
+const RELIC_KIND_MAP: Record<string, number> = {
+  cloak_of_fog: 0,
+  rift_dagger: 1,
+  crown_of_shards: 2,
+  siege_horn: 3,
+};
+
+const DEFAULT_RELIC_STATS: Record<number, { powerBonus: number; rarity: number }> = {
+  0: { powerBonus: 12, rarity: 2 },
+  1: { powerBonus: 15, rarity: 3 },
+  2: { powerBonus: 25, rarity: 4 },
+  3: { powerBonus: 18, rarity: 2 },
+};
+
+const MAX_DEED_BALANCE_CHECKS = 12;
+const DEFAULT_REALM_SPEED_BPS = 10_000;
+
+// Shard 1 and Shard 2 are pre-initialized on Stellar Testnet realm_core
+const initializedRealms = new Set<number>([1, 2]);
+const initRealmInFlight = new Map<number, Promise<EnsureRealmResult>>();
 
 const ACTION_DEFAULT_CIRCUIT: Partial<Record<TestnetBuildTxParams['action'], CircuitName>> = {
   verify_proof: 'garrison_commit',
@@ -497,6 +579,190 @@ async function fetchAccountRecord(
   };
 }
 
+function formatStroopsToDecimal(value: bigint, decimals = 7): string {
+  const neg = value < 0n;
+  const abs = neg ? -value : value;
+  const factor = 10n ** BigInt(decimals);
+  const whole = abs / factor;
+  const fracRaw = (abs % factor).toString().padStart(decimals, '0').replace(/0+$/, '');
+  const frac = fracRaw.length > 0 ? fracRaw : '0';
+  return `${neg ? '-' : ''}${whole}.${frac}`;
+}
+
+function parseRelicKind(value: unknown): number {
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized in RELIC_KIND_MAP) {
+      return RELIC_KIND_MAP[normalized]!;
+    }
+    const parsed = Number(normalized);
+    if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 3) {
+      return parsed;
+    }
+  }
+  throw new Error(
+    `Invalid relicKind "${String(value)}" (expected 0..3 or cloak_of_fog|rift_dagger|crown_of_shards|siege_horn)`,
+  );
+}
+
+async function readAssetsBalance(
+  rpcServer: rpc.Server,
+  deployerPublicKey: string,
+  assetsContractId: string,
+  accountAddress: string,
+): Promise<number> {
+  try {
+    const assets = new Contract(assetsContractId);
+    const op = assets.call('balance', new Address(accountAddress).toScVal());
+    const tx = new TransactionBuilder(new Account(deployerPublicKey, '0'), {
+      fee: '100',
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(op)
+      .setTimeout(30)
+      .build();
+    const sim = await rpcServer.simulateTransaction(tx);
+    if (rpc.Api.isSimulationSuccess(sim) && sim.result) {
+      const val = scValToNative(sim.result.retval);
+      const n = Number(val);
+      if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+    }
+  } catch {
+    // Non-fatal read error
+  }
+  return 0;
+}
+
+async function readOnChainRealmStatus(
+  rpcServer: rpc.Server,
+  deployerPublicKey: string,
+  realmCoreId: string,
+  realmId: number,
+): Promise<'exists' | 'not_found'> {
+  const core = new Contract(realmCoreId);
+  const tx = new TransactionBuilder(new Account(deployerPublicKey, '0'), {
+    fee: '100',
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(core.call('get_realm', xdr.ScVal.scvU32(realmId)))
+    .setTimeout(30)
+    .build();
+  const sim = await rpcServer.simulateTransaction(tx);
+  if (rpc.Api.isSimulationSuccess(sim)) {
+    return 'exists';
+  }
+  if (rpc.Api.isSimulationError(sim)) {
+    if (/Error\(Contract,\s*#4\)|RealmNotFound/i.test(sim.error)) {
+      return 'not_found';
+    }
+    throw new Error(`realm_core::get_realm(${realmId}) simulation failed: ${sim.error}`);
+  }
+  throw new Error(`realm_core::get_realm(${realmId}) returned an unexpected simulation response`);
+}
+
+/**
+ * Ensures `realmId` is initialized on Stellar Testnet `realm_core`.
+ * Shards 1 and 2 are pre-seeded as initialized. For dynamic shards (3–8), checks
+ * `realm_core::get_realm(realmId)` and auto-invokes `realm_core::init_realm` using
+ * the local deployer identity if `RealmNotFound` (`Error(Contract, #4)`).
+ */
+export async function ensureOnChainRealmInitialized(realmId: number): Promise<EnsureRealmResult> {
+  const rid = toU32(realmId, undefined, 'realmId');
+  if (rid === 0) {
+    throw new Error('realmId must be >= 1');
+  }
+  if (initializedRealms.has(rid)) {
+    return { ok: true, realmId: rid, alreadyInitialized: true };
+  }
+  const existingFlight = initRealmInFlight.get(rid);
+  if (existingFlight) {
+    return existingFlight;
+  }
+
+  const run = (async (): Promise<EnsureRealmResult> => {
+    const ctx = getTestnetContext();
+    const rpcServer = getRpcServer(ctx.rpcUrl);
+    const status = await readOnChainRealmStatus(
+      rpcServer,
+      ctx.deployer,
+      ctx.contracts.realm_core,
+      rid,
+    );
+    if (status === 'exists') {
+      initializedRealms.add(rid);
+      return { ok: true, realmId: rid, alreadyInitialized: true };
+    }
+
+    const deployerKp = loadLocalDeployerKeypair(ctx.deployer);
+    if (!deployerKp) {
+      throw new Error(
+        `Shard #${rid} is not initialized on Testnet realm_core and no local deployer identity was found to run init_realm`,
+      );
+    }
+
+    const deployerAccount = await rpcServer.getAccount(ctx.deployer);
+    const seed32 = crypto
+      .createHash('sha256')
+      .update(`hex-and-dagger:realm:${rid}`)
+      .digest();
+    const core = new Contract(ctx.contracts.realm_core);
+    const op = core.call(
+      'init_realm',
+      new Address(ctx.deployer).toScVal(),
+      xdr.ScVal.scvU32(rid),
+      xdr.ScVal.scvU32(DEFAULT_REALM_SPEED_BPS),
+      xdr.ScVal.scvBytes(seed32),
+    );
+    const tx = new TransactionBuilder(deployerAccount, {
+      fee: DEFAULT_BASE_FEE,
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(op)
+      .setTimeout(60)
+      .build();
+
+    const sim = await rpcServer.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) {
+      if (/Error\(Contract,\s*#3\)|RealmAlreadyExists/i.test(sim.error)) {
+        initializedRealms.add(rid);
+        return { ok: true, realmId: rid, alreadyInitialized: true };
+      }
+      throw new Error(`realm_core::init_realm(${rid}) simulation failed: ${sim.error}`);
+    }
+    if (!rpc.Api.isSimulationSuccess(sim)) {
+      throw new Error(
+        `realm_core::init_realm(${rid}) returned an unexpected simulation response`,
+      );
+    }
+
+    const prepared = rpc.assembleTransaction(tx, sim).build();
+    prepared.sign(deployerKp);
+    const submitRes = await submitSignedTestnetXdr(prepared.toXDR(), {
+      action: 'init_realm',
+      contractId: ctx.contracts.realm_core,
+    });
+    initializedRealms.add(rid);
+    return {
+      ok: true,
+      realmId: rid,
+      alreadyInitialized: false,
+      txHash: submitRes.txHash,
+      ledger: submitRes.ledger,
+      explorerUrl: submitRes.explorerUrl,
+    };
+  })();
+
+  initRealmInFlight.set(rid, run);
+  try {
+    return await run;
+  } finally {
+    initRealmInFlight.delete(rid);
+  }
+}
+
 /**
  * Returns the native XLM balance on Stellar Testnet via Horizon (`'0'` if unfunded).
  */
@@ -504,6 +770,160 @@ export async function getTestnetXlmBalance(address: string): Promise<string> {
   const addr = validateTestnetAddress(address);
   const record = await fetchAccountRecord(addr);
   return record.xlmBalance;
+}
+
+/**
+ * Returns enriched Stellar Testnet balance telemetry: native XLM, live SEP-41 `realm_gold`
+ * balance, live SEP-50 `realm_assets` NFT count, and verified on-chain Land Deed NFTs.
+ * Accepts either `{ address, realmId?, ownedCoords? }` or a plain `address` string.
+ */
+export async function getTestnetBalance(
+  params: TestnetBalanceParams | string,
+): Promise<TestnetBalanceResult> {
+  const normalized: TestnetBalanceParams =
+    typeof params === 'string' ? { address: params } : params;
+  const addr = validateTestnetAddress(normalized.address);
+  const ctx = getTestnetContext();
+  const rpcServer = getRpcServer(ctx.rpcUrl);
+  const realmId =
+    normalized.realmId !== undefined
+      ? toU32(normalized.realmId, DEFAULT_REALM_ID, 'realmId')
+      : DEFAULT_REALM_ID;
+
+  const [record, rawGld, nftBalance] = await Promise.all([
+    fetchAccountRecord(addr),
+    readGoldBalance(rpcServer, ctx.deployer, ctx.contracts.realm_gold, addr),
+    readAssetsBalance(rpcServer, ctx.deployer, ctx.contracts.realm_assets, addr),
+  ]);
+
+  const coordsToCheck = Array.isArray(normalized.ownedCoords)
+    ? normalized.ownedCoords
+        .filter(
+          (c): c is { q: number; r: number } =>
+            Boolean(c) &&
+            typeof c === 'object' &&
+            Number.isInteger(c.q) &&
+            Number.isInteger(c.r) &&
+            c.q >= 0 &&
+            c.q < 16 &&
+            c.r >= 0 &&
+            c.r < 16,
+        )
+        .slice(0, MAX_DEED_BALANCE_CHECKS)
+    : [];
+
+  const onChainDeeds: TestnetOnChainDeed[] = [];
+  if (coordsToCheck.length > 0) {
+    const deedChecks = await Promise.allSettled(
+      coordsToCheck.map(async ({ q, r }) => {
+        const res = await getOnChainDeedOwner(realmId, q, r);
+        return { ...res, q, r };
+      }),
+    );
+    for (const check of deedChecks) {
+      if (check.status === 'fulfilled' && check.value.owner === addr) {
+        onChainDeeds.push({
+          tokenId: check.value.tokenId,
+          q: check.value.q,
+          r: check.value.r,
+          realmId,
+        });
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    address: addr,
+    funded: record.exists,
+    xlmBalance: record.xlmBalance,
+    gldBalance: formatStroopsToDecimal(rawGld ?? 0n, 7),
+    nftBalance,
+    onChainDeeds,
+    explorerUrl: `${ctx.explorerBase}/account/${addr}`,
+  };
+}
+
+/**
+ * Mints a real SEP-50 Relic NFT on Stellar Testnet `realm_assets::mint_relic` using
+ * the authorized local deployer/minter keypair, waits for JSON-RPC confirmation,
+ * and returns the confirmed transaction receipt and minted tokenId.
+ */
+export async function mintTestnetRelicNft(
+  params: TestnetMintRelicParams,
+): Promise<TestnetMintRelicResult> {
+  const recipient = validateTestnetAddress(params.recipient);
+  const relicKindId = parseRelicKind(params.relicKind);
+  const defaults = DEFAULT_RELIC_STATS[relicKindId] ?? { powerBonus: 15, rarity: 2 };
+  const powerBonus = toU32(params.powerBonus, defaults.powerBonus, 'powerBonus');
+  const rarity = toU32(params.rarity, defaults.rarity, 'rarity');
+  const realmId =
+    params.realmId !== undefined ? toU32(params.realmId, DEFAULT_REALM_ID, 'realmId') : undefined;
+
+  const ctx = getTestnetContext();
+  const deployerKp = loadLocalDeployerKeypair(ctx.deployer);
+  if (!deployerKp) {
+    throw new Error(
+      'Local deployer identity is not available on this node to sign realm_assets::mint_relic',
+    );
+  }
+
+  const tokenId =
+    params.tokenId !== undefined
+      ? toU32(params.tokenId, undefined, 'tokenId')
+      : ((0x8000_0000 | (crypto.randomBytes(4).readUInt32BE(0) & 0x7fff_ffff)) >>> 0);
+
+  const rpcServer = getRpcServer(ctx.rpcUrl);
+  const deployerAccount = await rpcServer.getAccount(ctx.deployer);
+  const assets = new Contract(ctx.contracts.realm_assets);
+  const op = assets.call(
+    'mint_relic',
+    new Address(ctx.deployer).toScVal(),
+    new Address(recipient).toScVal(),
+    xdr.ScVal.scvU32(tokenId),
+    xdr.ScVal.scvU32(relicKindId),
+    xdr.ScVal.scvU32(powerBonus),
+    xdr.ScVal.scvU32(rarity),
+  );
+
+  const tx = new TransactionBuilder(deployerAccount, {
+    fee: DEFAULT_BASE_FEE,
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(op)
+    .setTimeout(60)
+    .build();
+
+  const sim = await rpcServer.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new Error(`realm_assets::mint_relic simulation failed: ${sim.error}`);
+  }
+  if (!rpc.Api.isSimulationSuccess(sim)) {
+    throw new Error('realm_assets::mint_relic returned an unexpected simulation response');
+  }
+
+  const prepared = rpc.assembleTransaction(tx, sim).build();
+  prepared.sign(deployerKp);
+  const submitRes = await submitSignedTestnetXdr(prepared.toXDR(), {
+    action: 'mint_relic',
+    contractId: ctx.contracts.realm_assets,
+  });
+
+  return {
+    ok: true,
+    txHash: submitRes.txHash,
+    ledger: submitRes.ledger,
+    tokenId,
+    contractId: ctx.contracts.realm_assets,
+    explorerUrl: submitRes.explorerUrl,
+    recipient,
+    relicKind: relicKindId,
+    powerBonus,
+    rarity,
+    ...(params.name ? { name: params.name } : {}),
+    ...(params.bonusDesc ? { bonusDesc: params.bonusDesc } : {}),
+    ...(realmId !== undefined ? { realmId } : {}),
+  };
 }
 
 /**
@@ -519,14 +939,12 @@ export function computeDeedTokenId(realmId: number, q: number, r: number): numbe
 
 /**
  * Queries `realm_assets::owner_of(token_id)` on Stellar Testnet via read-only simulation
- * to verify real on-chain SEP-50 Land Deed NFT ownership (`owner: null` if unminted).
+ * to verify real on-chain SEP-50 NFT ownership (Land Deed or Relic; `owner: null` if unminted).
  */
-export async function getOnChainDeedOwner(
-  realmId: number,
-  q: number,
-  r: number,
+export async function getOnChainAssetOwner(
+  tokenId: number,
 ): Promise<{ tokenId: number; owner: string | null }> {
-  const tokenId = computeDeedTokenId(realmId, q, r);
+  const tid = toU32(tokenId, undefined, 'tokenId');
   const ctx = getTestnetContext();
   const rpcServer = getRpcServer(ctx.rpcUrl);
   const assets = new Contract(ctx.contracts.realm_assets);
@@ -534,24 +952,36 @@ export async function getOnChainDeedOwner(
     fee: '100',
     networkPassphrase: Networks.TESTNET,
   })
-    .addOperation(assets.call('owner_of', xdr.ScVal.scvU32(tokenId)))
+    .addOperation(assets.call('owner_of', xdr.ScVal.scvU32(tid)))
     .setTimeout(30)
     .build();
 
   const sim = await rpcServer.simulateTransaction(tx);
   if (rpc.Api.isSimulationSuccess(sim) && sim.result) {
     const val = scValToNative(sim.result.retval);
-    return { tokenId, owner: val ? String(val) : null };
+    return { tokenId: tid, owner: val ? String(val) : null };
   }
   if (rpc.Api.isSimulationError(sim)) {
     // stellar_tokens::non_fungible::Base::owner_of panics with Error(Contract, #200)
-    // (NonExistentToken) when the deed has not been minted yet.
+    // (NonExistentToken) when the token has not been minted yet.
     if (/Error\(Contract,\s*#200\)|NonExistentToken|MetadataNotFound/i.test(sim.error)) {
-      return { tokenId, owner: null };
+      return { tokenId: tid, owner: null };
     }
-    throw new Error(`realm_assets::owner_of(${tokenId}) simulation failed: ${sim.error}`);
+    throw new Error(`realm_assets::owner_of(${tid}) simulation failed: ${sim.error}`);
   }
-  throw new Error(`realm_assets::owner_of(${tokenId}) returned an unexpected simulation response`);
+  throw new Error(`realm_assets::owner_of(${tid}) returned an unexpected simulation response`);
+}
+
+/**
+ * Queries `realm_assets::owner_of(token_id)` on Stellar Testnet via read-only simulation
+ * to verify real on-chain SEP-50 Land Deed NFT ownership (`owner: null` if unminted).
+ */
+export async function getOnChainDeedOwner(
+  realmId: number,
+  q: number,
+  r: number,
+): Promise<{ tokenId: number; owner: string | null }> {
+  return getOnChainAssetOwner(computeDeedTokenId(realmId, q, r));
 }
 
 /**
@@ -692,6 +1122,11 @@ export async function buildTestnetTx(
   const args = params.args ?? {};
   const allowVerifyFallback = args.allowVerifyFallback !== false;
 
+  const realmId = toU32(args.realmId ?? args.realm_id, DEFAULT_REALM_ID, 'realmId');
+  if (params.action === 'claim_stronghold' && realmId > 2) {
+    await ensureOnChainRealmInitialized(realmId);
+  }
+
   let sourceAccount: Account;
   try {
     sourceAccount = await rpcServer.getAccount(addr);
@@ -754,7 +1189,6 @@ export async function buildTestnetTx(
     });
   }
 
-  const realmId = toU32(args.realmId ?? args.realm_id, DEFAULT_REALM_ID, 'realmId');
   let op: xdr.Operation;
   let claimCoords: { q: number; r: number } | null = null;
 
@@ -809,9 +1243,20 @@ export async function buildTestnetTx(
     }
     const q = toU32(args.q, undefined, 'q');
     const r = toU32(args.r, undefined, 'r');
+    if (q >= 16 || r >= 16) {
+      throw new Error(`Invalid stronghold coordinates (${q},${r}) — realm_core GRID_SIZE is 16 (0..15)`);
+    }
     const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
     const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
     const commitmentBytes = toBytes32Buffer(commitmentSource, 'commitment');
+    if (args.commitment !== undefined && proofBundle.publicSignals[0] !== undefined) {
+      const signalBytes = toBytes32Buffer(proofBundle.publicSignals[0], 'publicSignals[0]');
+      if (!commitmentBytes.equals(signalBytes)) {
+        throw new Error(
+          'commit_garrison commitment does not match proof publicSignals[0]',
+        );
+      }
+    }
     const threatTier = toU32(
       args.threatTier ?? args.threat_tier ?? proofBundle.publicSignals[1],
       undefined,
@@ -842,15 +1287,36 @@ export async function buildTestnetTx(
       undefined,
       'fromR',
     );
+    if (fromQ >= 16 || fromR >= 16) {
+      throw new Error(
+        `Invalid origin coordinates (${fromQ},${fromR}) — realm_core GRID_SIZE is 16 (0..15)`,
+      );
+    }
     const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
     const commitmentSource =
       args.marchCommitment ?? args.march_commitment ?? args.commitment ?? proofBundle.publicSignals[0];
     const commitmentBytes = toBytes32Buffer(commitmentSource, 'marchCommitment');
+    if (
+      (args.marchCommitment !== undefined ||
+        args.march_commitment !== undefined ||
+        args.commitment !== undefined) &&
+      proofBundle.publicSignals[0] !== undefined
+    ) {
+      const signalBytes = toBytes32Buffer(proofBundle.publicSignals[0], 'publicSignals[0]');
+      if (!commitmentBytes.equals(signalBytes)) {
+        throw new Error(
+          'launch_stealth_march commitment does not match proof publicSignals[0]',
+        );
+      }
+    }
     const squadSize = toU32(
       args.squadSize ?? args.squad_size ?? proofBundle.publicSignals[1],
       undefined,
       'squadSize',
     );
+    if (squadSize < 1) {
+      throw new Error('launch_stealth_march squadSize must be >= 1');
+    }
 
     op = realmCore.call(
       'launch_stealth_march',
@@ -865,6 +1331,9 @@ export async function buildTestnetTx(
   } else if (params.action === 'upgrade_structure') {
     const q = toU32(args.q, undefined, 'q');
     const r = toU32(args.r, undefined, 'r');
+    if (q >= 16 || r >= 16) {
+      throw new Error(`Invalid stronghold coordinates (${q},${r}) — realm_core GRID_SIZE is 16 (0..15)`);
+    }
     const structureKind = parseStructureKind(
       args.structureKind ?? args.structure_kind ?? args.structure,
     );

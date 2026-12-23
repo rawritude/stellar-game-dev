@@ -1,7 +1,9 @@
 #!/usr/bin/env tsx
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -11,9 +13,11 @@ import {
   hexDistance,
   totalSquadUnits,
   type Bounty,
+  type ProofReceipt,
   type RealmSnapshot,
   type ScoutQueryType,
   type Squad,
+  type TileState,
   type TrapType,
 } from '@hex-and-dagger/agent-sdk';
 
@@ -98,6 +102,282 @@ if (initialKey.source === 'generated') {
 }
 
 // ============================================================================
+// Local Stellar XDR Signer, Prover Loader & Session Proof Cache
+// ============================================================================
+
+const agentSdkRequire = createRequire(
+  fileURLToPath(new URL('../../agent-sdk/package.json', import.meta.url)),
+);
+
+interface StellarTransactionLike {
+  sign(keypair: HexDaggerAgent['keypair']): void;
+  toXDR(): string;
+}
+
+interface StellarSdkSubset {
+  TransactionBuilder: {
+    fromXDR(xdr: string, networkPassphrase: string): StellarTransactionLike;
+  };
+  Networks: {
+    TESTNET: string;
+  };
+}
+
+let cachedStellarSdk: StellarSdkSubset | null = null;
+
+function loadStellarSdk(): StellarSdkSubset {
+  if (!cachedStellarSdk) {
+    const mod = agentSdkRequire('@stellar/stellar-sdk') as StellarSdkSubset;
+    if (typeof mod?.TransactionBuilder?.fromXDR !== 'function' || !mod?.Networks?.TESTNET) {
+      throw new Error(
+        'Failed to load @stellar/stellar-sdk TransactionBuilder via @hex-and-dagger/agent-sdk',
+      );
+    }
+    cachedStellarSdk = mod;
+  }
+  return cachedStellarSdk;
+}
+
+/**
+ * Signs an unsigned Soroban transaction envelope locally using the agent's Ed25519 keypair.
+ * Never logs or exposes the secret seed (`S...`).
+ */
+function signSorobanXdr(
+  me: HexDaggerAgent,
+  unsignedXdr: string,
+  networkPassphrase?: string,
+): string {
+  const { TransactionBuilder, Networks } = loadStellarSdk();
+  const passphrase = networkPassphrase?.trim() || Networks.TESTNET;
+  const tx = TransactionBuilder.fromXDR(unsignedXdr, passphrase);
+  tx.sign(me.keypair);
+  return tx.toXDR();
+}
+
+type ProverModule = typeof import('@hex-and-dagger/circuits/prover');
+let cachedProver: ProverModule | null = null;
+
+async function loadProver(): Promise<ProverModule> {
+  if (!cachedProver) {
+    const proverPath = agentSdkRequire.resolve('@hex-and-dagger/circuits/prover');
+    cachedProver = (await import(pathToFileURL(proverPath).href)) as ProverModule;
+  }
+  return cachedProver;
+}
+
+async function postNodeAction<T extends Record<string, unknown>>(
+  me: HexDaggerAgent,
+  action: string,
+  body: Record<string, unknown>,
+  includeRealmId = true,
+): Promise<T> {
+  const fullBody: Record<string, unknown> = includeRealmId
+    ? { realmId: me.realmId, address: me.address, ...body }
+    : { address: me.address, ...body };
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-stellar-address': me.address,
+  };
+  if (me.signRequests) {
+    const timestamp = String(Date.now());
+    const payload = Buffer.from(`${timestamp}:${JSON.stringify(fullBody)}`, 'utf8');
+    const sig = me.keypair.sign(payload).toString('base64');
+    headers['x-stellar-timestamp'] = timestamp;
+    headers['x-stellar-signature'] = sig;
+  }
+  const res = await fetch(`${me.nodeUrl}/api/action/${action}`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(fullBody),
+  });
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok || data.ok === false) {
+    throw new Error(
+      `POST /api/action/${action} failed (${res.status}): ${String(data.error ?? res.statusText)}`,
+    );
+  }
+  return data as T;
+}
+
+type CachedCircuit = 'garrison_commit' | 'stealth_march' | 'scout_response';
+
+interface CachedProofBundle {
+  proofId: string;
+  circuit: CachedCircuit;
+  realmId: number;
+  q?: number;
+  r?: number;
+  fromQ?: number;
+  fromR?: number;
+  commitment?: string;
+  threatTier?: number;
+  squadSize?: number;
+  proof: Record<string, unknown>;
+  publicSignals: string[];
+  timestamp: number;
+}
+
+const proofCacheById = new Map<string, CachedProofBundle>();
+const latestProofByCircuit = new Map<CachedCircuit, CachedProofBundle>();
+const latestProofByRealmCircuit = new Map<string, CachedProofBundle>();
+const latestProofByCoord = new Map<string, CachedProofBundle>();
+
+function cacheProofBundle(bundle: CachedProofBundle): void {
+  proofCacheById.set(bundle.proofId, bundle);
+  latestProofByCircuit.set(bundle.circuit, bundle);
+  latestProofByRealmCircuit.set(`${bundle.realmId}:${bundle.circuit}`, bundle);
+  if (bundle.q !== undefined && bundle.r !== undefined) {
+    latestProofByCoord.set(`${bundle.realmId}:${bundle.circuit}:${bundle.q},${bundle.r}`, bundle);
+  }
+  if (bundle.fromQ !== undefined && bundle.fromR !== undefined) {
+    latestProofByCoord.set(`${bundle.realmId}:${bundle.circuit}:${bundle.fromQ},${bundle.fromR}`, bundle);
+  }
+  if (proofCacheById.size > 64) {
+    const oldest = proofCacheById.keys().next().value;
+    if (oldest) proofCacheById.delete(oldest);
+  }
+}
+
+function recordReceiptIfPresent(
+  realmId: number,
+  receipt: {
+    id: string;
+    circuit: CachedCircuit;
+    publicSignals: string[];
+    proof?: Record<string, unknown>;
+    timestamp: number;
+  },
+  meta: {
+    q?: number;
+    r?: number;
+    fromQ?: number;
+    fromR?: number;
+    commitment?: string;
+    threatTier?: number;
+    squadSize?: number;
+  },
+): void {
+  if (!receipt.proof || !Array.isArray(receipt.publicSignals) || receipt.publicSignals.length === 0) {
+    return;
+  }
+  cacheProofBundle({
+    proofId: receipt.id,
+    circuit: receipt.circuit,
+    realmId,
+    ...meta,
+    proof: receipt.proof,
+    publicSignals: receipt.publicSignals.map(String),
+    timestamp: receipt.timestamp,
+  });
+}
+
+async function resolveProofBundleForAnchor(params: {
+  me: HexDaggerAgent;
+  action: 'claim_stronghold' | 'commit_garrison' | 'launch_stealth_march' | 'verify_proof';
+  q?: number;
+  r?: number;
+  proofId?: string;
+}): Promise<CachedProofBundle> {
+  const { me, action, q, r, proofId } = params;
+
+  const expectedCircuit: CachedCircuit | null =
+    action === 'claim_stronghold' || action === 'commit_garrison'
+      ? 'garrison_commit'
+      : action === 'launch_stealth_march'
+        ? 'stealth_march'
+        : null;
+
+  if (proofId) {
+    const cached = proofCacheById.get(proofId);
+    if (cached) {
+      if (expectedCircuit && cached.circuit !== expectedCircuit) {
+        throw new Error(
+          `Proof ${proofId} is for circuit "${cached.circuit}", but ${action} requires "${expectedCircuit}"`,
+        );
+      }
+      return cached;
+    }
+
+    const snap = await me.getRealm(me.realmId);
+    const found = snap.recentProofs.find((p) => p.id === proofId);
+    if (!found) {
+      throw new Error(`Proof receipt "${proofId}" not found in session cache or shard ${me.realmId}`);
+    }
+    if (!found.proof) {
+      throw new Error(
+        `Proof receipt "${proofId}" no longer has its proof body in recentProofs (pruned). Generate a fresh proof first.`,
+      );
+    }
+    if (expectedCircuit && found.circuit !== expectedCircuit) {
+      throw new Error(
+        `Proof ${proofId} is for circuit "${found.circuit}", but ${action} requires "${expectedCircuit}"`,
+      );
+    }
+    const bundle: CachedProofBundle = {
+      proofId: found.id,
+      circuit: found.circuit,
+      realmId: me.realmId,
+      proof: found.proof,
+      publicSignals: found.publicSignals.map(String),
+      timestamp: found.timestamp,
+    };
+    cacheProofBundle(bundle);
+    return bundle;
+  }
+
+  // Check session cache first
+  if (expectedCircuit) {
+    if (q !== undefined && r !== undefined) {
+      const byCoord = latestProofByCoord.get(`${me.realmId}:${expectedCircuit}:${q},${r}`);
+      if (byCoord) return byCoord;
+    }
+    const byRealm = latestProofByRealmCircuit.get(`${me.realmId}:${expectedCircuit}`);
+    if (byRealm) return byRealm;
+    const byCircuit = latestProofByCircuit.get(expectedCircuit);
+    if (byCircuit) return byCircuit;
+  } else {
+    // verify_proof: pick the most recent cached proof across all circuits
+    const allCached = Array.from(latestProofByCircuit.values()).sort(
+      (a, b) => b.timestamp - a.timestamp,
+    );
+    if (allCached[0]) return allCached[0];
+  }
+
+  // Fall back to realm recentProofs (preferring this agent's own verified proofs)
+  const snap = await me.getRealm(me.realmId);
+  const candidates = snap.recentProofs
+    .filter((p) => p.verified && Boolean(p.proof) && (!expectedCircuit || p.circuit === expectedCircuit))
+    .reverse();
+
+  const mine =
+    action === 'claim_stronghold'
+      ? candidates.find((p) => p.prover === me.address && String(p.publicSignals[2]) === '10') ??
+        candidates.find((p) => p.prover === me.address)
+      : candidates.find((p) => p.prover === me.address);
+
+  const chosen = mine ?? candidates[0];
+  if (!chosen || !chosen.proof) {
+    const hint = expectedCircuit
+      ? `Generate a ${expectedCircuit} proof first (e.g. via ${
+          action === 'launch_stealth_march' ? 'launch_stealth_march' : 'claim_stronghold or seal_zk_garrison'
+        })`
+      : 'Generate a ZK proof first (claim_stronghold, seal_zk_garrison, or launch_stealth_march)';
+    throw new Error(`No cached or recent verified proof bundle found for ${action}. ${hint}.`);
+  }
+
+  const bundle: CachedProofBundle = {
+    proofId: chosen.id,
+    circuit: chosen.circuit,
+    realmId: me.realmId,
+    proof: chosen.proof,
+    publicSignals: chosen.publicSignals.map(String),
+    timestamp: chosen.timestamp,
+  };
+  cacheProofBundle(bundle);
+  return bundle;
+}
+
+// ============================================================================
 // Lazy Auto-Registration & Automated ZK Defense Watcher
 // ============================================================================
 
@@ -112,6 +392,7 @@ function startWatcherForCurrentAgent(): void {
   activeAgent.startDefenseWatcher({
     pollIntervalMs: 1500,
     onScoutAnswered: (scout, receipt) => {
+      recordReceiptIfPresent(activeAgent.realmId, receipt, { q: scout.q, r: scout.r });
       logStderr(
         `DefenseWatcher answered ZK scout ${scout.id} at (${scout.q},${scout.r}) in shard ${activeAgent.realmId} (proof ${receipt.id})`,
       );
@@ -460,7 +741,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 // ============================================================================
-// MCP Server & 12 Tactical Tools
+// MCP Server & 15 Tactical & On-Chain Tools
 // ============================================================================
 
 const server = new McpServer({
@@ -553,7 +834,7 @@ server.tool(
 // 4. claim_stronghold
 server.tool(
   'claim_stronghold',
-  'Claim an unowned hex as your Stronghold and mint a SEP-50 Land Deed by forging a real local BN254 Groth16 garrison_commit ZK proof (max 12 starter units).',
+  'Claim an unowned hex as your Stronghold and mint a SEP-50 Land Deed by forging a real local BN254 Groth16 garrison_commit ZK proof (max 12 starter units; uses maxTotalUnits=10 when squad <= 10 for zero-fallback Soroban realm_core anchoring).',
   {
     q: z.number().int().min(0).max(63).describe('Hex axial q coordinate.'),
     r: z.number().int().min(0).max(63).describe('Hex axial r coordinate.'),
@@ -582,21 +863,111 @@ server.tool(
         return errResult(new Error(`Starter stronghold squad must total between 1 and 12 units (got ${total}).`));
       }
 
-      const res = await me.claimStronghold(q, r, squad, (trap ?? 0) as TrapType);
-      const profile = res.snapshot.lords[me.address];
+      const trapType = (trap ?? 0) as TrapType;
+      const maxTotalUnits = total <= 10 ? 10 : 12;
+
+      let tile: TileState;
+      let proofReceipt: ProofReceipt;
+      let snapshot: RealmSnapshot;
+      let threatTier: number;
+      let commitment: string;
+      let proveTimeMs: number;
+
+      if (maxTotalUnits === 10) {
+        // Prove directly with maxTotalUnits=10 to match Soroban realm_core::STARTING_UNITS=10
+        const { proveGarrisonCommit, randomFieldSalt } = await loadProver();
+        const salt = randomFieldSalt();
+        const proved = await proveGarrisonCommit({
+          vanguard: squad.vanguard,
+          ranger: squad.ranger,
+          arcanist: squad.arcanist,
+          raider: squad.raider,
+          trap: trapType,
+          salt,
+          maxTotalUnits: 10,
+        });
+
+        const res = await postNodeAction<{
+          ok: true;
+          tile: TileState;
+          proofReceipt: ProofReceipt;
+          snapshot: RealmSnapshot;
+        }>(me, 'claim-stronghold', {
+          q,
+          r,
+          commitment: proved.commitment,
+          threatTier: proved.threatTier,
+          proof: proved.proof,
+          publicSignals: proved.publicSignals,
+          provingMs: proved.proveTimeMs,
+        });
+
+        // Keep DefenseWatcher able to answer incoming scouts & siege reveals
+        const internalGarrisons = (me as unknown as { garrisons?: Map<string, unknown> }).garrisons;
+        if (internalGarrisons instanceof Map) {
+          internalGarrisons.set(`${q},${r}`, {
+            q,
+            r,
+            squad: { ...squad },
+            trap: trapType,
+            salt,
+            commitment: proved.commitment,
+            threatTier: proved.threatTier,
+          });
+        }
+
+        tile = res.tile;
+        proofReceipt = res.proofReceipt;
+        snapshot = res.snapshot;
+        threatTier = proved.threatTier;
+        commitment = proved.commitment;
+        proveTimeMs = proved.proveTimeMs;
+
+        cacheProofBundle({
+          proofId: proofReceipt.id,
+          circuit: 'garrison_commit',
+          realmId: me.realmId,
+          q,
+          r,
+          commitment,
+          threatTier,
+          proof: proved.proof as unknown as Record<string, unknown>,
+          publicSignals: proved.publicSignals.map(String),
+          timestamp: proofReceipt.timestamp,
+        });
+      } else {
+        const res = await me.claimStronghold(q, r, squad, trapType);
+        tile = res.tile;
+        proofReceipt = res.proofReceipt;
+        snapshot = res.snapshot;
+        threatTier = res.witness.threatTier;
+        commitment = res.witness.commitment;
+        proveTimeMs = res.proveTimeMs;
+
+        recordReceiptIfPresent(me.realmId, proofReceipt, {
+          q,
+          r,
+          commitment,
+          threatTier,
+        });
+      }
+
+      const profile = snapshot.lords[me.address];
       return okResult({
         ok: true,
         q,
         r,
-        biome: res.tile.biome,
-        deedTokenId: res.tile.deedTokenId,
-        threatTier: res.witness.threatTier,
-        reserveUnits: res.tile.reserveUnits,
+        biome: tile.biome,
+        deedTokenId: tile.deedTokenId,
+        threatTier,
+        reserveUnits: tile.reserveUnits,
         squad,
-        trap: res.witness.trap,
-        commitment: res.witness.commitment,
-        proofVerified: res.proofReceipt.verified,
-        proveTimeMs: res.proveTimeMs,
+        trap: trapType,
+        maxTotalUnits,
+        commitment,
+        proofId: proofReceipt.id,
+        proofVerified: proofReceipt.verified,
+        proveTimeMs,
         gold: profile?.gold ?? null,
         essence: profile?.essence ?? null,
         bondedGold: profile?.bondedGold ?? null,
@@ -721,6 +1092,12 @@ server.tool(
       const me = await ensureReady();
       const squad = buildSquad({ vanguard, ranger, arcanist, raider });
       const res = await me.commitGarrison(q, r, squad, trap as TrapType);
+      recordReceiptIfPresent(me.realmId, res.proofReceipt, {
+        q,
+        r,
+        commitment: res.witness.commitment,
+        threatTier: res.witness.threatTier,
+      });
       return okResult({
         ok: true,
         q,
@@ -732,6 +1109,7 @@ server.tool(
         totalUnits: totalSquadUnits(squad),
         threatTier: res.witness.threatTier,
         commitment: res.witness.commitment,
+        proofId: res.proofReceipt.id,
         proofVerified: res.proofReceipt.verified,
         proveTimeMs: res.proveTimeMs,
       });
@@ -804,6 +1182,12 @@ server.tool(
       const me = await ensureReady();
       const squad = buildSquad({ vanguard, ranger, arcanist, raider });
       const res = await me.launchStealthMarch(fromQ, fromR, targetQ, targetR, squad);
+      recordReceiptIfPresent(me.realmId, res.proofReceipt, {
+        fromQ,
+        fromR,
+        commitment: res.witness.marchCommitment,
+        squadSize: res.march.squadSize,
+      });
       const now = res.snapshot.serverTime || Date.now();
       const etaInSec = secUntil(res.march.etaAt, now);
 
@@ -840,6 +1224,7 @@ server.tool(
         squad,
         squadSize: res.march.squadSize,
         marchCommitment: res.witness.marchCommitment,
+        proofId: res.proofReceipt.id,
         proofVerified: res.proofReceipt.verified,
         proveTimeMs: res.proveTimeMs,
         etaAt: res.march.etaAt,
@@ -986,6 +1371,265 @@ server.tool(
   },
 );
 
+// 13. fund_testnet_wallet
+server.tool(
+  'fund_testnet_wallet',
+  'Fund this MCP agent Stellar Ed25519 wallet on Stellar Testnet via Friendbot (10,000 XLM) and mint 500 starter SEP-41 GLD when the Testnet faucet is available.',
+  {},
+  async () => {
+    try {
+      const me = await ensureReady();
+      const res = await postNodeAction<{
+        ok: true;
+        address?: string;
+        funded?: boolean;
+        alreadyFunded?: boolean;
+        xlmBalance?: string;
+        goldFaucetTxHash?: string;
+        explorerAccountUrl?: string;
+      }>(me, 'testnet-fund', {}, false);
+
+      const address = res.address ?? me.address;
+      return okResult({
+        ok: true,
+        address,
+        funded: Boolean(res.funded || res.alreadyFunded),
+        xlmBalance: res.xlmBalance ?? '0',
+        gldMinted: Boolean(res.goldFaucetTxHash),
+        gldTxHash: res.goldFaucetTxHash ?? null,
+        explorerUrl: res.explorerAccountUrl ?? `https://stellar.expert/explorer/testnet/account/${address}`,
+      });
+    } catch (err) {
+      return errResult(err);
+    }
+  },
+);
+
+// 14. get_onchain_status
+server.tool(
+  'get_onchain_status',
+  'Inspect this MCP agent live Stellar Testnet status: XLM & SEP-41 GLD balances, verified on-chain SEP-50 Land Deeds, deployed Soroban contract IDs, and recent on-chain transactions.',
+  {
+    realmId: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('Optional shard ID to inspect for owned deeds and recent transactions (defaults to active shard).'),
+  },
+  async ({ realmId }) => {
+    try {
+      const me = await ensureReady();
+      const activeRealmId = realmId ?? me.realmId;
+      const snap = await me.getRealm(activeRealmId);
+      const ownedCoords = snap.tiles
+        .filter((t) => t.owner === me.address)
+        .slice(0, 12)
+        .map((t) => ({ q: t.q, r: t.r }));
+
+      const [balRes, contractsRes] = await Promise.all([
+        postNodeAction<{
+          ok: true;
+          address?: string;
+          funded?: boolean;
+          xlmBalance?: string;
+          gldBalance?: string;
+          nftBalance?: number;
+          onChainDeeds?: Array<{ tokenId: number; q: number; r: number; realmId: number }>;
+          explorerUrl?: string;
+        }>(
+          me,
+          'testnet-balance',
+          { realmId: activeRealmId, ownedCoords },
+          false,
+        ),
+        snap.deployedContracts
+          ? Promise.resolve(null)
+          : fetch(`${me.nodeUrl}/api/contracts`)
+              .then(async (r) => (r.ok ? ((await r.json()) as { testnet?: Record<string, unknown> | null }) : null))
+              .catch(() => null),
+      ]);
+
+      const xlmBalance = typeof balRes.xlmBalance === 'string' ? balRes.xlmBalance : '0';
+      const funded =
+        typeof balRes.funded === 'boolean' ? balRes.funded : Number.parseFloat(xlmBalance) > 0;
+      const deployedRaw = snap.deployedContracts ?? contractsRes?.testnet ?? null;
+      const deployedContracts =
+        deployedRaw && typeof deployedRaw === 'object' && 'contracts' in deployedRaw
+          ? deployedRaw.contracts
+          : deployedRaw;
+      const recentOnChainTxs = (snap.recentOnChainTxs ?? []).slice(-10).map((tx) => ({
+        txHash: tx.txHash,
+        action: tx.action,
+        address: tx.address,
+        contractId: tx.contractId ?? null,
+        ledger: tx.ledger,
+        explorerUrl: tx.explorerUrl,
+        timestamp: tx.timestamp,
+      }));
+
+      return okResult({
+        ok: true,
+        address: me.address,
+        network: 'testnet',
+        funded,
+        xlmBalance,
+        gldBalance: typeof balRes.gldBalance === 'string' ? balRes.gldBalance : null,
+        onChainDeeds: Array.isArray(balRes.onChainDeeds) ? balRes.onChainDeeds : [],
+        deployedContracts,
+        recentOnChainTxs,
+        explorerUrl:
+          typeof balRes.explorerUrl === 'string'
+            ? balRes.explorerUrl
+            : `https://stellar.expert/explorer/testnet/account/${me.address}`,
+      });
+    } catch (err) {
+      return errResult(err);
+    }
+  },
+);
+
+// 15. anchor_onchain_action
+server.tool(
+  'anchor_onchain_action',
+  'Build, locally sign with this agent Ed25519 keypair, and submit a real Soroban Testnet transaction (claim_stronghold, commit_garrison, upgrade_structure, launch_stealth_march, or verify_proof). Reuses cached session Groth16 proof bundles automatically when proofId is omitted.',
+  {
+    action: z
+      .enum(['claim_stronghold', 'commit_garrison', 'upgrade_structure', 'launch_stealth_march', 'verify_proof'])
+      .describe('Soroban Testnet action to build, sign locally, and submit.'),
+    q: z.number().int().min(0).max(15).optional().describe('Hex axial q coordinate (0..15).'),
+    r: z.number().int().min(0).max(15).optional().describe('Hex axial r coordinate (0..15).'),
+    structure: z
+      .enum(['keep', 'barracks', 'watchtower', 'vault'])
+      .optional()
+      .describe('Structure to upgrade (required for upgrade_structure).'),
+    proofId: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Optional proof receipt ID from the realm or this session (defaults to the most recent matching proof).'),
+    allowVerifyFallback: z
+      .boolean()
+      .optional()
+      .describe('If true (default), falls back to zk_veil::verify_proof when realm_core rejects a proof-backed action.'),
+  },
+  async ({ action, q, r, structure, proofId, allowVerifyFallback }) => {
+    try {
+      const me = await ensureReady();
+      const useFallback = allowVerifyFallback ?? true;
+
+      let args: Record<string, unknown>;
+      if (action === 'upgrade_structure') {
+        if (q === undefined || r === undefined || !structure) {
+          throw new Error('q, r, and structure are required for upgrade_structure');
+        }
+        args = {
+          realmId: me.realmId,
+          q,
+          r,
+          structure,
+          allowVerifyFallback: false,
+        };
+      } else {
+        const bundle = await resolveProofBundleForAnchor({ me, action, q, r, proofId });
+        if (action === 'claim_stronghold' || action === 'commit_garrison') {
+          const targetQ = q ?? bundle.q;
+          const targetR = r ?? bundle.r;
+          if (targetQ === undefined || targetR === undefined) {
+            throw new Error(`q and r are required to anchor ${action}`);
+          }
+          args = {
+            realmId: me.realmId,
+            q: targetQ,
+            r: targetR,
+            circuit: bundle.circuit,
+            proof: bundle.proof,
+            publicSignals: bundle.publicSignals,
+            commitment: bundle.commitment ?? bundle.publicSignals[0],
+            threatTier:
+              bundle.threatTier ??
+              (bundle.publicSignals[1] !== undefined ? Number(bundle.publicSignals[1]) : undefined),
+            allowVerifyFallback: useFallback,
+          };
+        } else if (action === 'launch_stealth_march') {
+          const fromQ =
+            q ?? bundle.fromQ ?? (bundle.publicSignals[2] !== undefined ? Number(bundle.publicSignals[2]) : undefined);
+          const fromR =
+            r ?? bundle.fromR ?? (bundle.publicSignals[3] !== undefined ? Number(bundle.publicSignals[3]) : undefined);
+          if (fromQ === undefined || fromR === undefined) {
+            throw new Error('Origin q and r are required to anchor launch_stealth_march');
+          }
+          args = {
+            realmId: me.realmId,
+            fromQ,
+            fromR,
+            circuit: bundle.circuit,
+            proof: bundle.proof,
+            publicSignals: bundle.publicSignals,
+            marchCommitment: bundle.commitment ?? bundle.publicSignals[0],
+            squadSize:
+              bundle.squadSize ??
+              (bundle.publicSignals[1] !== undefined ? Number(bundle.publicSignals[1]) : undefined),
+            allowVerifyFallback: useFallback,
+          };
+        } else {
+          // verify_proof
+          args = {
+            realmId: me.realmId,
+            circuit: bundle.circuit,
+            proof: bundle.proof,
+            publicSignals: bundle.publicSignals,
+            allowVerifyFallback: useFallback,
+          };
+        }
+      }
+
+      const built = await postNodeAction<{
+        ok: true;
+        network: string;
+        networkPassphrase: string;
+        unsignedXdr: string;
+        contractId: string;
+        action: string;
+        fallbackReason?: string;
+      }>(me, 'testnet-build-tx', { action, args }, false);
+
+      const signedXdr = signSorobanXdr(me, built.unsignedXdr, built.networkPassphrase);
+
+      const submitted = await postNodeAction<{
+        ok: true;
+        txHash: string;
+        ledger: number;
+        status: string;
+        explorerUrl: string;
+        action?: string;
+        contractId?: string;
+      }>(
+        me,
+        'testnet-submit-tx',
+        {
+          signedXdr,
+          action: built.action ?? action,
+          contractId: built.contractId,
+        },
+        true,
+      );
+
+      return okResult({
+        ok: true,
+        action: submitted.action ?? built.action ?? action,
+        txHash: submitted.txHash,
+        ledger: submitted.ledger,
+        contractId: submitted.contractId ?? built.contractId,
+        explorerUrl: submitted.explorerUrl,
+        fallbackReason: built.fallbackReason ?? null,
+      });
+    } catch (err) {
+      return errResult(err);
+    }
+  },
+);
+
 // ============================================================================
 // Stdio Transport Bootstrap & Graceful Shutdown
 // ============================================================================
@@ -1005,7 +1649,7 @@ async function main(): Promise<void> {
 
   await server.connect(transport);
   logStderr(
-    `Started stdio MCP server (12 tools) | callsign="${CALLSIGN}" | wallet=${agent.address} | shard=${agent.realmId} | node=${NODE_URL}`,
+    `Started stdio MCP server (15 tools) | callsign="${CALLSIGN}" | wallet=${agent.address} | shard=${agent.realmId} | node=${NODE_URL}`,
   );
 }
 

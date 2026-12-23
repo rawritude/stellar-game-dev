@@ -197,8 +197,8 @@ body,
   justify-content: space-between;
   flex-wrap: nowrap;
   white-space: nowrap;
-  gap: 8px;
-  padding: 0 12px;
+  gap: 6px;
+  padding: 0 10px;
   border-top: none;
   border-left: none;
   border-right: none;
@@ -213,13 +213,13 @@ body,
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .brand-emblem {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   object-fit: contain;
   border: none;
   background: transparent;
@@ -235,7 +235,7 @@ body,
 
 .brand-title {
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 700;
   line-height: 1;
   background: linear-gradient(180deg, #fef08a 0%, #fbbf24 55%, #f97316 100%);
@@ -255,7 +255,7 @@ body,
 .hud-pills {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   flex-wrap: nowrap;
   justify-content: center;
   min-width: 0;
@@ -264,15 +264,15 @@ body,
 .stat-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 32px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 99px;
   background: rgba(16, 12, 34, 0.88);
   border: 2px solid var(--ink-border);
   box-shadow: 0 2px 0 var(--ink-border), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   font-family: var(--font-display);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2124,6 +2124,383 @@ a.testnet-verify-badge:hover {
   color: #ffe4e6;
 }
 
+/* === WAVE 10 STYLES: Relic Vault, SEP-50 Deeds Shelf, Key Backup/Import, Battle Chronicle & Agent Arena === */
+
+/* Clickable RELICS trigger inside Pill 3 (preserves strictly 58px single-row header) */
+.relics-pill-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 5px;
+  margin-right: -4px;
+  border-radius: 99px;
+  border: 1.5px solid transparent;
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.relics-pill-trigger:hover,
+.relics-pill-trigger.active {
+  background: rgba(168, 85, 247, 0.28);
+  border-color: rgba(216, 180, 254, 0.72);
+}
+
+.relic-vault-popover {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% + 9px);
+  width: 326px;
+  max-height: 76vh;
+  overflow-y: auto;
+  padding: 11px;
+  z-index: 66;
+  white-space: normal;
+  border-color: #c084fc;
+  box-shadow: 0 7px 0 var(--ink-border), 0 14px 30px rgba(0, 0, 0, 0.55);
+  animation: popInUp 150ms cubic-bezier(0.22, 1.35, 0.36, 1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.relic-vault-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 7px;
+  border-bottom: 1.5px solid rgba(255, 255, 255, 0.1);
+}
+
+.relic-vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.relic-vault-item {
+  padding: 8px 9px;
+  border-radius: 12px;
+  background: rgba(12, 9, 28, 0.78);
+  border: 1.5px solid rgba(192, 132, 252, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.relic-vault-item.equipped {
+  border-color: #fbbf24;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.12) 0%, rgba(28, 19, 54, 0.88) 78%);
+}
+
+.relic-vault-sprite-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  border: 1.5px solid #c084fc;
+  background: rgba(25, 19, 52, 0.92);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+.relic-vault-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.relic-equipped-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  background: rgba(15, 118, 110, 0.28);
+  color: #99f6e4;
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.relic-equipped-chip:hover {
+  border-color: #fde047;
+  color: #fef08a;
+}
+
+.relic-vault-pool-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.relic-vault-pool-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 7px;
+  border-radius: 9px;
+  background: rgba(12, 9, 28, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.relic-vault-pool-card > div {
+  min-width: 0;
+  line-height: 1.25;
+  overflow-wrap: break-word;
+}
+
+/* Wallet Popover: Verified SEP-50 Deeds Shelf */
+.onchain-nft-shelf {
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(8, 22, 34, 0.72);
+  border: 1px solid rgba(45, 212, 191, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.onchain-deeds-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.onchain-deed-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: rgba(15, 118, 110, 0.36);
+  border: 1px solid rgba(94, 234, 212, 0.48);
+  color: #99f6e4;
+  font-size: 9px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.onchain-deed-chip:hover {
+  border-color: #fde047;
+  color: #fef08a;
+}
+
+/* Wallet Popover: Collapsible Backup / Import Key (S...) */
+.key-vault-section {
+  margin-top: 8px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(251, 191, 36, 0.28);
+  background: rgba(14, 10, 30, 0.72);
+  overflow: hidden;
+}
+
+.key-vault-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 9px;
+  border: none;
+  background: transparent;
+  color: #fde68a;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.key-vault-toggle:hover {
+  background: rgba(251, 191, 36, 0.1);
+}
+
+.key-vault-body {
+  padding: 0 9px 9px 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.key-secret-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: rgba(6, 4, 16, 0.85);
+  border: 1px solid rgba(251, 191, 36, 0.28);
+}
+
+.key-secret-value {
+  flex: 1;
+  min-width: 0;
+  font-size: 9.5px;
+  color: #fef08a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Battle Chronicle (LeftSidebarTabs World tab) */
+.chronicle-card {
+  border-color: rgba(251, 146, 60, 0.42);
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.1) 0%, rgba(21, 17, 44, 0.9) 75%);
+}
+
+.chronicle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 204px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.chronicle-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(12, 9, 28, 0.76);
+  border: 1.5px solid rgba(255, 255, 255, 0.08);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease, transform 90ms ease;
+}
+
+.chronicle-row:hover {
+  border-color: #fbbf24;
+  background: rgba(91, 75, 183, 0.26);
+  transform: translateX(1px);
+}
+
+.chronicle-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.chronicle-matchup {
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.chronicle-outcome {
+  font-family: var(--font-display);
+  font-size: 8.5px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 99px;
+  border: 1px solid var(--ink-border);
+  flex-shrink: 0;
+  letter-spacing: 0.03em;
+}
+
+.chronicle-outcome.win {
+  background: #854d0e;
+  color: #fef08a;
+}
+
+.chronicle-outcome.loss {
+  background: #0f766e;
+  color: #99f6e4;
+}
+
+.chronicle-outcome.rift {
+  background: #9d174d;
+  color: #fbcfe8;
+}
+
+.chronicle-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 9.5px;
+  color: #cbd5e1;
+}
+
+.chronicle-trap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: rgba(236, 72, 153, 0.26);
+  border: 1px solid rgba(244, 114, 182, 0.55);
+  color: #fbcfe8;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+/* 1-Click Live Agent Arena Launcher (Agents tab) */
+.arena-demo-box {
+  padding: 10px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(249, 115, 22, 0.18) 0%, rgba(56, 189, 248, 0.14) 100%);
+  border: 2px solid #fb923c;
+  box-shadow: inset 0 1px 0 rgba(254, 240, 138, 0.22);
+}
+
+.arena-launch-btn {
+  width: 100%;
+  padding: 9px 12px;
+  font-size: 13px;
+}
+
+.arena-agents-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.arena-agent-chip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(56, 189, 248, 0.34);
+  background: rgba(10, 14, 30, 0.82);
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.arena-agent-chip:hover {
+  border-color: #fde047;
+  background: rgba(30, 41, 78, 0.85);
+}
+
 /* Responsive adjustments */
 @media (max-width: 1180px) {
   .left-dock {
@@ -2223,6 +2600,12 @@ a.testnet-verify-badge:hover {
   }
   .stat-pill .label {
     display: none;
+  }
+  .relics-pill-trigger {
+    height: 22px;
+    padding: 0 3px;
+    font-size: 11px;
+    gap: 3px;
   }
   .treasury-pill {
     padding-right: 4px;

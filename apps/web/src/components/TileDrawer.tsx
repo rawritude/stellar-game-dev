@@ -103,6 +103,21 @@ interface TileDrawerProps {
 
 const UNIT_KEYS: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
 
+function getRelicRarity(relic: { kind: string; powerBonusBps: number }): {
+  label: 'Legendary' | 'Epic' | 'Rare';
+  bg: string;
+  color: string;
+  border: string;
+} {
+  if (relic.kind === 'crown_of_shards' || relic.powerBonusBps >= 1800) {
+    return { label: 'Legendary', bg: '#78350f', color: '#fef08a', border: '#fbbf24' };
+  }
+  if (relic.kind === 'rift_dagger' || relic.kind === 'siege_horn' || relic.powerBonusBps >= 1500) {
+    return { label: 'Epic', bg: '#581c87', color: '#e9d5ff', border: '#c084fc' };
+  }
+  return { label: 'Rare', bg: '#0c4a6e', color: '#bae6fd', border: '#38bdf8' };
+}
+
 function getCounterUnit(target: UnitKey): UnitKey {
   if (target === 'ranger' || target === 'arcanist') return 'raider';
   if (target === 'vanguard') return 'ranger';
@@ -1695,7 +1710,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       </div>
                     </div>
 
-                    {/* Equip SEP-50 Relic Selector (when player owns any Relics!) */}
+                    {/* Equip SEP-50 Relic Loadout Vault (when player owns any Relics!) */}
                     {myRelics.length > 0 && (
                       <div
                         className="game-card"
@@ -1708,7 +1723,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                           <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                             <img src={LOOT_CHEST_SPRITE} alt="Relics" className="pixel-art" style={{ width: 20, height: 20 }} />
-                            Equip SEP-50 Relic
+                            Relic Loadout ({myRelics.length})
                           </span>
                           <span style={{ fontSize: 10, color: '#d8b4fe' }}>
                             {equippedRelic ? `Equipped #${equippedRelic.tokenId}` : 'None equipped'}
@@ -1716,7 +1731,9 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {myRelics.map((rel) => {
+                            const rarity = getRelicRarity(rel);
                             const isHere = selectedTile.equippedRelicId === rel.tokenId;
+                            const isEmpowered = /empowered/i.test(rel.bonusText);
                             const otherTile = snapshot?.tiles.find(
                               (t) =>
                                 t.equippedRelicId === rel.tokenId &&
@@ -1732,22 +1749,54 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                   width: '100%',
                                   justifyContent: 'space-between',
                                   alignItems: 'center',
-                                  padding: '6px 9px',
+                                  padding: '6px 8px',
                                   textAlign: 'left',
+                                  gap: 7,
                                 }}
                               >
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                                  <img src={RELIC_ICONS[rel.kind]} alt={rel.name} className="relic-icon" style={{ width: 22, height: 22 }} />
+                                  <span className="relic-vault-sprite-box" style={{ width: 28, height: 28, borderColor: rarity.border }}>
+                                    <img src={RELIC_ICONS[rel.kind]} alt={rel.name} className="relic-icon" style={{ width: 22, height: 22 }} />
+                                  </span>
                                   <span style={{ minWidth: 0 }}>
-                                    <span style={{ display: 'block', fontSize: 11.5, lineHeight: 1.15 }}>
-                                      #{rel.tokenId} {rel.name}
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', lineHeight: 1.15 }}>
+                                      <span style={{ fontSize: 11.2, fontWeight: 700 }}>
+                                        #{rel.tokenId} {rel.name}
+                                      </span>
+                                      <span
+                                        className="badge"
+                                        style={{
+                                          background: rarity.bg,
+                                          color: rarity.color,
+                                          borderColor: rarity.border,
+                                          fontSize: 8,
+                                          padding: '0 4px',
+                                        }}
+                                      >
+                                        {rarity.label}
+                                      </span>
+                                      {isEmpowered && (
+                                        <span
+                                          className="badge"
+                                          style={{
+                                            background: '#9d174d',
+                                            color: '#fbcfe8',
+                                            borderColor: '#f472b6',
+                                            fontSize: 8,
+                                            padding: '0 4px',
+                                          }}
+                                        >
+                                          Empowered
+                                        </span>
+                                      )}
                                     </span>
                                     <span
                                       style={{
                                         display: 'block',
                                         fontSize: 9.5,
-                                        opacity: 0.85,
+                                        opacity: 0.88,
                                         fontFamily: 'var(--font-body)',
+                                        marginTop: 1,
                                       }}
                                     >
                                       {rel.bonusText}
@@ -1755,7 +1804,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                     </span>
                                   </span>
                                 </span>
-                                <span style={{ fontSize: 10, fontWeight: 700, flexShrink: 0 }}>
+                                <span style={{ fontSize: 9.5, fontWeight: 700, flexShrink: 0 }}>
                                   {isHere ? 'ACTIVE' : 'EQUIP'}
                                 </span>
                               </button>

@@ -17,6 +17,7 @@ import {
   type SnarkjsProof,
   type SnarkjsVerifyingKey,
 } from '@hex-and-dagger/stellar-bridge';
+import { startLiveAgentArenaDemo } from './arenaDemo.js';
 import { verifyOptionalStellarAuth } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { ActionError, WorldEngine, type WorldEngineOptions } from './engine.js';
@@ -30,7 +31,8 @@ import { createRateLimiter } from './rateLimit.js';
 import {
   buildTestnetTx,
   fundTestnetAccount,
-  getTestnetXlmBalance,
+  getTestnetBalance,
+  mintTestnetRelicNft,
   submitSignedTestnetXdr,
   type TestnetBuildTxParams,
 } from './sorobanExec.js';
@@ -69,6 +71,12 @@ const testnetTxLimiter = createRateLimiter({
   label: 'testnet transaction',
 });
 
+const arenaDemoLimiter = createRateLimiter({
+  windowMs: 60_000,
+  max: 3,
+  label: 'arena demo',
+});
+
 const actionLimiter = createRateLimiter({
   windowMs: 60_000,
   max: 240,
@@ -79,6 +87,7 @@ const TESTNET_RATE_LIMITED_ACTIONS = new Set([
   'testnet-fund',
   'testnet-build-tx',
   'testnet-submit-tx',
+  'testnet-mint-relic',
 ]);
 
 const app = express();
@@ -330,17 +339,27 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
       );
     }
   },
-  'testnet-balance': async (_engine, body) => {
+  'testnet-balance': async (engine, body) => {
     const address = typeof body.address === 'string' ? body.address.trim() : '';
     if (!address) {
       throw new ActionError('address is required', 400);
     }
+    const ownedCoords = Array.isArray(body.ownedCoords)
+      ? (body.ownedCoords as Array<{ q: number; r: number }>)
+      : engine
+          .getSnapshot()
+          .tiles.filter((t) => t.owner === address)
+          .slice(0, 12)
+          .map((t) => ({ q: t.q, r: t.r }));
     try {
-      const xlmBalance = await getTestnetXlmBalance(address);
-      return { ok: true, address, xlmBalance };
+      return await getTestnetBalance({
+        address,
+        realmId: engine.realmId,
+        ownedCoords,
+      });
     } catch (err) {
       throw new ActionError(
-        err instanceof Error ? err.message : 'Failed to fetch Stellar Testnet XLM balance',
+        err instanceof Error ? err.message : 'Failed to fetch Stellar Testnet balance',
         502,
       );
     }
@@ -423,6 +442,74 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
         502,
       );
     }
+  },
+  'testnet-mint-relic': async (engine, body) => {
+    const recipient =
+      typeof body.recipient === 'string' && body.recipient.trim()
+        ? body.recipient.trim()
+        : typeof body.address === 'string'
+          ? body.address.trim()
+          : '';
+    if (!recipient) {
+      throw new ActionError('recipient (or address) is required', 400);
+    }
+    const relicKind =
+      typeof body.relicKind === 'number' || typeof body.relicKind === 'string'
+        ? body.relicKind
+        : 0;
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim() : undefined;
+    const bonusDesc =
+      typeof body.bonusDesc === 'string' && body.bonusDesc.trim() ? body.bonusDesc.trim() : undefined;
+    const powerBonus =
+      typeof body.powerBonus === 'number' && Number.isInteger(body.powerBonus)
+        ? body.powerBonus
+        : undefined;
+    const rarity =
+      typeof body.rarity === 'number' && Number.isInteger(body.rarity) ? body.rarity : undefined;
+
+    try {
+      const result = await mintTestnetRelicNft({
+        recipient,
+        relicKind,
+        name,
+        bonusDesc,
+        realmId: engine.realmId,
+        powerBonus,
+        rarity,
+      });
+      const receipt = engine.recordOnChainTx({
+        txHash: result.txHash,
+        network: 'testnet',
+        action: 'mint_relic',
+        address: recipient,
+        contractId: result.contractId,
+        ledger: result.ledger,
+        explorerUrl: result.explorerUrl,
+      });
+      return {
+        ...result,
+        receipt,
+        snapshot: engine.getSnapshot(),
+      };
+    } catch (err) {
+      throw new ActionError(
+        err instanceof Error ? err.message : 'Failed to mint SEP-50 Relic NFT on Stellar Testnet',
+        502,
+      );
+    }
+  },
+  'arena-demo': (engine, body) => {
+    const agentCount =
+      typeof body.agentCount === 'number' && Number.isFinite(body.agentCount)
+        ? body.agentCount
+        : 3;
+    const bound = server.address();
+    const activePort = typeof bound === 'object' && bound ? bound.port : PORT;
+    return startLiveAgentArenaDemo({
+      port: activePort,
+      realmId: engine.realmId,
+      agentCount,
+    });
   },
 };
 
@@ -870,9 +957,13 @@ app.get(
   })),
 );
 
-// Per-IP token-bucket rate limiting (20 req/min for Testnet tx routes, 240 req/min for all other actions)
+// Per-IP token-bucket rate limiting (3 req/min for arena demo, 20 req/min for Testnet tx routes, 240 req/min for all other actions)
 app.use('/api/action', (req, res, next) => {
   const actionName = req.path.replace(/^\/+/, '').split('/')[0] ?? '';
+  if (actionName === 'arena-demo') {
+    arenaDemoLimiter(req, res, next);
+    return;
+  }
   if (TESTNET_RATE_LIMITED_ACTIONS.has(actionName)) {
     testnetTxLimiter(req, res, next);
     return;
