@@ -4,7 +4,6 @@ import {
   Bot,
   Check,
   ChevronLeft,
-  ChevronRight,
   Copy,
   Cpu,
   Crosshair,
@@ -18,9 +17,11 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Star,
   Swords,
   Target,
   Trophy,
+  X,
 } from 'lucide-react';
 import { shortAddress } from '../lib/wallet';
 import { verifyProofLiveBrowser } from '../lib/zkClient';
@@ -193,7 +194,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   collapsed: controlledCollapsed,
   onCollapsedChange,
 }) => {
-  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(true);
   const collapsed = controlledCollapsed ?? internalCollapsed;
   const setCollapsed = (next: boolean) => {
     setInternalCollapsed(next);
@@ -309,17 +310,89 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     window.setTimeout(() => setCopiedId(null), 1600);
   };
 
+  const pendingTreatyCount = useMemo(() => {
+    if (!snapshot) return 0;
+    return snapshot.treaties.filter(
+      (tr) =>
+        tr.status === 'pending' &&
+        (!myAddress || tr.lordA === myAddress || tr.lordB === myAddress),
+    ).length;
+  }, [snapshot, myAddress]);
+
+  const railItems: Array<{
+    key: LeftTab;
+    label: string;
+    icon: React.ReactNode;
+    activeIcon: React.ReactNode;
+    badge?: number;
+    badgeTone?: 'pink' | 'mint';
+  }> = [
+    {
+      key: 'feed',
+      label: 'Rifts',
+      icon: <Flame size={17} color="#f472b6" />,
+      activeIcon: <Flame size={17} color="#fde047" />,
+      badge: activeRifts.length > 0 ? activeRifts.length : undefined,
+      badgeTone: 'pink',
+    },
+    {
+      key: 'pacts',
+      label: 'Pacts',
+      icon: <Handshake size={17} color="#2dd4bf" />,
+      activeIcon: <Handshake size={17} color="#fde047" />,
+      badge: pendingTreatyCount > 0 ? pendingTreatyCount : undefined,
+      badgeTone: 'mint',
+    },
+    {
+      key: 'crypto',
+      label: 'ZK Lab',
+      icon: <Cpu size={17} color="#c084fc" />,
+      activeIcon: <Cpu size={17} color="#fde047" />,
+    },
+    {
+      key: 'agent',
+      label: 'Agents',
+      icon: <Bot size={17} color="#38bdf8" />,
+      activeIcon: <Bot size={17} color="#fde047" />,
+    },
+  ];
+
+  const handleTabClick = (nextTab: LeftTab) => {
+    if (!collapsed && tab === nextTab) {
+      setCollapsed(true);
+      return;
+    }
+    setTab(nextTab);
+    if (collapsed) {
+      setCollapsed(false);
+    }
+  };
+
   if (collapsed) {
     return (
-      <div className="left-dock collapsed">
-        <button
-          className="game-panel btn-chunky btn-purple btn-sm"
-          style={{ padding: '10px 12px' }}
-          onClick={() => setCollapsed(false)}
-        >
-          <ChevronRight size={16} /> Realm Panels
-        </button>
-      </div>
+      <nav className="game-panel left-dock collapsed left-icon-rail" aria-label="Realm Panels">
+        {railItems.map((item) => {
+          const isCurrent = tab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              className={`rail-icon-btn ${isCurrent ? 'is-last' : ''}`}
+              onClick={() => handleTabClick(item.key)}
+              title={item.label}
+              aria-label={item.badge ? `${item.label} (${item.badge})` : item.label}
+            >
+              {item.icon}
+              <span className="rail-icon-label">{item.label}</span>
+              {item.badge !== undefined && (
+                <span className={`rail-badge ${item.badgeTone ?? 'pink'}`}>
+                  {item.badge > 9 ? '9+' : item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
     );
   }
 
@@ -352,28 +425,35 @@ await agent.claimStronghold(4, 4);`;
       {/* Top 4-Tab Switcher + Collapse Button */}
       <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '6px 6px 0 6px' }}>
         <div className="tab-bar" style={{ flex: 1, padding: 3, borderBottom: 'none', borderRadius: 12 }}>
-          <button className={`tab-btn ${tab === 'feed' ? 'active' : ''}`} onClick={() => setTab('feed')}>
-            <Flame size={14} color={tab === 'feed' ? '#fde047' : '#f472b6'} />
-            <span>Rifts</span>
-          </button>
-          <button className={`tab-btn ${tab === 'pacts' ? 'active' : ''}`} onClick={() => setTab('pacts')}>
-            <Handshake size={14} color={tab === 'pacts' ? '#fde047' : '#2dd4bf'} />
-            <span>Pacts</span>
-          </button>
-          <button className={`tab-btn ${tab === 'crypto' ? 'active' : ''}`} onClick={() => setTab('crypto')}>
-            <Cpu size={14} color={tab === 'crypto' ? '#fde047' : '#c084fc'} />
-            <span>ZK Lab</span>
-          </button>
-          <button className={`tab-btn ${tab === 'agent' ? 'active' : ''}`} onClick={() => setTab('agent')}>
-            <Bot size={14} color={tab === 'agent' ? '#fde047' : '#38bdf8'} />
-            <span>Agents</span>
-          </button>
+          {railItems.map((item) => {
+            const isActive = tab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={`tab-btn ${isActive ? 'active' : ''}`}
+                style={{ position: 'relative' }}
+                onClick={() => handleTabClick(item.key)}
+                title={isActive ? `Collapse ${item.label}` : `Open ${item.label}`}
+              >
+                {isActive ? item.activeIcon : item.icon}
+                <span>{item.label}</span>
+                {item.badge !== undefined && (
+                  <span className={`rail-badge tab-inline-badge ${item.badgeTone ?? 'pink'}`}>
+                    {item.badge > 9 ? '9+' : item.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
         <button
+          type="button"
           className="btn-chunky btn-slate btn-sm"
           style={{ padding: '8px 6px' }}
           onClick={() => setCollapsed(true)}
-          title="Collapse Sidebar"
+          title="Collapse to Icon Rail"
+          aria-label="Collapse sidebar"
         >
           <ChevronLeft size={15} />
         </button>
@@ -441,7 +521,11 @@ await agent.claimStronghold(4, 4);`;
                           <span className="font-display" style={{ fontSize: 13, fontWeight: 700, color: '#fbcfe8' }}>
                             {rf.name}
                           </span>
-                          <span style={{ fontSize: 11, color: '#fde047' }}>{'★'.repeat(rf.tier)}</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 1, color: '#fde047' }} aria-label={`Tier ${rf.tier}`}>
+                            {Array.from({ length: rf.tier }).map((_, i) => (
+                              <Star key={i} size={11} fill="#fde047" color="#fde047" />
+                            ))}
+                          </span>
                         </div>
                         <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2 }}>
                           ({rf.q},{rf.r}) • <b style={{ color: rf.status === 'claimed' ? '#5eead4' : '#fbbf24' }}>{rf.status.toUpperCase()}</b>{' '}
@@ -1415,8 +1499,9 @@ await agent.claimStronghold(4, 4);`;
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
                         <span className="mono" style={{ color: '#5eead4' }}>{pr.circuit}</span>
-                        <span style={{ color: '#86efac' }}>
-                          ✓ {pr.provingMs ? `${pr.provingMs}ms` : 'BN254'}
+                        <span style={{ color: '#86efac', display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                          <Check size={11} strokeWidth={3} />
+                          {pr.provingMs ? `${pr.provingMs}ms` : 'BN254'}
                         </span>
                       </div>
                       <div className="mono" style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
@@ -1427,11 +1512,11 @@ await agent.claimStronghold(4, 4);`;
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 5 }}>
                             {vState?.status === 'valid' ? (
                               <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 9.5, padding: '2px 6px' }}>
-                                ✓ Verified in {vState.ms}ms
+                                <Check size={10} strokeWidth={3} /> Verified in {vState.ms}ms
                               </span>
                             ) : vState?.status === 'invalid' ? (
                               <span className="badge" style={{ background: '#881337', color: '#fda4af', fontSize: 9.5, padding: '2px 6px' }}>
-                                ✗ Invalid ({vState.ms}ms)
+                                <X size={10} strokeWidth={3} /> Invalid ({vState.ms}ms)
                               </span>
                             ) : vState?.status === 'error' ? (
                               <span style={{ fontSize: 9.5, color: '#fda4af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={vState.error}>
@@ -1709,7 +1794,7 @@ await agent.claimStronghold(4, 4);`;
                 <code>{mcpSnippet}</code>
               </pre>
               <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 3 }}>
-                Works with Claude Desktop · Cursor · Antigravity · OpenClaw (12 stdio tools)
+                Works with Claude Desktop · Cursor · Antigravity · OpenClaw (16 stdio tools)
               </div>
             </div>
 

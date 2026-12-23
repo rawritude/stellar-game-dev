@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  coordKey,
+  getFrontierFogCoords,
   hexDistance,
+  pickBestSpawnHex,
   type Bounty,
   type RealmSnapshot,
   type RelicNFT,
@@ -15,18 +18,19 @@ import {
 import { HexAtlasCanvas } from './components/HexAtlasCanvas';
 import { HeaderHUD } from './components/HeaderHUD';
 import { LeftSidebarTabs } from './components/LeftSidebarTabs';
+import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { TileDrawer } from './components/TileDrawer';
 import { BattleReportCard } from './components/BattleReportCard';
 import { FieldGuideModal } from './components/FieldGuideModal';
 import { ZkProvingToast, type ToastItem } from './components/ZkProvingToast';
 import {
   connectRealmSocket,
+  fetchRealmsList,
   fetchRealmSnapshot,
   isRealmSocketOpen,
-  listRealms,
   realmApi,
   spawnRealm,
-  subscribeRealm,
+  switchRealmSubscription,
   type ArenaDemoAgentInfo,
   type BattleReportPayload,
   type ChronicleEntry,
@@ -35,7 +39,7 @@ import {
   type RealmSummary,
 } from './lib/api';
 import { sound } from './lib/sound';
-import { FX_SWORDS, FX_ZK_SHIELD, LOOT_CHEST_SPRITE, RELIC_ICONS } from './lib/sprites';
+import { RELIC_ICONS } from './lib/sprites';
 import {
   connectFreighterWallet,
   createQuickPlayWallet,
@@ -53,7 +57,29 @@ import {
   saveGarrisonWitness,
   saveMarchWitness,
 } from './lib/zkClient';
-import { Check, ChevronDown, ChevronUp, Crosshair, Crown, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
+import { Crosshair, Crown, RotateCcw, Trophy, X } from 'lucide-react';
+
+async function computeLocalScanHash(q: number, r: number, realmId: number): Promise<string> {
+  const input = `hex-scan:${realmId}:${q}:${r}:${Date.now()}`;
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const buf = new TextEncoder().encode(input);
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      return Array.from(new Uint8Array(digest))
+        .slice(0, 12)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // fallback below
+  }
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
 const ON_CHAIN_MODE_KEY = 'hex_dagger_onchain_mode';
@@ -128,13 +154,15 @@ export function App() {
   // Battle Chronicle (last 15 battles, persisted per shard in sessionStorage)
   const [battleChronicle, setBattleChronicle] = useState<ChronicleEntry[]>(() => loadChronicle(1));
 
-  // Panel layout & onboarding Quest Strip state
-  const [leftCollapsed, setLeftCollapsed] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1120 : false,
-  );
+  // Panel layout state — Left Sidebar starts collapsed into the 52px vertical icon rail!
+  const [leftCollapsed, setLeftCollapsed] = useState(true);
   const [rightCollapsed, setRightCollapsed] = useState(false);
-  const [questCollapsed, setQuestCollapsed] = useState(false);
-  const [questDismissed, setQuestDismissed] = useState(false);
+
+  // Dark Forest Auto-Explorer & Manual Tile Scanning state
+  const [autoExplore, setAutoExplore] = useState(false);
+  const [scanningCoord, setScanningCoord] = useState<{ q: number; r: number } | null>(null);
+  const [isClaimingKeep, setIsClaimingKeep] = useState(false);
+  const [bootRealmReady, setBootRealmReady] = useState(false);
 
   // Active tactical Battle Report card & modals
   const [activeBattleReport, setActiveBattleReport] = useState<BattleReportPayload | null>(null);
@@ -156,6 +184,9 @@ export function App() {
   const registeredAddrRef = useRef<string | null>(null);
   const wsHydratedRef = useRef(false);
   const inFlightRevealsRef = useRef<Set<string>>(new Set());
+  const scanningRef = useRef(false);
+  const walletAddrRef = useRef<string | null>(wallet?.address ?? null);
+  walletAddrRef.current = wallet?.address ?? null;
   const snapshotRef = useRef<RealmSnapshot | null>(null);
   snapshotRef.current = snapshot;
 
@@ -389,27 +420,60 @@ export function App() {
   const activeRealmIdRef = useRef<number>(activeRealmId);
   activeRealmIdRef.current = activeRealmId;
 
-  const refreshRealm = useCallback(async (realmId = activeRealmIdRef.current) => {
-    try {
-      const snap = await fetchRealmSnapshot(realmId);
-      if (activeRealmIdRef.current === realmId) {
-        setSnapshot(snap);
+  const refreshRealm = useCallback(
+    async (realmId = activeRealmIdRef.current, viewer = walletAddrRef.current) => {
+      try {
+        const snap = await fetchRealmSnapshot(realmId, viewer);
+        if (activeRealmIdRef.current === realmId) {
+          setSnapshot(snap);
+        }
+      } catch {
+        // ignore transient network errors while node starts
       }
-    } catch {
-      // ignore transient network errors while node starts
-    }
-  }, []);
+    },
+    [],
+  );
 
   const refreshRealms = useCallback(async () => {
     try {
-      const list = await listRealms();
+      const { realms: list } = await fetchRealmsList();
       if (list.length > 0) setRealms(list);
     } catch {
       // older single-shard server or transient error
     }
   }, []);
 
+  // Resolve recommended active (uncrowned) shard BEFORE opening the socket so new players never see a finished Shard I modal!
   useEffect(() => {
+    let cancelled = false;
+    void fetchRealmsList()
+      .then(({ realms: list, recommendedRealmId }) => {
+        if (cancelled) return;
+        if (list.length > 0) setRealms(list);
+        const targetId =
+          recommendedRealmId ??
+          list.find((r) => !r.isCrowned && !r.crownWinner)?.realmId ??
+          list[0]?.realmId ??
+          1;
+        if (targetId !== activeRealmIdRef.current) {
+          activeRealmIdRef.current = targetId;
+          setActiveRealmId(targetId);
+          setBattleChronicle(loadChronicle(targetId));
+        }
+      })
+      .catch(() => {
+        // proceed with default shard 1 if /api/realms is temporarily unavailable
+      })
+      .finally(() => {
+        if (!cancelled) setBootRealmReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!bootRealmReady) return;
     const cleanup = connectRealmSocket(
       (snap) => {
         wsHydratedRef.current = true;
@@ -418,16 +482,17 @@ export function App() {
       (connected) => setWsConnected(connected),
       (list) => setRealms(list),
       activeRealmIdRef.current,
+      walletAddrRef.current,
     );
     const initialFallbackTimer = window.setTimeout(() => {
       if (!wsHydratedRef.current) {
-        void refreshRealm(activeRealmIdRef.current);
+        void refreshRealm(activeRealmIdRef.current, walletAddrRef.current);
       }
       void refreshRealms();
-    }, 1200);
+    }, 900);
     const poll = window.setInterval(() => {
       if (!isRealmSocketOpen()) {
-        void refreshRealm(activeRealmIdRef.current);
+        void refreshRealm(activeRealmIdRef.current, walletAddrRef.current);
         void refreshRealms();
       }
     }, 5000);
@@ -436,7 +501,20 @@ export function App() {
       window.clearTimeout(initialFallbackTimer);
       window.clearInterval(poll);
     };
-  }, [refreshRealm, refreshRealms]);
+  }, [bootRealmReady, refreshRealm, refreshRealms]);
+
+  // Whenever the active wallet changes, update the WS subscription viewer so Fog-of-War matches that wallet!
+  const prevViewerRef = useRef<string | null>(wallet?.address ?? null);
+  useEffect(() => {
+    if (!bootRealmReady) return;
+    const nextViewer = wallet?.address ?? null;
+    if (prevViewerRef.current === nextViewer) return;
+    prevViewerRef.current = nextViewer;
+    setAutoExplore(false);
+    setScanningCoord(null);
+    switchRealmSubscription(activeRealmIdRef.current, nextViewer);
+    void refreshRealm(activeRealmIdRef.current, nextViewer);
+  }, [bootRealmReady, wallet?.address, refreshRealm]);
 
   const handleSwitchRealm = useCallback(
     (realmId: number) => {
@@ -447,9 +525,11 @@ export function App() {
       setTargetingFrom(null);
       setPickedTarget(null);
       setActiveBattleReport(null);
+      setAutoExplore(false);
+      setScanningCoord(null);
       setBattleChronicle(loadChronicle(realmId));
       registeredAddrRef.current = null;
-      subscribeRealm(realmId);
+      switchRealmSubscription(realmId, walletAddrRef.current);
 
       const summary = realms.find((r) => r.realmId === realmId);
       if (summary) {
@@ -459,7 +539,7 @@ export function App() {
       }
 
       if (!isRealmSocketOpen()) {
-        void fetchRealmSnapshot(realmId)
+        void fetchRealmSnapshot(realmId, walletAddrRef.current)
           .then((snap) => {
             if (activeRealmIdRef.current !== realmId) return;
             setSnapshot(snap);
@@ -812,6 +892,7 @@ export function App() {
 
   const handleClaimStronghold = async (q: number, r: number) => {
     setBusy(true);
+    setIsClaimingKeep(true);
     try {
       const activeWallet = await ensureWallet();
       const starterSquad: Squad = { vanguard: 3, ranger: 2, arcanist: 1, raider: 2 };
@@ -847,7 +928,11 @@ export function App() {
       });
 
       if (res.snapshot) setSnapshot(res.snapshot);
-      else await refreshRealm();
+      else await refreshRealm(activeRealmIdRef.current, activeWallet.address);
+
+      // Immediately center & glide camera to Close zoom on the player's new Keep!
+      setSelectedCoord({ q, r });
+      setFocusRequest({ q, r, nonce: Date.now() });
 
       sound.play('claim');
       pushToast('success', `Critter Keep planted at (${q},${r})! Groth16 proved in ${proved.provingMs}ms.`);
@@ -874,9 +959,66 @@ export function App() {
       pushToast('error', err instanceof Error ? err.message : 'Claim Stronghold failed');
     } finally {
       setProvingLabel(null);
+      setIsClaimingKeep(false);
       setBusy(false);
     }
   };
+
+  const handleExploreTile = useCallback(
+    async (q: number, r: number, silent = false) => {
+      if (scanningRef.current) return;
+      scanningRef.current = true;
+      setScanningCoord({ q, r });
+      const startedAt = Date.now();
+      try {
+        const activeWallet = wallet ?? (silent ? null : await ensureWallet());
+        if (!activeWallet) return;
+        const realmId = activeRealmIdRef.current;
+        const scanHash = await computeLocalScanHash(q, r, realmId);
+        const res = await realmApi.exploreTile({
+          address: activeWallet.address,
+          q,
+          r,
+          scanHash,
+          fogView: true,
+        });
+        if (res.snapshot && activeRealmIdRef.current === realmId) {
+          setSnapshot(res.snapshot);
+        }
+        if (res.newlyExplored) {
+          if (res.discovered?.hasRift) {
+            sound.play('rift');
+            pushToast(
+              'success',
+              `Discovered Rift Dungeon "${res.discovered.riftName || 'Unknown Rift'}" (+${res.bonusGold ?? 6}g)!`,
+            );
+          } else if (res.discovered?.hasRivalKeep) {
+            sound.play('alert');
+            pushToast(
+              'info',
+              `Spotted Rival Keep border (${res.discovered.rivalCallsign || 'Rival'}) at (${q},${r})!`,
+            );
+          } else {
+            sound.play('alert');
+          }
+        }
+      } catch (err) {
+        if (!silent) {
+          sound.play('error');
+          pushToast('error', err instanceof Error ? err.message : 'Could not scan hex');
+        }
+      } finally {
+        const elapsed = Date.now() - startedAt;
+        const minPulseMs = 260;
+        if (elapsed < minPulseMs) {
+          await new Promise((resolve) => window.setTimeout(resolve, minPulseMs - elapsed));
+        }
+        scanningRef.current = false;
+        setScanningCoord((prev) => (prev && prev.q === q && prev.r === r ? null : prev));
+      }
+    },
+    [wallet, ensureWallet, pushToast],
+  );
 
   const handleUpgradeStructure = async (q: number, r: number, structure: StructureKind) => {
     setBusy(true);
@@ -1561,78 +1703,122 @@ export function App() {
 
   const hasStronghold = myTiles.length > 0;
 
-  // Auto-checked 4-step purposeful onboarding Quest Strip
-  const questSteps = useMemo(() => {
-    const addr = wallet?.address ?? null;
-    const step1Done = hasStronghold;
-    const step2Done = Boolean(
-      addr &&
-        (myTiles.some((t) => {
-          const w = getGarrisonWitness(addr, t.q, t.r);
-          return Boolean(w && w.trap > 0);
-        }) ||
-          (snapshot?.recentProofs.filter((p) => p.prover === addr && p.circuit === 'garrison_commit').length ?? 0) >= 2),
+  // Best guaranteed valid open spawn hex (prefers lit clearing when Fog-of-War is active)
+  const suggestedSpawnCoord = useMemo(() => {
+    if (!snapshot || hasStronghold) return null;
+    const pool = snapshot.fogMode
+      ? snapshot.tiles.filter((t) => t.visibility === 'visible')
+      : snapshot.tiles;
+    return (
+      pickBestSpawnHex(pool, snapshot.rifts, snapshot.gridSize) ??
+      pickBestSpawnHex(snapshot.tiles, snapshot.rifts, snapshot.gridSize)
     );
-    const step3Done = Boolean(
-      addr &&
-        snapshot &&
-        (snapshot.marches.some((m) => m.attacker === addr) ||
-          snapshot.scouts.some((s) => s.attacker === addr)),
-    );
-    const myRelics = addr && snapshot ? snapshot.relics.filter((r) => r.owner === addr) : [];
-    const hasEquippedRelic = myTiles.some((t) => t.equippedRelicId !== null);
-    const myLord = addr && snapshot ? snapshot.lords[addr] : null;
-    const step4Done = Boolean(hasEquippedRelic || (myRelics.length > 0 && (myLord?.riftsClaimed ?? 0) > 0));
+  }, [snapshot, hasStronghold]);
 
-    return [
-      {
-        num: 1,
-        label: 'Claim Keep',
-        tag: 'ZK',
-        done: step1Done,
-        onClick: () => {
-          const openTile = snapshot?.tiles.find((t) => !t.owner) ?? { q: 4, r: 4 };
-          handleFocusTile(openTile.q, openTile.r);
-        },
-      },
-      {
-        num: 2,
-        label: 'Seal Trap',
-        tag: 'ZK',
-        done: step2Done,
-        onClick: () => {
-          if (myTiles[0]) handleFocusTile(myTiles[0].q, myTiles[0].r);
-          pushToast('info', 'Open the "ZK Veil" tab on your Keep, pick a Trap, and seal your garrison!');
-        },
-      },
-      {
-        num: 3,
-        label: 'March / Scout',
-        tag: 'Fog',
-        done: step3Done,
-        onClick: () => {
-          const rival = snapshot?.tiles.find((t) => t.owner && t.owner !== addr);
-          if (rival) handleFocusTile(rival.q, rival.r);
-          else if (myTiles[0]) handleFocusTile(myTiles[0].q, myTiles[0].r);
-          pushToast('info', 'Launch a Stealth March (hidden target) or send a ZK Scout to a rival Keep!');
-        },
-      },
-      {
-        num: 4,
-        label: 'Rift & Relic',
-        tag: 'NFT',
-        done: step4Done,
-        onClick: () => {
-          const rift = snapshot?.rifts.find((r) => r.status !== 'collapsed');
-          if (rift) handleFocusTile(rift.q, rift.r);
-          else pushToast('info', 'Click "+ drand Rift" in the Rifts panel to spawn a Rift & earn SEP-50 Relics!');
-        },
-      },
-    ];
-  }, [snapshot, wallet, hasStronghold, myTiles, pushToast]);
+  // Keep the Right Tile Drawer focused on the lit spawn clearing (never Uncharted Mist) before first Keep drop
+  useEffect(() => {
+    if (!snapshot || hasStronghold || !suggestedSpawnCoord) return;
+    const cur = selectedCoord
+      ? snapshot.tiles.find((t) => t.q === selectedCoord.q && t.r === selectedCoord.r)
+      : null;
+    if (!cur || cur.visibility === 'unexplored') {
+      setSelectedCoord(suggestedSpawnCoord);
+    }
+  }, [snapshot, hasStronghold, suggestedSpawnCoord, selectedCoord]);
 
-  const completedQuestCount = questSteps.filter((s) => s.done).length;
-  const activeQuestNum = questSteps.find((s) => !s.done)?.num ?? 4;
+  const handleDropBestKeep = useCallback(async () => {
+    if (!snapshot || busy || hasStronghold) return;
+    const target =
+      suggestedSpawnCoord ??
+      pickBestSpawnHex(snapshot.tiles, snapshot.rifts, snapshot.gridSize);
+    if (!target) {
+      pushToast('error', 'No open frontier hex available on this shard. Try spawning a fresh shard!');
+      return;
+    }
+    await handleClaimStronghold(target.q, target.r);
+  }, [snapshot, busy, hasStronghold, suggestedSpawnCoord, pushToast]);
+
+  // Compute unexplored frontier fog hexes directly bordering explored/visible terrain
+  const frontierList = useMemo(() => {
+    if (!snapshot || !snapshot.fogMode) return [];
+    const activeVision = new Set<string>();
+    const exploredSet = new Set<string>();
+    for (const tile of snapshot.tiles) {
+      const vis = tile.visibility ?? 'visible';
+      const key = coordKey(tile.q, tile.r);
+      if (vis === 'visible') {
+        activeVision.add(key);
+        exploredSet.add(key);
+      } else if (vis === 'explored') {
+        exploredSet.add(key);
+      }
+    }
+    return getFrontierFogCoords(snapshot.tiles, snapshot.gridSize, activeVision, exploredSet);
+  }, [snapshot]);
+
+  const frontierKeySet = useMemo(() => {
+    const s = new Set<string>();
+    for (const c of frontierList) s.add(coordKey(c.q, c.r));
+    return s;
+  }, [frontierList]);
+
+  const handleToggleAutoExplore = useCallback(() => {
+    sound.play('click');
+    setAutoExplore((prev) => {
+      const next = !prev;
+      if (next && !hasStronghold) {
+        pushToast('info', 'Drop your Critter Keep first, then turn on Auto-Scan!');
+        return false;
+      }
+      if (next && frontierList.length === 0) {
+        pushToast('success', 'Continent fully explored!');
+        return false;
+      }
+      pushToast(
+        'info',
+        next
+          ? 'Auto-Scan ON: clearing nearby Fog of War every 1.6s!'
+          : 'Auto-Scan paused.',
+      );
+      return next;
+    });
+  }, [hasStronghold, frontierList.length, pushToast]);
+
+  // Dark Forest Auto-Explorer loop (1600ms cadence, auto-pauses when entire shard is explored)
+  const frontierListRef = useRef(frontierList);
+  frontierListRef.current = frontierList;
+  useEffect(() => {
+    if (!autoExplore || !hasStronghold || !wallet) return;
+    if (snapshot?.fogMode === false) {
+      setAutoExplore(false);
+      return;
+    }
+    const timer = window.setInterval(() => {
+      if (scanningRef.current) return;
+      const next = frontierListRef.current[0];
+      if (!next) {
+        setAutoExplore(false);
+        pushToast('success', 'Continent fully explored — Auto-Scan complete!');
+        return;
+      }
+      void handleExploreTile(next.q, next.r, true);
+    }, 1600);
+    return () => window.clearInterval(timer);
+  }, [autoExplore, hasStronghold, wallet, snapshot?.fogMode, handleExploreTile, pushToast]);
+
+  // Quiet 1-line next-step hint tucked cleanly inside Right Action Card only while < 2 Deeds
+  const nextStepHint = useMemo(() => {
+    if (!snapshot || myTiles.length >= 2) return null;
+    if (!hasStronghold) return 'Drop your Critter Keep in the lit clearing to begin.';
+    const hasOpenRift = snapshot.rifts.some((r) => r.status === 'open');
+    if (frontierList.length > 0 && (snapshot.exploredCount ?? 0) < 28) {
+      return 'Next: Tap a glowing mist edge or Auto-Scan to discover nearby hexes & Rifts.';
+    }
+    if (hasOpenRift) {
+      return 'Next: Select an open Rift Dungeon or neighboring hex to March & Capture.';
+    }
+    return 'Next: Select a neighboring neutral hex and click March & Capture to win Deed #2.';
+  }, [snapshot, myTiles.length, hasStronghold, frontierList.length]);
 
   const handleBattleReport = useCallback(
     (report: BattleReportPayload) => {
@@ -1743,6 +1929,10 @@ export function App() {
         rightCollapsed={rightCollapsed}
         onEscapeKey={handleEscapeKey}
         onQuickRightClick={handleQuickRightClick}
+        autoExplore={autoExplore}
+        onToggleAutoExplore={handleToggleAutoExplore}
+        scanningCoord={scanningCoord}
+        onExploreTile={(q, r) => void handleExploreTile(q, r)}
       />
 
       {/* Top Playful Game HUD */}
@@ -1785,9 +1975,9 @@ export function App() {
         busy={busy}
       />
 
-      {/* Center Top Viewport Dock (ZERO overlap with left/right panels!) */}
-      <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
-        {targetingFrom && (
+      {/* Center Top Viewport Dock — Quiet unless actively picking a march target */}
+      {targetingFrom && (
+        <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
           <div className="targeting-banner">
             <Crosshair size={17} style={{ flexShrink: 0 }} />
             <span>
@@ -1803,75 +1993,22 @@ export function App() {
               <X size={13} /> Cancel
             </button>
           </div>
-        )}
+        </div>
+      )}
 
-        {!questDismissed && !targetingFrom && completedQuestCount < 4 && (
-          <div className="quest-strip" aria-label="Realm Quest Strip">
-            <div className="quest-strip-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                <Sparkles size={14} color="#fde047" style={{ flexShrink: 0 }} />
-                <span className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fef08a' }}>
-                  Realm Quest ({completedQuestCount}/4)
-                </span>
-                <span style={{ fontSize: 10.5, color: '#99f6e4', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  Next: {questSteps.find((s) => !s.done)?.label}
-                </span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                <button
-                  className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 5px' }}
-                  onClick={() => setQuestCollapsed((v) => !v)}
-                  title={questCollapsed ? 'Expand Quest Steps' : 'Collapse Quest Steps'}
-                >
-                  {questCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
-                </button>
-                <button
-                  className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 5px' }}
-                  onClick={() => setQuestDismissed(true)}
-                  title="Dismiss Quest Strip"
-                >
-                  <X size={13} />
-                </button>
-              </div>
-            </div>
+      {/* Zero-Confusion 1-Click Bottom-Center Onboarding Card */}
+      {snapshot && !hasStronghold && !targetingFrom && !showVictoryModal && (
+        <OnboardingOverlay
+          busy={busy}
+          proving={isClaimingKeep}
+          leftCollapsed={leftCollapsed}
+          rightCollapsed={rightCollapsed}
+          suggestedCoord={suggestedSpawnCoord}
+          onDropKeep={() => void handleDropBestKeep()}
+        />
+      )}
 
-            {!questCollapsed && (
-              <div className="quest-steps-row">
-                {questSteps.map((step) => {
-                  const isActive = !step.done && step.num === activeQuestNum;
-                  const icon =
-                    step.num === 2 ? FX_ZK_SHIELD : step.num === 3 ? FX_SWORDS : step.num === 4 ? LOOT_CHEST_SPRITE : null;
-                  return (
-                    <button
-                      key={step.num}
-                      className={`quest-step-pill ${step.done ? 'done' : isActive ? 'active' : ''}`}
-                      onClick={step.onClick}
-                      title={`${step.num}. ${step.label} (${step.tag})`}
-                    >
-                      <span className="quest-step-num">
-                        {step.done ? <Check size={10} strokeWidth={3} /> : step.num}
-                      </span>
-                      <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, lineHeight: 1.1 }}>
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {step.label}
-                        </span>
-                        <span style={{ fontSize: 9, opacity: 0.78, display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                          {icon && <img src={icon} alt="" className="pixel-art" style={{ width: 10, height: 10 }} />}
-                          {step.tag}
-                        </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Left Compact Switcher Tabs */}
+      {/* Left Compact 52px Icon Rail / Expandable Tabs */}
       <LeftSidebarTabs
         snapshot={snapshot}
         myAddress={wallet?.address ?? null}
@@ -1932,6 +2069,13 @@ export function App() {
         onClaimRiftCollapse={handleClaimRiftCollapse}
         onDelveRift={handleDelveRift}
         onEquipRelic={handleEquipRelic}
+        onExploreTile={(q, r) => void handleExploreTile(q, r)}
+        onDropKeepNearby={() => void handleDropBestKeep()}
+        isFrontierSelected={Boolean(
+          selectedCoord && frontierKeySet.has(coordKey(selectedCoord.q, selectedCoord.r)),
+        )}
+        scanningCoord={scanningCoord}
+        nextStepHint={nextStepHint}
         collapsed={rightCollapsed}
         onCollapsedChange={setRightCollapsed}
       />

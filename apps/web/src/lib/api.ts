@@ -27,6 +27,33 @@ export interface RealmSummary {
   ownedTileCount: number;
   totalTiles: number;
   activeRiftCount: number;
+  isCrowned?: boolean;
+  crownWinner?: CrownWinnerInfo | null;
+}
+
+export interface RealmsListResponse {
+  realms: RealmSummary[];
+  recommendedRealmId?: number;
+}
+
+export interface ExploreTileResponse {
+  ok?: boolean;
+  newlyExplored?: boolean;
+  alreadyExplored?: boolean;
+  q: number;
+  r: number;
+  discovered?: {
+    biome: string;
+    hasRift: boolean;
+    riftName?: string | null;
+    hasRivalKeep: boolean;
+    rivalCallsign?: string | null;
+    neutralUnits: number;
+  };
+  bonusGold?: number;
+  snapshot?: RealmSnapshot;
+  error?: string;
+  message?: string;
 }
 
 export interface SpawnRealmResponse {
@@ -236,6 +263,7 @@ class WsTransportError extends Error {
 
 let activeWs: WebSocket | null = null;
 let currentRealmId = 1;
+let currentViewer: string | null = null;
 let wsReqCounter = 1;
 const pendingWsActions = new Map<string, PendingWsAction>();
 
@@ -243,16 +271,31 @@ export function getActiveRealmId(): number {
   return currentRealmId;
 }
 
-export function subscribeRealm(realmId: number): void {
+export function getActiveViewer(): string | null {
+  return currentViewer;
+}
+
+export function subscribeRealm(realmId: number, viewer?: string | null): void {
   currentRealmId = realmId;
+  if (viewer !== undefined) {
+    currentViewer = viewer;
+  }
   if (activeWs && activeWs.readyState === WebSocket.OPEN) {
     try {
-      activeWs.send(JSON.stringify({ type: 'subscribe', realmId }));
+      activeWs.send(
+        JSON.stringify({
+          type: 'subscribe',
+          realmId,
+          ...(currentViewer ? { viewer: currentViewer } : {}),
+        }),
+      );
     } catch {
       // reconnect handler will re-send subscribe
     }
   }
 }
+
+export const switchRealmSubscription = subscribeRealm;
 
 function rejectAllPendingWs(reason: string): void {
   for (const [id, entry] of pendingWsActions.entries()) {
@@ -370,11 +413,12 @@ async function postAction(
   timeoutMs = 5000,
 ): Promise<ActionResponse> {
   const actionName = path.replace(/^\/api\/action\//, '');
+  const needsAuth = !AUTH_EXEMPT_ACTIONS.has(actionName);
   const payloadWithRealm: Record<string, unknown> = {
     realmId: currentRealmId,
+    ...(needsAuth && body.fogView === undefined ? { fogView: true } : {}),
     ...body,
   };
-  const needsAuth = !AUTH_EXEMPT_ACTIONS.has(actionName);
 
   // Prefer live WebSocket action transport when open (sub-10ms, zero HTTP proxy 403s)
   if (isRealmSocketOpen()) {
@@ -412,21 +456,43 @@ async function postAction(
   return data;
 }
 
-export async function fetchRealmSnapshot(realmId = currentRealmId): Promise<RealmSnapshot> {
-  const res = await fetch(`/api/realm?realmId=${encodeURIComponent(String(realmId))}`);
+export async function fetchRealmSnapshot(
+  realmId = currentRealmId,
+  viewer?: string | null,
+): Promise<RealmSnapshot> {
+  const effectiveViewer = viewer !== undefined ? viewer : currentViewer;
+  const params = new URLSearchParams({ realmId: String(realmId) });
+  if (effectiveViewer) {
+    params.set('viewer', effectiveViewer);
+  }
+  const res = await fetch(`/api/realm?${params.toString()}`);
   if (!res.ok) {
     throw new Error(`Failed to fetch realm (${res.status})`);
   }
   return (await res.json()) as RealmSnapshot;
 }
 
-export async function listRealms(): Promise<RealmSummary[]> {
+export async function fetchRealmsList(): Promise<RealmsListResponse> {
   const res = await fetch('/api/realms');
   if (!res.ok) {
     throw new Error(`Failed to fetch realms (${res.status})`);
   }
-  const data = (await res.json()) as { realms?: RealmSummary[] };
-  return Array.isArray(data.realms) ? data.realms : [];
+  const data = (await res.json()) as {
+    realms?: RealmSummary[];
+    recommendedRealmId?: number;
+  };
+  return {
+    realms: Array.isArray(data.realms) ? data.realms : [],
+    recommendedRealmId:
+      typeof data.recommendedRealmId === 'number' && data.recommendedRealmId > 0
+        ? data.recommendedRealmId
+        : undefined,
+  };
+}
+
+export async function listRealms(): Promise<RealmSummary[]> {
+  const { realms } = await fetchRealmsList();
+  return realms;
 }
 
 export async function spawnRealm(
@@ -481,6 +547,18 @@ export const realmApi = {
     unit: UnitKey;
     count: number;
   }) => postAction('/api/action/recruit', payload),
+
+  exploreTile: (payload: {
+    address: string;
+    q: number;
+    r: number;
+    scanHash?: string;
+    fogView?: boolean;
+  }) =>
+    postAction('/api/action/explore-tile', {
+      ...payload,
+      fogView: payload.fogView ?? true,
+    }) as unknown as Promise<ExploreTileResponse>,
 
   harvest: (payload: { address: string; q: number; r: number }) =>
     postAction('/api/action/harvest', payload),
@@ -639,9 +717,13 @@ export function connectRealmSocket(
   onStatus: (connected: boolean) => void,
   onRealms?: (realms: RealmSummary[]) => void,
   initialRealmId?: number,
+  initialViewer?: string | null,
 ): () => void {
   if (typeof initialRealmId === 'number' && initialRealmId > 0) {
     currentRealmId = initialRealmId;
+  }
+  if (initialViewer !== undefined) {
+    currentViewer = initialViewer;
   }
   let ws: WebSocket | null = null;
   let closed = false;
@@ -659,7 +741,13 @@ export function connectRealmSocket(
         if (ws && activeWs === ws) {
           onStatus(true);
           try {
-            ws.send(JSON.stringify({ type: 'subscribe', realmId: currentRealmId }));
+            ws.send(
+              JSON.stringify({
+                type: 'subscribe',
+                realmId: currentRealmId,
+                ...(currentViewer ? { viewer: currentViewer } : {}),
+              }),
+            );
           } catch {
             // ignore transient send error
           }

@@ -12,11 +12,16 @@ import {
   SCOUT_DEFENDER_REWARD,
   TRAP_SPECS,
   UNIT_SPECS,
+  BASE_VISION_RADIUS,
+  computeActiveVisionSet,
   computeThreatTier,
+  coordKey,
   deterministicByte,
   generateBiome,
+  getTileVisionRadius,
   hexDistance,
   hexNeighbors,
+  pickBestSpawnHex,
   resolveCombat,
   totalSquadUnits,
   type BattleReport,
@@ -50,6 +55,7 @@ import {
 import { isValidStellarAddress } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { fetchLatestDrandPulse, getCachedDrandPulse } from './drand.js';
+import { getWarbandMemberSet, projectSnapshotForViewer } from './fog.js';
 import type { PersistedRealmState } from './persistence.js';
 import {
   preloadAllVkeys,
@@ -129,6 +135,7 @@ const MAX_RECENT_EVENTS = 120;
 const MAX_RECENT_PROOFS = 50;
 const MAX_PROOFS_WITH_BODY = 15;
 const MAX_RECENT_ONCHAIN_TXS = 50;
+const EXPLORE_COOLDOWN_MS = 450;
 
 export type RiftTierBias = 'balanced' | 'high_stakes';
 
@@ -274,6 +281,8 @@ export class WorldEngine {
   private tileEssenceRemainder = new Map<string, number>();
   private lastRebirthAt = new Map<string, number>();
   private lastWarbandSwitchAt = new Map<string, number>();
+  private exploredByLord = new Map<string, Set<string>>();
+  private lastExploreAt = new Map<string, number>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private onStateChange?: (realmId: number) => void;
 
@@ -822,6 +831,9 @@ export class WorldEngine {
       usedMarchCommitments: Array.from(this.usedMarchCommitments).slice(-500),
       riftEssenceRemainder: Object.fromEntries(this.riftEssenceRemainder),
       tileEssenceRemainder: Object.fromEntries(this.tileEssenceRemainder),
+      exploredByLord: Object.fromEntries(
+        Array.from(this.exploredByLord.entries()).map(([addr, keys]) => [addr, Array.from(keys)]),
+      ),
     };
   }
 
@@ -879,6 +891,23 @@ export class WorldEngine {
     for (const march of this.marches) {
       if (march.marchCommitment) {
         this.recordUsedMarchCommitment(march.marchCommitment);
+      }
+    }
+    this.exploredByLord = new Map();
+    if (saved.exploredByLord && typeof saved.exploredByLord === 'object') {
+      for (const [addr, keys] of Object.entries(saved.exploredByLord)) {
+        if (Array.isArray(keys)) {
+          this.exploredByLord.set(
+            addr,
+            new Set(keys.filter((k): k is string => typeof k === 'string')),
+          );
+        }
+      }
+    }
+    this.lastExploreAt.clear();
+    for (const tile of this.tiles) {
+      if (tile.owner) {
+        this.revealVisionAround(tile.owner, tile.q, tile.r, getTileVisionRadius(tile));
       }
     }
   }
@@ -944,6 +973,8 @@ export class WorldEngine {
     this.tileEssenceRemainder.clear();
     this.lastRebirthAt.clear();
     this.lastWarbandSwitchAt.clear();
+    this.exploredByLord.clear();
+    this.lastExploreAt.clear();
     this.lastManualRiftSpawnAt = 0;
     this.nextRiftSeedCounter = 1;
 
@@ -1035,6 +1066,34 @@ export class WorldEngine {
         randomnessStack: 'CAP-59 BLS12-381 drand quicknet',
       },
     };
+  }
+
+  hasCrownWinner(): boolean {
+    return this.crownWinner !== null;
+  }
+
+  getExploredKeys(address: string): Set<string> {
+    return this.exploredByLord.get(address) ?? new Set<string>();
+  }
+
+  private revealVisionAround(address: string, q: number, r: number, radius: number): void {
+    if (!address) return;
+    let set = this.exploredByLord.get(address);
+    if (!set) {
+      set = new Set<string>();
+      this.exploredByLord.set(address, set);
+    }
+    for (const tile of this.tiles) {
+      if (hexDistance(tile.q, tile.r, q, r) <= radius) {
+        set.add(coordKey(tile.q, tile.r));
+      }
+    }
+  }
+
+  getSnapshotForViewer(viewerAddress?: string | null): RealmSnapshot {
+    const snapshot = this.getSnapshot();
+    if (!viewerAddress) return snapshot;
+    return projectSnapshotForViewer(snapshot, viewerAddress, this.getExploredKeys(viewerAddress));
   }
 
   // ==========================================================================
@@ -1777,6 +1836,7 @@ export class WorldEngine {
     tile.threatTier = provenThreatTier;
     tile.lastHarvestAt = Date.now();
     this.pruneStalePinnedIntel(tile.q, tile.r, provenCommitment);
+    this.revealVisionAround(lord.address, tile.q, tile.r, getTileVisionRadius(tile));
 
     this.emit(
       'stronghold_claimed',
@@ -1825,6 +1885,9 @@ export class WorldEngine {
 
     lord.gold -= cost;
     tile.structures[body.structure] = nextLevel;
+    if (body.structure === 'watchtower') {
+      this.revealVisionAround(lord.address, tile.q, tile.r, getTileVisionRadius(tile));
+    }
 
     this.emit(
       'structure_upgraded',
@@ -1834,6 +1897,119 @@ export class WorldEngine {
     this.notify();
 
     return { ok: true, tile, cost, snapshot: this.getSnapshot() };
+  }
+
+  exploreTile(body: { address: string; q: number; r: number; scanHash?: string }) {
+    const lord = this.getLord(body.address);
+    const tile = this.getTile(body.q, body.r);
+
+    const now = Date.now();
+    const prevScanAt = this.lastExploreAt.get(lord.address) ?? 0;
+    if (now - prevScanAt < EXPLORE_COOLDOWN_MS) {
+      const waitMs = EXPLORE_COOLDOWN_MS - (now - prevScanAt);
+      throw new ActionError(`Scan pacing active: wait ${waitMs}ms before exploring again`, 429, {
+        retryAfterMs: waitMs,
+      });
+    }
+
+    const warbandMembers = getWarbandMemberSet(
+      { lords: this.lords, warbands: this.warbands },
+      lord.address,
+    );
+    const exploredSet = this.getExploredKeys(lord.address);
+    const activeVision = computeActiveVisionSet(this.tiles, lord.address, warbandMembers);
+    const key = coordKey(tile.q, tile.r);
+
+    if (exploredSet.has(key)) {
+      this.lastExploreAt.set(lord.address, now);
+      return {
+        ok: true,
+        alreadyExplored: true,
+        q: tile.q,
+        r: tile.r,
+        bonusGold: 0,
+        snapshot: this.getSnapshotForViewer(lord.address),
+      };
+    }
+
+    const isAdjacentToKnown = hexNeighbors(tile.q, tile.r, this.gridSize).some((n) => {
+      const nKey = coordKey(n.q, n.r);
+      return exploredSet.has(nKey) || activeVision.has(nKey);
+    });
+    const withinOwnedRange = this.tiles.some(
+      (owned) =>
+        owned.owner !== null &&
+        (owned.owner === lord.address || warbandMembers.has(owned.owner)) &&
+        hexDistance(tile.q, tile.r, owned.q, owned.r) <= 4,
+    );
+    const ownsAnyTile = this.tiles.some((t) => t.owner === lord.address);
+    let withinLandingRange = false;
+    if (!ownsAnyTile) {
+      const landing = pickBestSpawnHex(this.tiles, this.rifts, this.gridSize);
+      if (landing && hexDistance(tile.q, tile.r, landing.q, landing.r) <= 3) {
+        withinLandingRange = true;
+      }
+    }
+
+    if (!activeVision.has(key) && !isAdjacentToKnown && !withinOwnedRange && !withinLandingRange) {
+      throw new ActionError(
+        `Tile (${tile.q},${tile.r}) is beyond scouting range — explore adjacent to known territory or within 4 hexes of an owned tile`,
+        400,
+      );
+    }
+
+    this.lastExploreAt.set(lord.address, now);
+    let set = this.exploredByLord.get(lord.address);
+    if (!set) {
+      set = new Set<string>();
+      this.exploredByLord.set(lord.address, set);
+    }
+    set.add(key);
+
+    const rift = this.getActiveRiftAt(tile.q, tile.r);
+    const hasRift = Boolean(rift);
+    const hasRivalKeep = Boolean(tile.owner && tile.owner !== lord.address);
+    const rivalCallsign =
+      hasRivalKeep && tile.owner
+        ? (this.lords[tile.owner]?.callsign ?? tile.owner.slice(0, 6))
+        : null;
+    const neutralUnits = tile.owner === null ? totalSquadUnits(tile.neutralGuards) : 0;
+    const bonusGold = hasRift ? 6 : 3;
+    lord.gold += bonusGold;
+
+    this.emit(
+      'tile_explored',
+      hasRift
+        ? `${lord.callsign} discovered Rift "${rift!.name}" at (${tile.q},${tile.r}) (+${bonusGold}g)!`
+        : `${lord.callsign} explored ${BIOME_META[tile.biome].name} at (${tile.q},${tile.r}) (+${bonusGold}g).`,
+      {
+        address: lord.address,
+        q: tile.q,
+        r: tile.r,
+        biome: tile.biome,
+        hasRift,
+        hasRivalKeep,
+        bonusGold,
+      },
+    );
+    this.notify();
+
+    return {
+      ok: true,
+      newlyExplored: true,
+      q: tile.q,
+      r: tile.r,
+      discovered: {
+        biome: tile.biome,
+        hasRift,
+        riftName: rift?.name ?? null,
+        hasRivalKeep,
+        rivalCallsign,
+        neutralUnits,
+      },
+      bonusGold,
+      snapshot: this.getSnapshotForViewer(lord.address),
+    };
   }
 
   recruit(body: {
@@ -2644,6 +2820,7 @@ export class WorldEngine {
         } else if (targetTile.owner === attacker.address) {
           targetTile.reserveUnits += survivorsCount;
         }
+        this.revealVisionAround(attacker.address, targetTile.q, targetTile.r, getTileVisionRadius(targetTile));
 
         march.outcomeSummary = `Claimed Rift "${rift.name}" (${combat.attackerPower} vs ${combat.defenderPower} PWR, +${claimBonusGold}g/+${claimBonusEssence}e)${rallySuffix}`;
         this.autoClaimMatchingBounties(attacker.address, 'break_rift', targetTile.q, targetTile.r);
@@ -2730,6 +2907,12 @@ export class WorldEngine {
     ) {
       const addedUnits = totalSquadUnits(squad);
       targetTile.reserveUnits += addedUnits;
+      this.revealVisionAround(
+        attacker.address,
+        targetTile.q,
+        targetTile.r,
+        Math.max(BASE_VISION_RADIUS, getTileVisionRadius(targetTile)),
+      );
       march.status = 'resolved';
       march.outcomeSummary = `Reinforced (${targetTile.q},${targetTile.r}) with +${addedUnits} critters!`;
       this.emit(
@@ -2858,6 +3041,7 @@ export class WorldEngine {
       targetTile.lastHarvestAt = now;
       this.tileEssenceRemainder.delete(`${targetTile.q},${targetTile.r}`);
       this.pruneStalePinnedIntel(targetTile.q, targetTile.r, null);
+      this.revealVisionAround(attacker.address, targetTile.q, targetTile.r, getTileVisionRadius(targetTile));
       attacker.victories += 1;
       rewardGold = Math.round(15 * this.yieldMultiplier);
       attacker.gold += rewardGold;
@@ -3115,6 +3299,7 @@ export class WorldEngine {
       targetTile.lastHarvestAt = now;
       this.tileEssenceRemainder.delete(`${targetTile.q},${targetTile.r}`);
       this.pruneStalePinnedIntel(targetTile.q, targetTile.r, null);
+      this.revealVisionAround(march.attacker, targetTile.q, targetTile.r, getTileVisionRadius(targetTile));
 
       if (rift && rift.status === 'claimed') {
         rift.claimer = march.attacker;

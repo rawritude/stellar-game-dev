@@ -1381,23 +1381,23 @@ a.testnet-verify-badge:hover {
 
 .toast-stack {
   position: fixed;
-  bottom: 68px;
-  left: 364px;
+  top: 68px;
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 45;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 7px;
-  max-width: 310px;
+  max-width: min(360px, calc(100vw - 140px));
   pointer-events: none;
-  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.toast-stack.left-collapsed {
-  left: 16px;
-}
-
+.toast-stack.left-collapsed,
 .toast-stack.has-battle-report {
-  bottom: 274px;
+  left: 50%;
+  bottom: auto;
 }
 
 .toast-item {
@@ -2577,13 +2577,6 @@ a.testnet-verify-badge:hover {
   .quest-steps-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .toast-stack {
-    left: 320px;
-    max-width: 270px;
-  }
-  .toast-stack.left-collapsed {
-    left: 16px;
-  }
   .map-controls {
     left: 320px;
   }
@@ -2726,12 +2719,6 @@ a.testnet-verify-badge:hover {
   .field-guide-bottom-grid {
     grid-template-columns: 1fr;
   }
-  .toast-stack,
-  .toast-stack.left-collapsed {
-    left: 12px;
-    bottom: 66px;
-    max-width: calc(100vw - 150px);
-  }
   .map-controls {
     left: 50%;
     transform: translateX(-50%);
@@ -2747,3 +2734,249 @@ a.testnet-verify-badge:hover {
     height: 118px;
   }
 }
+
+/* === WAVE 15 STYLES: Calm Map-First 52px Icon Rail, Onboarding Overlay & Fog Inspector === */
+
+.left-dock.collapsed.left-icon-rail {
+  width: 52px;
+  padding: 6px 4px;
+  border-radius: 15px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  bottom: auto;
+}
+
+.rail-icon-btn {
+  position: relative;
+  width: 40px;
+  min-height: 44px;
+  padding: 5px 2px 4px;
+  border-radius: 11px;
+  border: 1.5px solid transparent;
+  background: rgba(14, 10, 32, 0.45);
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  cursor: pointer;
+  transition: transform 90ms ease, background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.rail-icon-btn:hover {
+  background: rgba(91, 75, 183, 0.36);
+  border-color: rgba(192, 132, 252, 0.55);
+  color: #fff9f0;
+  transform: translateY(-1px);
+}
+
+.rail-icon-btn.is-last {
+  background: rgba(91, 75, 183, 0.24);
+  border-color: rgba(167, 139, 250, 0.28);
+}
+
+.rail-icon-label {
+  font-family: var(--font-display);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.rail-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 3px;
+  border-radius: 99px;
+  border: 1.5px solid var(--ink-border);
+  font-family: var(--font-display);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+}
+
+.rail-badge.pink {
+  background: #db2777;
+  box-shadow: 0 0 6px rgba(244, 114, 182, 0.6);
+}
+
+.rail-badge.mint {
+  background: #0d9488;
+  box-shadow: 0 0 6px rgba(45, 212, 191, 0.6);
+}
+
+.rail-badge.tab-inline-badge {
+  top: 1px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  font-size: 8px;
+}
+
+/* Offset collapsed floating docks cleanly past the 52px vertical icon rail */
+.center-top-dock.left-collapsed {
+  left: 76px;
+}
+
+.battle-report-dock.left-collapsed {
+  left: 76px;
+}
+
+.map-controls.left-collapsed {
+  left: 76px;
+}
+
+@media (max-width: 1180px) {
+  .center-top-dock.left-collapsed,
+  .battle-report-dock.left-collapsed,
+  .map-controls.left-collapsed {
+    left: 74px;
+  }
+}
+
+/* Quiet 1-line next-step hint inside TileDrawer (shown only while < 2 Deeds) */
+.drawer-next-hint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: rgba(15, 118, 110, 0.18);
+  border: 1px solid rgba(45, 212, 191, 0.35);
+  color: #99f6e4;
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+/* Mysterious Calm Fog Inspector Card */
+.fog-inspector-card {
+  padding: 20px 14px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-color: rgba(167, 139, 250, 0.42);
+  background: radial-gradient(circle at 50% 24%, rgba(76, 29, 149, 0.38) 0%, rgba(13, 10, 30, 0.94) 72%);
+}
+
+.fog-inspector-orb {
+  width: 58px;
+  height: 58px;
+  border-radius: 999px;
+  margin-bottom: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle, rgba(45, 212, 191, 0.16) 0%, rgba(30, 22, 64, 0.9) 70%);
+  border: 2px solid rgba(167, 139, 250, 0.45);
+  box-shadow: 0 0 22px rgba(139, 92, 246, 0.25);
+}
+
+/* Bottom-center 1-Click Onboarding Overlay */
+.onboarding-dock {
+  position: fixed;
+  bottom: 62px;
+  left: 364px;
+  right: 398px;
+  z-index: 29;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+  transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1), right 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.onboarding-dock.left-collapsed {
+  left: 76px;
+}
+
+.onboarding-dock.right-collapsed {
+  right: 16px;
+}
+
+.onboarding-card {
+  pointer-events: auto;
+  width: min(390px, calc(100vw - 104px));
+  padding: 14px 16px 12px;
+  border-color: rgba(45, 212, 191, 0.72);
+  background: linear-gradient(180deg, rgba(29, 24, 62, 0.95) 0%, rgba(16, 13, 38, 0.97) 100%);
+  box-shadow:
+    0 6px 0 var(--ink-border),
+    0 16px 36px rgba(0, 0, 0, 0.48),
+    0 0 26px rgba(45, 212, 191, 0.18);
+  animation: popInUp 210ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.onboarding-card-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.onboarding-keep-sprite {
+  width: 52px;
+  height: 52px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 3px 0 #0e0a20);
+}
+
+.onboarding-copy {
+  min-width: 0;
+}
+
+.onboarding-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: #fef08a;
+  line-height: 1.1;
+}
+
+.onboarding-subtitle {
+  font-size: 12px;
+  color: #cbd5e1;
+  line-height: 1.35;
+  margin-top: 3px;
+}
+
+.onboarding-cta {
+  width: 100%;
+  margin-top: 11px;
+  padding: 11px 16px;
+  font-size: 14.5px;
+}
+
+.onboarding-helper {
+  margin-top: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #99f6e4;
+}
+
+@media (max-width: 900px) {
+  .onboarding-dock,
+  .onboarding-dock.left-collapsed {
+    left: 72px;
+    right: 12px;
+    bottom: 62px;
+  }
+  .map-controls,
+  .map-controls.left-collapsed {
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 12px;
+  }
+}
+

@@ -1689,6 +1689,37 @@ server.tool(
   },
 );
 
+// 16. explore_fog
+server.tool(
+  'explore_fog',
+  'Scan and uncover an unexplored Dark Forest fog hex adjacent to your explored frontier (or within 4 hexes of an owned tile). Awards +3g discovery bonus (+6g for hidden Rift Dungeons).',
+  {
+    q: z.number().int().min(0).max(15).describe('Hex axial q coordinate (0..15) to scan and uncover.'),
+    r: z.number().int().min(0).max(15).describe('Hex axial r coordinate (0..15) to scan and uncover.'),
+    fogView: z
+      .boolean()
+      .optional()
+      .describe('If true, request the fog-projected snapshot in the response.'),
+  },
+  async ({ q, r, fogView }) => {
+    try {
+      const me = await ensureReady();
+      const res = await me.exploreTile(q, r, { fogView: fogView ?? false });
+      return okResult({
+        ok: true,
+        q: res.q,
+        r: res.r,
+        newlyExplored: Boolean(res.newlyExplored),
+        alreadyExplored: Boolean(res.alreadyExplored),
+        bonusGold: res.bonusGold ?? 0,
+        discovered: res.discovered ?? null,
+      });
+    } catch (err) {
+      return errResult(err);
+    }
+  },
+);
+
 // ============================================================================
 // Stdio Transport Bootstrap & Graceful Shutdown
 // ============================================================================
@@ -1707,7 +1738,7 @@ async function main(): Promise<void> {
 
   await server.connect(transport);
   logStderr(
-    `Started stdio MCP server (15 tools) | callsign="${CALLSIGN}" | wallet=${agent.address} | shard=${agent.realmId} | node=${NODE_URL}`,
+    `Started stdio MCP server (16 tools) | callsign="${CALLSIGN}" | wallet=${agent.address} | shard=${agent.realmId} | node=${NODE_URL}`,
   );
 }
 

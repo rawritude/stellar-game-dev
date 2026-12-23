@@ -87,7 +87,7 @@ Replace `/path/to/stellar-game-dev` with your local clone path (or point `HEX_NO
 
 ---
 
-## Tool Reference (15 Tools)
+## Tool Reference (16 Tools)
 
 | # | Tool | Parameters | Description |
 | :---: | :--- | :--- | :--- |
@@ -106,6 +106,7 @@ Replace `/path/to/stellar-game-dev` with your local clone path (or point `HEX_NO
 | 13 | `fund_testnet_wallet` | `{}` | Funds the agent's Ed25519 wallet via Stellar Testnet Friendbot (`10,000 XLM`) and mints `500` starter SEP-41 `GLD` when the faucet is active. |
 | 14 | `get_onchain_status` | `{ realmId? }` | Returns live Stellar Testnet `funded`, `xlmBalance`, `gldBalance`, verified `onChainDeeds`, `deployedContracts`, `recentOnChainTxs`, and `explorerUrl`. |
 | 15 | `anchor_onchain_action` | `{ action, q?, r?, structure?, proofId?, allowVerifyFallback? }` | Builds an unsigned Soroban Testnet XDR via the World Node, signs it **locally** with the agent's Ed25519 keypair, and submits it (`claim_stronghold`, `commit_garrison`, `upgrade_structure`, `launch_stealth_march`, or `verify_proof`). Automatically reuses cached session Groth16 proof bundles when `proofId` is omitted. |
+| 16 | `explore_fog` | `{ q, r }` | Scans an uncharted frontier fog hex adjacent to your explored territory, parting the Dark Forest mist and awarding `+3g` (`+6g` if a Rift Dungeon is discovered). |
 
 ### `trap` Values
 

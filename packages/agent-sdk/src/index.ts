@@ -355,6 +355,35 @@ export class HexDaggerAgent {
     return this.postAction('recruit', { q, r, unit, count });
   }
 
+  async exploreTile(
+    q: number,
+    r: number,
+    opts?: { scanHash?: string; fogView?: boolean },
+  ): Promise<{
+    ok: true;
+    newlyExplored?: boolean;
+    alreadyExplored?: boolean;
+    q: number;
+    r: number;
+    discovered?: {
+      biome: string;
+      hasRift: boolean;
+      riftName?: string | null;
+      hasRivalKeep: boolean;
+      rivalCallsign?: string | null;
+      neutralUnits: number;
+    };
+    bonusGold?: number;
+    snapshot: RealmSnapshot;
+  }> {
+    return this.postAction('explore-tile', {
+      q,
+      r,
+      ...(opts?.scanHash ? { scanHash: opts.scanHash } : {}),
+      ...(opts?.fogView !== undefined ? { fogView: opts.fogView } : {}),
+    });
+  }
+
   async harvest(
     q: number,
     r: number,

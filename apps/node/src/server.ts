@@ -20,6 +20,7 @@ import {
 import { startLiveAgentArenaDemo } from './arenaDemo.js';
 import {
   EXEMPT_ACTION_ROUTES,
+  isValidStellarAddress,
   registerSessionKey,
   requireStellarAuth,
   verifySignedAction,
@@ -108,6 +109,7 @@ const wss = new WebSocketServer({ server, path: '/ws' });
 
 const realms = new Map<number, WorldEngine>();
 const clientRealms = new Map<WebSocket, number>();
+const clientViewers = new Map<WebSocket, string | null>();
 const broadcastTimers = new Map<number, ReturnType<typeof setTimeout>>();
 const lastBroadcastAt = new Map<number, number>();
 let lastRealmsFingerprint = '';
@@ -134,6 +136,15 @@ function getRealmSummaries(): RealmSummary[] {
   return Array.from(realms.values())
     .sort((a, b) => a.realmId - b.realmId)
     .map((r) => r.getSummary());
+}
+
+function getRecommendedRealmId(): number {
+  const sorted = Array.from(realms.values()).sort((a, b) => a.realmId - b.realmId);
+  const uncrowned = sorted.filter((r) => !r.hasCrownWinner());
+  if (uncrowned.length > 0) {
+    return uncrowned[uncrowned.length - 1].realmId;
+  }
+  return sorted[0]?.realmId ?? 1;
 }
 
 function computeRealmsFingerprint(summaries: RealmSummary[]): string {
@@ -168,13 +179,20 @@ function broadcastSnapshotNow(realmId: number): void {
   if (!target) return;
   if (wss.clients.size === 0) return;
 
-  const payload = JSON.stringify({
-    type: 'snapshot',
-    realmId,
-    data: target.getSnapshot(),
-  });
+  const payloadCache = new Map<string, string>();
   for (const client of wss.clients) {
     if (client.readyState === WebSocket.OPEN && (clientRealms.get(client) ?? 1) === realmId) {
+      const viewer = clientViewers.get(client) ?? null;
+      const cacheKey = viewer ?? '';
+      let payload = payloadCache.get(cacheKey);
+      if (payload === undefined) {
+        payload = JSON.stringify({
+          type: 'snapshot',
+          realmId,
+          data: target.getSnapshotForViewer(viewer),
+        });
+        payloadCache.set(cacheKey, payload);
+      }
       client.send(payload);
     }
   }
@@ -354,6 +372,8 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     engine.claimStronghold(body as Parameters<WorldEngine['claimStronghold']>[0]),
   'upgrade-structure': (engine, body) =>
     engine.upgradeStructure(body as Parameters<WorldEngine['upgradeStructure']>[0]),
+  'explore-tile': (engine, body) =>
+    engine.exploreTile(body as Parameters<WorldEngine['exploreTile']>[0]),
   recruit: (engine, body) => engine.recruit(body as Parameters<WorldEngine['recruit']>[0]),
   harvest: (engine, body) => engine.harvest(body as Parameters<WorldEngine['harvest']>[0]),
   'harvest-all': (engine, body) =>
@@ -615,6 +635,7 @@ async function dispatchAction(
   payload: Record<string, unknown>,
   fallbackRealmId?: unknown,
   authMeta?: ActionAuthMeta,
+  forcedViewer?: string | null,
 ): Promise<{ realmId: number; result: unknown }> {
   const handler = ACTION_HANDLERS[actionName];
   if (!handler) {
@@ -623,6 +644,27 @@ async function dispatchAction(
   const realmId = parseRealmId(payload.realmId ?? fallbackRealmId);
   const engine = getRealmEngine(realmId);
   const result = await handler(engine, payload, authMeta);
+
+  if (actionName !== 'explore-tile' && result && typeof result === 'object' && 'snapshot' in result) {
+    const rawAddr =
+      typeof payload.address === 'string' && payload.address.trim()
+        ? payload.address.trim()
+        : typeof authMeta?.address === 'string' && authMeta.address.trim()
+          ? authMeta.address.trim()
+          : '';
+    const fogRequested = payload.fogView === true && isValidStellarAddress(rawAddr);
+    const viewer = fogRequested ? rawAddr : forcedViewer && isValidStellarAddress(forcedViewer) ? forcedViewer : null;
+    if (viewer) {
+      return {
+        realmId,
+        result: {
+          ...(result as Record<string, unknown>),
+          snapshot: engine.getSnapshotForViewer(viewer),
+        },
+      };
+    }
+  }
+
   return { realmId, result };
 }
 
@@ -663,6 +705,7 @@ function getCircuitArtifactBase64(filename: string): string | null {
 wss.on('connection', (ws) => {
   const defaultRealmId = 1;
   clientRealms.set(ws, defaultRealmId);
+  clientViewers.set(ws, null);
 
   ws.send(
     JSON.stringify({
@@ -684,6 +727,7 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     clientRealms.delete(ws);
+    clientViewers.delete(ws);
   });
 
   ws.on('message', async (raw) => {
@@ -704,11 +748,14 @@ wss.on('connection', (ws) => {
       try {
         const realmId = parseRealmId(msg.realmId);
         const target = getRealmEngine(realmId);
+        const rawViewer = typeof msg.viewer === 'string' ? msg.viewer.trim() : '';
+        const viewer = rawViewer && isValidStellarAddress(rawViewer) ? rawViewer : null;
         clientRealms.set(ws, realmId);
+        clientViewers.set(ws, viewer);
         sendReply({
           type: 'snapshot',
           realmId,
-          data: target.getSnapshot(),
+          data: target.getSnapshotForViewer(viewer),
         });
       } catch (err) {
         sendReply({
@@ -784,6 +831,7 @@ wss.on('connection', (ws) => {
         payload,
         msg.realmId ?? clientRealms.get(ws),
         authMeta,
+        clientViewers.get(ws) ?? null,
       );
       sendReply({
         type: 'action_result',
@@ -853,7 +901,10 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/realms', (_req, res) => {
-  res.json({ realms: getRealmSummaries() });
+  res.json({
+    realms: getRealmSummaries(),
+    recommendedRealmId: getRecommendedRealmId(),
+  });
 });
 
 app.post(
@@ -886,6 +937,7 @@ app.post(
       ok: true,
       realm: engine.getSummary(),
       realms: getRealmSummaries(),
+      recommendedRealmId: getRecommendedRealmId(),
     };
   }),
 );
@@ -894,7 +946,9 @@ app.get(
   '/api/realm',
   wrap((req) => {
     const realmId = parseRealmId(req.query.realmId);
-    return getRealmEngine(realmId).getSnapshot();
+    const rawViewer = typeof req.query.viewer === 'string' ? req.query.viewer.trim() : '';
+    const viewer = rawViewer && isValidStellarAddress(rawViewer) ? rawViewer : null;
+    return getRealmEngine(realmId).getSnapshotForViewer(viewer);
   }),
 );
 
@@ -1147,6 +1201,24 @@ async function main(): Promise<void> {
     console.log(
       `[HEX & DAGGER Node] Restored ${realms.size} persisted shard(s) from ${persistence.filePath} (savedAt=${new Date(saved.savedAt).toISOString()})`,
     );
+    if (realms.size > 0 && Array.from(realms.values()).every((r) => r.hasCrownWinner())) {
+      const id = nextRealmId++;
+      const roman = ROMAN_NUMERALS[id - 1] ?? String(id);
+      const fresh = await createAndBootRealm({
+        realmId: id,
+        name: `Shard ${roman}: Frontier Mist`,
+        gridSize: 16,
+        speedMultiplier: 2,
+        bondCost: 60,
+        riftTierBias: 'balanced',
+        stakesLabel: 'Blitz (60g Bond)',
+        maxActiveRifts: 6,
+      });
+      persistence.flushNow();
+      console.log(
+        `[HEX & DAGGER Node] All restored shards were crowned — auto-spawned fresh uncrowned shard "${fresh.name}" (#${fresh.realmId})`,
+      );
+    }
   } else {
     if (process.env.RESET_PERSISTENCE === '1') {
       console.log('[HEX & DAGGER Node] RESET_PERSISTENCE=1 set — booting fresh shards');

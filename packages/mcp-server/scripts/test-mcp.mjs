@@ -26,6 +26,7 @@ const EXPECTED_TOOLS = [
   'fund_testnet_wallet',
   'get_onchain_status',
   'anchor_onchain_action',
+  'explore_fog',
 ];
 
 function parseToolJson(result, label) {

@@ -414,16 +414,31 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: isActive ? '#5eead4' : '#f3e8ff' }}>
                           {r.name}
                         </span>
-                        <span
-                          className="badge"
-                          style={{
-                            fontSize: 9.5,
-                            padding: '1px 6px',
-                            background: isActive ? '#0f766e' : '#3b1c7a',
-                            color: '#fff',
-                          }}
-                        >
-                          {r.gridSize}×{r.gridSize}
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                          {(r.isCrowned || r.crownWinner) && (
+                            <span
+                              className="badge"
+                              style={{
+                                fontSize: 9,
+                                padding: '1px 5px',
+                                background: '#854d0e',
+                                color: '#fef08a',
+                              }}
+                            >
+                              Crowned
+                            </span>
+                          )}
+                          <span
+                            className="badge"
+                            style={{
+                              fontSize: 9.5,
+                              padding: '1px 6px',
+                              background: isActive ? '#0f766e' : '#3b1c7a',
+                              color: '#fff',
+                            }}
+                          >
+                            {r.gridSize}×{r.gridSize}
+                          </span>
                         </span>
                       </div>
                       <div

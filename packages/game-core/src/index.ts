@@ -1,6 +1,8 @@
 // HEX & DAGGER — Canonical Shared Types, Hex Math, Monster Stats & Mechanical Rules
 // Shared across Live World Node, Open Agent SDK, and Interactive Web Atlas
 
+import type { TileVisibility } from './fog.js';
+
 export type Biome =
   | 'meadow'     // Verdant Meadow: +25% Gold yield
   | 'crags'      // Honey Crags: +25% Recruitment speed
@@ -137,6 +139,7 @@ export interface TileState {
   lastHarvestAt: number;
   recruitQueue: RecruitOrder[];
   equippedRelicId: number | null;
+  visibility?: TileVisibility;
 }
 
 export type RiftTier = 1 | 2 | 3;
@@ -397,6 +400,9 @@ export interface RealmSnapshot {
   crownTargetEssence?: number;
   crownWinner?: CrownWinner | null;
   seasonNumber?: number;
+  fogMode?: boolean;
+  exploredCount?: number;
+  hiddenRiftCount?: number;
   serverTime: number;
   latestDrand: DrandPulse;
   activeCataclysm: CataclysmEvent | null;
@@ -782,3 +788,5 @@ export const RELIC_CATALOG: Array<{
   { kind: 'crown_of_shards', name: 'Crown of Shiny Shards', bonusText: '+20% Tile Gold & Essence', powerBonusBps: 1000 },
   { kind: 'siege_horn', name: 'Honk-o-Matic Siege Horn', bonusText: '+18% Rift Assault Power', powerBonusBps: 1800 },
 ];
+
+export * from './fog.js';

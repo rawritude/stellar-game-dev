@@ -64,6 +64,7 @@ export interface PersistedRealmState {
   usedMarchCommitments?: string[];
   riftEssenceRemainder?: Record<string, number>;
   tileEssenceRemainder?: Record<string, number>;
+  exploredByLord?: Record<string, string[]>;
 }
 
 export interface PersistedWorldFile {
