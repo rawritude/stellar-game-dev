@@ -219,6 +219,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     zoom: 0.72,
     initialized: false,
   });
+  const cameraTargetRef = useRef<{ x: number; y: number; zoom: number } | null>(null);
 
   const dragRef = useRef({
     dragging: false,
@@ -548,6 +549,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           juice.triggerShake(4, 240);
           sound.playRiftSpawn();
           break;
+        case 'shard_crowned':
+          juice.spawnBurst(wx, wy, 'confetti', 34);
+          juice.spawnBurst(wx, wy, 'coins', 24);
+          juice.spawnPopup(wx, wy - 34, 'SHARD CROWNED!', '#fde047', { size: 13 });
+          juice.triggerShake(5.5, 320);
+          sound.playLootBurst();
+          break;
       }
     }
   }, [snapshot, myAddress, onBattleReport]);
@@ -574,7 +582,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     onSelectTile,
   };
 
-  const resetCamera = () => {
+  const resetCamera = (immediate = false) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -596,12 +604,17 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const fitZoom = Math.min(1.06, Math.max(MIN_ZOOM, Math.min(availW / bounds.width, availH / bounds.height)));
     const centerScreenX = leftReserve + (rect.width - leftReserve - rightReserve) / 2;
     const centerScreenY = topReserve + (rect.height - topReserve - bottomReserve) / 2;
-    camRef.current = {
+    const next = {
       x: centerScreenX - center.x * fitZoom,
       y: centerScreenY - center.y * fitZoom,
       zoom: fitZoom,
-      initialized: true,
     };
+    if (immediate || !camRef.current.initialized) {
+      cameraTargetRef.current = null;
+      camRef.current = { ...next, initialized: true };
+    } else {
+      cameraTargetRef.current = next;
+    }
   };
 
   const focusCoord = (q: number, r: number, targetZoom?: number) => {
@@ -609,7 +622,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const p = axialToPixel(q, r);
-    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetZoom ?? Math.max(camRef.current.zoom, 1.08)));
+    const baseZoom = cameraTargetRef.current?.zoom ?? camRef.current.zoom;
+    const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetZoom ?? Math.max(baseZoom, 1.08)));
     const leftReserve = stateRef.current.leftCollapsed
       ? 24
       : rect.width >= 1180
@@ -619,15 +633,20 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           : 16;
     const rightReserve = rect.width >= 1180 ? 387 : rect.width >= 900 ? 342 : 16;
     const centerScreenX = rect.width >= 900 ? leftReserve + (rect.width - leftReserve - rightReserve) / 2 : rect.width / 2;
-    camRef.current = {
+    const next = {
       x: centerScreenX - p.x * z,
       y: rect.height / 2 - p.y * z + 10,
       zoom: z,
-      initialized: true,
     };
+    if (!camRef.current.initialized) {
+      cameraTargetRef.current = null;
+      camRef.current = { ...next, initialized: true };
+    } else {
+      cameraTargetRef.current = next;
+    }
   };
 
-  const panFromMinimap = (clientX: number, clientY: number) => {
+  const panFromMinimap = (clientX: number, clientY: number, smooth = false) => {
     const mm = minimapCanvasRef.current;
     const main = canvasRef.current;
     const snap = stateRef.current.snapshot;
@@ -657,19 +676,24 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const rightReserve = mainRect.width >= 1180 ? 387 : mainRect.width >= 900 ? 342 : 16;
     const centerScreenX = mainRect.width >= 900 ? leftReserve + (mainRect.width - leftReserve - rightReserve) / 2 : mainRect.width / 2;
     const z = camRef.current.zoom;
-    camRef.current = {
+    const next = {
       x: centerScreenX - wx * z,
       y: mainRect.height / 2 - wy * z + 10,
       zoom: z,
-      initialized: true,
     };
+    if (smooth && camRef.current.initialized) {
+      cameraTargetRef.current = next;
+    } else {
+      cameraTargetRef.current = null;
+      camRef.current = { ...next, initialized: true };
+    }
   };
 
   // Auto-refit camera cleanly whenever shard or gridSize changes!
   const cameraFitKey = snapshot ? `${snapshot.realmId ?? 1}:${snapshot.gridSize}` : null;
   useEffect(() => {
     if (!cameraFitKey) return;
-    resetCamera();
+    resetCamera(true);
   }, [cameraFitKey]);
 
   useEffect(() => {
@@ -695,12 +719,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       const k = e.key.toLowerCase();
       if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k.startsWith('arrow')) {
         e.preventDefault();
+        cameraTargetRef.current = null;
         pressedKeysRef.current.add(k);
         return;
       }
       if (k === 'f') {
         e.preventDefault();
-        resetCamera();
+        resetCamera(false);
         return;
       }
       if (k === 'h') {
@@ -781,7 +806,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       canvas.height = Math.max(1, Math.floor(rect.height * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (!camRef.current.initialized) {
-        resetCamera();
+        resetCamera(true);
       }
     };
 
@@ -960,12 +985,29 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
       // Smooth keyboard camera pan (WASD / Arrow keys)
       if (pressedKeysRef.current.size > 0) {
+        cameraTargetRef.current = null;
         const panSpeed = 480 * (dtMs / 1000);
         const keys = pressedKeysRef.current;
         if (keys.has('w') || keys.has('arrowup')) camRef.current.y += panSpeed;
         if (keys.has('s') || keys.has('arrowdown')) camRef.current.y -= panSpeed;
         if (keys.has('a') || keys.has('arrowleft')) camRef.current.x += panSpeed;
         if (keys.has('d') || keys.has('arrowright')) camRef.current.x -= panSpeed;
+      } else if (cameraTargetRef.current) {
+        const target = cameraTargetRef.current;
+        const tLerp = 1 - Math.exp(-dtMs * 0.012);
+        camRef.current.x += (target.x - camRef.current.x) * tLerp;
+        camRef.current.y += (target.y - camRef.current.y) * tLerp;
+        camRef.current.zoom += (target.zoom - camRef.current.zoom) * tLerp;
+        if (
+          Math.abs(target.x - camRef.current.x) < 0.35 &&
+          Math.abs(target.y - camRef.current.y) < 0.35 &&
+          Math.abs(target.zoom - camRef.current.zoom) < 0.001
+        ) {
+          camRef.current.x = target.x;
+          camRef.current.y = target.y;
+          camRef.current.zoom = target.zoom;
+          cameraTargetRef.current = null;
+        }
       }
 
       const rect = canvas.getBoundingClientRect();
@@ -1089,6 +1131,19 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               ? 'rgba(20, 15, 43, 0.45)'
               : '#140f2b';
         ctx.stroke();
+
+        // Subtle breathing tactile pulse halo on currently selected hex
+        if (isSelected) {
+          const selBreath = 0.5 + 0.5 * Math.sin(t * 3.8);
+          ctx.save();
+          traceHex(ctx, cx, cy, HEX_SIZE - 0.5 + selBreath * 3.2);
+          ctx.strokeStyle = `rgba(253, 224, 71, ${0.28 + selBreath * 0.42})`;
+          ctx.lineWidth = 2 + selBreath * 1.4;
+          ctx.shadowColor = '#fde047';
+          ctx.shadowBlur = 8 + selBreath * 10;
+          ctx.stroke();
+          ctx.restore();
+        }
 
         // Color-coded range-4 target reticle glow matching Circom stealth_march (hexDistance <= 4)
         if (inTargetRange) {
@@ -2072,6 +2127,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   // Mouse / Wheel / Touch interactions
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button === 2) return; // handled by onContextMenu quick action
+    cameraTargetRef.current = null;
     dragRef.current = {
       dragging: true,
       moved: false,
@@ -2157,6 +2213,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
+    cameraTargetRef.current = null;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
@@ -2178,11 +2235,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const rect = canvas.getBoundingClientRect();
     const cx = rect.width / 2;
     const cy = rect.height / 2;
-    const oldZoom = camRef.current.zoom;
+    const base = cameraTargetRef.current ?? camRef.current;
+    const oldZoom = base.zoom;
     const newZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, oldZoom * mult));
-    camRef.current.x = cx - ((cx - camRef.current.x) / oldZoom) * newZoom;
-    camRef.current.y = cy - ((cy - camRef.current.y) / oldZoom) * newZoom;
-    camRef.current.zoom = newZoom;
+    cameraTargetRef.current = {
+      x: cx - ((cx - base.x) / oldZoom) * newZoom,
+      y: cy - ((cy - base.y) / oldZoom) * newZoom,
+      zoom: newZoom,
+    };
   };
 
   const focusMyStronghold = () => {
@@ -2333,11 +2393,11 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         <button className="btn-chunky btn-slate btn-sm" onClick={() => zoomStep(0.84)} title="Zoom Out">
           <Minus size={14} />
         </button>
-        <button className="btn-chunky btn-slate btn-sm" onClick={resetCamera} title="Fit Continent">
+        <button className="btn-chunky btn-slate btn-sm" onClick={() => resetCamera(false)} title="Fit Continent (F)">
           <RotateCcw size={13} /> Fit
         </button>
         {myHasKeep && (
-          <button className="btn-chunky btn-mint btn-sm" onClick={focusMyStronghold} title="Center on My Keep">
+          <button className="btn-chunky btn-mint btn-sm" onClick={focusMyStronghold} title="Center on My Keep (H)">
             <Compass size={14} /> My Keep
           </button>
         )}
@@ -2388,11 +2448,11 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               onPointerDown={(e) => {
                 minimapDragRef.current = true;
                 e.currentTarget.setPointerCapture(e.pointerId);
-                panFromMinimap(e.clientX, e.clientY);
+                panFromMinimap(e.clientX, e.clientY, true);
               }}
               onPointerMove={(e) => {
                 if (!minimapDragRef.current) return;
-                panFromMinimap(e.clientX, e.clientY);
+                panFromMinimap(e.clientX, e.clientY, false);
               }}
               onPointerUp={(e) => {
                 minimapDragRef.current = false;

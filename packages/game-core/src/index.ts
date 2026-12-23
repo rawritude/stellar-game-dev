@@ -330,6 +330,18 @@ export interface DeployedContractsInfo {
   };
 }
 
+export interface CrownWinner {
+  address: string;
+  callsign: string;
+  essence: number;
+  tiles: number;
+  relics: number;
+  victories: number;
+  crownedAt: number;
+  drandRound: number;
+  reason: string;
+}
+
 export interface RealmSnapshot {
   realmId: number;
   name: string;
@@ -338,6 +350,9 @@ export interface RealmSnapshot {
   stakesLabel?: string;
   bondCost?: number;
   maxActiveRifts?: number;
+  crownTargetEssence?: number;
+  crownWinner?: CrownWinner | null;
+  seasonNumber?: number;
   serverTime: number;
   latestDrand: DrandPulse;
   activeCataclysm: CataclysmEvent | null;
@@ -353,6 +368,7 @@ export interface RealmSnapshot {
   recentEvents: GameEvent[];
   recentProofs: ProofReceipt[];
   deployedContracts?: DeployedContractsInfo | null;
+  futurenetContracts?: DeployedContractsInfo | null;
   standards: {
     network: string;
     tokenStandard: 'SEP-41';

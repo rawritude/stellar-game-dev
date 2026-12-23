@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { shortAddress } from '../lib/wallet';
 import { verifyProofLiveBrowser } from '../lib/zkClient';
+import { realmApi, type CrownWinnerInfo } from '../lib/api';
 import {
   BADGE_OATHBREAKER,
   BADGE_WARBAND,
@@ -36,6 +37,30 @@ type ProofVerifyState = {
   ms?: number;
   error?: string;
 };
+type RpcVerifyState = {
+  status: 'verifying' | 'valid' | 'invalid' | 'error';
+  ledger?: number;
+  cpu?: string | number;
+  fee?: string | number;
+  ms?: number;
+  error?: string;
+};
+type ExtendedRealmSnapshot = RealmSnapshot & {
+  crownTargetEssence?: number;
+  crownWinner?: CrownWinnerInfo | null;
+  seasonNumber?: number;
+  deployedContracts?: DeployedContractsInfo | null;
+  futurenetContracts?: DeployedContractsInfo | null;
+};
+
+function formatCpuInstructions(raw?: string | number): string {
+  if (raw === undefined || raw === null || raw === '') return '—';
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return String(raw);
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
+  return String(Math.round(n));
+}
 
 interface DeployedContractsInfo {
   network: string;
@@ -132,6 +157,10 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
 
   // Live in-browser BN254 Groth16 proof verification state
   const [verifyStates, setVerifyStates] = useState<Record<string, ProofVerifyState>>({});
+  // Live Soroban Testnet RPC simulateTransaction verification state
+  const [rpcVerifyStates, setRpcVerifyStates] = useState<Record<string, RpcVerifyState>>({});
+  // Live deployed contracts network switcher (Testnet / Futurenet)
+  const [contractNet, setContractNet] = useState<'testnet' | 'futurenet'>('testnet');
 
   const handleVerifyProof = async (
     id: string,
@@ -154,6 +183,32 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
         [id]: {
           status: 'error',
           error: err instanceof Error ? err.message : 'Verify failed',
+        },
+      }));
+    }
+  };
+
+  const handleVerifyOnTestnet = async (proofId: string) => {
+    setRpcVerifyStates((prev) => ({ ...prev, [proofId]: { status: 'verifying' } }));
+    try {
+      const res = await realmApi.verifyOnTestnet({ proofId, realmId: snapshot?.realmId });
+      const verified = Boolean(res.verifiedOnSoroban);
+      setRpcVerifyStates((prev) => ({
+        ...prev,
+        [proofId]: {
+          status: verified ? 'valid' : 'invalid',
+          ledger: res.latestLedger,
+          cpu: res.cpuInstructions,
+          fee: res.minResourceFee,
+          ms: res.latencyMs,
+        },
+      }));
+    } catch (err) {
+      setRpcVerifyStates((prev) => ({
+        ...prev,
+        [proofId]: {
+          status: 'error',
+          error: err instanceof Error ? err.message : 'Soroban RPC unreachable',
         },
       }));
     }
@@ -329,6 +384,44 @@ await agent.claimStronghold(4, 4);`;
                 <Trophy size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
                 Realm Lords &amp; AI Agents ({sortedLords.length})
               </div>
+
+              {(() => {
+                const extSnap = snapshot as ExtendedRealmSnapshot | null;
+                const crownTarget = Math.max(1, extSnap?.crownTargetEssence ?? 150);
+                const seasonNum = extSnap?.seasonNumber ?? 1;
+                const winner = extSnap?.crownWinner ?? null;
+                const leader = sortedLords[0] ?? null;
+                const leaderEss = Math.floor(winner?.essence ?? leader?.essence ?? 0);
+                const pct = winner ? 100 : Math.min(100, Math.round((leaderEss / crownTarget) * 100));
+                return (
+                  <div className={`crown-race-bar ${winner ? 'crowned' : ''}`}>
+                    <div className="crown-race-top">
+                      <span className="crown-race-title">
+                        <img
+                          src={RELIC_ICONS.crown_of_shards}
+                          alt="Shard Crown"
+                          className="pixel-art"
+                          style={{ width: 18, height: 18, flexShrink: 0, filter: 'drop-shadow(0 1px 0 #0e0a20)' }}
+                        />
+                        <span>
+                          {winner
+                            ? `Season ${seasonNum} Crowned · ${winner.callsign}`
+                            : `Season ${seasonNum} Crown`}
+                        </span>
+                      </span>
+                      <span className="mono crown-race-metric">
+                        {winner
+                          ? `${Math.floor(winner.essence)} Ess`
+                          : `${leader ? `${leader.callsign.slice(0, 10)} ` : ''}${leaderEss} / ${crownTarget} Ess`}
+                      </span>
+                    </div>
+                    <div className="crown-race-track">
+                      <div className="crown-race-fill" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })()}
+
               {sortedLords.length === 0 ? (
                 <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Waiting for first Lord to enter…</div>
               ) : (
@@ -672,24 +765,43 @@ await agent.claimStronghold(4, 4);`;
               </div>
             </div>
 
-            {/* Live on Stellar Testnet Contract Links */}
+            {/* Live on Stellar Deployed Contracts Card (Testnet / Futurenet Switcher) */}
             {(() => {
-              const deployed = (
-                snapshot as (RealmSnapshot & { deployedContracts?: DeployedContractsInfo | null }) | null
-              )?.deployedContracts;
-              if (!deployed || !deployed.contracts) return null;
+              const extSnap = snapshot as ExtendedRealmSnapshot | null;
+              const testnetDeployed = extSnap?.deployedContracts ?? null;
+              const futurenetDeployed = extSnap?.futurenetContracts ?? null;
+              const hasTestnet = Boolean(testnetDeployed && testnetDeployed.contracts);
+              const hasFuturenet = Boolean(futurenetDeployed && futurenetDeployed.contracts);
+              if (!hasTestnet && !hasFuturenet) return null;
+
+              const activeNet: 'testnet' | 'futurenet' =
+                contractNet === 'futurenet' && hasFuturenet
+                  ? 'futurenet'
+                  : hasTestnet
+                    ? 'testnet'
+                    : 'futurenet';
+              const deployed = activeNet === 'futurenet' ? futurenetDeployed! : testnetDeployed!;
+              const netTitle = activeNet === 'futurenet' ? 'Futurenet' : 'Testnet';
               const explorerBase = (
-                deployed.explorerBase || 'https://stellar.expert/explorer/testnet'
+                deployed.explorerBase ||
+                (activeNet === 'futurenet'
+                  ? 'https://stellar.expert/explorer/futurenet'
+                  : 'https://stellar.expert/explorer/testnet')
               ).replace(/\/$/, '');
+              const accentColor = activeNet === 'futurenet' ? '#c4b5fd' : '#5eead4';
+              const borderColor = activeNet === 'futurenet' ? '#a855f7' : '#2dd4bf';
+              const cardBg =
+                activeNet === 'futurenet'
+                  ? 'linear-gradient(135deg, rgba(168, 85, 247, 0.16) 0%, rgba(21, 17, 44, 0.92) 72%)'
+                  : 'linear-gradient(135deg, rgba(20, 184, 166, 0.14) 0%, rgba(21, 17, 44, 0.92) 72%)';
               const v = deployed.verifications;
               return (
                 <div
                   className="game-card"
                   style={{
                     padding: 11,
-                    borderColor: '#2dd4bf',
-                    background:
-                      'linear-gradient(135deg, rgba(20, 184, 166, 0.14) 0%, rgba(21, 17, 44, 0.92) 72%)',
+                    borderColor,
+                    background: cardBg,
                   }}
                 >
                   <div
@@ -699,6 +811,7 @@ await agent.claimStronghold(4, 4);`;
                       justifyContent: 'space-between',
                       gap: 6,
                       marginBottom: 7,
+                      flexWrap: 'wrap',
                     }}
                   >
                     <span
@@ -706,18 +819,50 @@ await agent.claimStronghold(4, 4);`;
                       style={{
                         fontSize: 13.5,
                         fontWeight: 700,
-                        color: '#5eead4',
+                        color: accentColor,
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 5,
                       }}
                     >
-                      <ShieldCheck size={14} color="#5eead4" />
-                      Live on Stellar Testnet
+                      <ShieldCheck size={14} color={accentColor} />
+                      Live on Stellar {netTitle}
                     </span>
-                    <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 9.5, padding: '1px 6px' }}>
-                      {deployed.network || 'testnet'}
-                    </span>
+
+                    {hasTestnet && hasFuturenet ? (
+                      <div className="net-switcher" role="tablist" aria-label="Stellar network">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeNet === 'testnet'}
+                          className={`net-switch-btn ${activeNet === 'testnet' ? 'active testnet' : ''}`}
+                          onClick={() => setContractNet('testnet')}
+                        >
+                          Testnet
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeNet === 'futurenet'}
+                          className={`net-switch-btn ${activeNet === 'futurenet' ? 'active futurenet' : ''}`}
+                          onClick={() => setContractNet('futurenet')}
+                        >
+                          Futurenet
+                        </button>
+                      </div>
+                    ) : (
+                      <span
+                        className="badge"
+                        style={{
+                          background: activeNet === 'futurenet' ? '#581c87' : '#065f46',
+                          color: activeNet === 'futurenet' ? '#e9d5ff' : '#6ee7b7',
+                          fontSize: 9.5,
+                          padding: '1px 6px',
+                        }}
+                      >
+                        {deployed.network || activeNet}
+                      </span>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -958,6 +1103,7 @@ await agent.claimStronghold(4, 4);`;
                 {(snapshot?.recentProofs ?? []).slice(0, 12).map((pr) => {
                   const proofObj = (pr as { proof?: Record<string, unknown> }).proof;
                   const vState = verifyStates[pr.id];
+                  const rState = rpcVerifyStates[pr.id];
                   return (
                     <div
                       key={pr.id}
@@ -979,32 +1125,66 @@ await agent.claimStronghold(4, 4);`;
                         Prover: {shortAddress(pr.prover)} · Signals: [{pr.publicSignals.slice(0, 2).map((s) => s.length > 10 ? s.slice(0, 8) + '…' : s).join(', ')}]
                       </div>
                       {proofObj && (
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 5 }}>
-                          {vState?.status === 'valid' ? (
-                            <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 10, padding: '2px 7px' }}>
-                              ✓ Verified in {vState.ms}ms
-                            </span>
-                          ) : vState?.status === 'invalid' ? (
-                            <span className="badge" style={{ background: '#881337', color: '#fda4af', fontSize: 10, padding: '2px 7px' }}>
-                              ✗ Invalid ({vState.ms}ms)
-                            </span>
-                          ) : vState?.status === 'error' ? (
-                            <span style={{ fontSize: 10, color: '#fda4af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={vState.error}>
-                              Verify error
-                            </span>
-                          ) : (
-                            <span style={{ fontSize: 9.5, color: '#94a3b8' }}>Proof attached</span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 5 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 5 }}>
+                            {vState?.status === 'valid' ? (
+                              <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 9.5, padding: '2px 6px' }}>
+                                ✓ Verified in {vState.ms}ms
+                              </span>
+                            ) : vState?.status === 'invalid' ? (
+                              <span className="badge" style={{ background: '#881337', color: '#fda4af', fontSize: 9.5, padding: '2px 6px' }}>
+                                ✗ Invalid ({vState.ms}ms)
+                              </span>
+                            ) : vState?.status === 'error' ? (
+                              <span style={{ fontSize: 9.5, color: '#fda4af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={vState.error}>
+                                Verify error
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: 9.5, color: '#94a3b8' }}>Proof attached</span>
+                            )}
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                              <button
+                                className="btn-chunky btn-mint btn-sm"
+                                style={{ padding: '2px 7px', fontSize: 9.5 }}
+                                disabled={vState?.status === 'verifying'}
+                                onClick={() =>
+                                  void handleVerifyProof(pr.id, pr.circuit, pr.publicSignals, proofObj)
+                                }
+                              >
+                                {vState?.status === 'verifying' ? 'Verifying…' : 'Verify (BN254)'}
+                              </button>
+                              <button
+                                className="btn-chunky btn-purple btn-sm"
+                                style={{ padding: '2px 7px', fontSize: 9.5 }}
+                                disabled={rState?.status === 'verifying'}
+                                title="Simulate zk_veil::verify_proof live on Soroban Testnet RPC"
+                                onClick={() => void handleVerifyOnTestnet(pr.id)}
+                              >
+                                {rState?.status === 'verifying' ? 'RPC…' : 'Testnet RPC'}
+                              </button>
+                            </div>
+                          </div>
+
+                          {rState?.status === 'valid' && (
+                            <div className="rpc-verify-result ok mono">
+                              <Check size={10} strokeWidth={3} style={{ flexShrink: 0 }} />
+                              <span>
+                                Soroban Testnet: true · CPU {formatCpuInstructions(rState.cpu)} · Ledger #{rState.ledger ?? '—'}
+                              </span>
+                            </div>
                           )}
-                          <button
-                            className="btn-chunky btn-mint btn-sm"
-                            style={{ padding: '2px 8px', fontSize: 10 }}
-                            disabled={vState?.status === 'verifying'}
-                            onClick={() =>
-                              void handleVerifyProof(pr.id, pr.circuit, pr.publicSignals, proofObj)
-                            }
-                          >
-                            {vState?.status === 'verifying' ? 'Verifying…' : 'Verify (BN254)'}
-                          </button>
+                          {rState?.status === 'invalid' && (
+                            <div className="rpc-verify-result bad mono">
+                              <span>
+                                Soroban Testnet: false · Ledger #{rState.ledger ?? '—'}
+                              </span>
+                            </div>
+                          )}
+                          {rState?.status === 'error' && (
+                            <div className="rpc-verify-result err mono" title={rState.error}>
+                              <span>RPC unreachable: {rState.error}</span>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

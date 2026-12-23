@@ -563,29 +563,40 @@ body,
   font-weight: 600;
 }
 
-/* Tactical Battle Report Dock (bottom-center inside map viewport) */
+/* Tactical Battle Report Dock (left-aligned above zoom controls — ZERO overlap with minimap!) */
 .battle-report-dock {
   position: fixed;
-  bottom: 66px;
-  left: 360px;
-  right: 396px;
+  bottom: 68px;
+  left: 364px;
+  right: auto;
+  transform: none;
   z-index: 34;
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   pointer-events: none;
   transition: left 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .battle-report-dock.left-collapsed {
-  left: 16px;
+  left: 14px;
 }
 
 .battle-report-card {
   pointer-events: auto;
-  width: 100%;
-  max-width: 470px;
+  width: min(338px, calc(100vw - 384px));
+  max-width: 390px;
   padding: 10px 12px;
   animation: popInUp 190ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.battle-report-dock.left-collapsed .battle-report-card {
+  width: min(390px, calc(100vw - 28px));
+}
+
+@media (min-width: 1400px) {
+  .battle-report-card {
+    width: 390px;
+  }
 }
 
 @keyframes popInUp {
@@ -629,12 +640,12 @@ body,
 
 .battle-power-atk {
   background: linear-gradient(90deg, #fb923c, #fde047);
-  transition: width 320ms ease;
+  transition: width 520ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .battle-power-def {
   background: linear-gradient(90deg, #2dd4bf, #38bdf8);
-  transition: width 320ms ease;
+  transition: width 520ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Code snippet wrapping & overflow safety inside narrow sidebar */
@@ -1320,6 +1331,10 @@ a.testnet-verify-badge:hover {
   left: 16px;
 }
 
+.toast-stack.has-battle-report {
+  bottom: 274px;
+}
+
 .toast-item {
   pointer-events: auto;
   padding: 9px 12px;
@@ -1341,6 +1356,374 @@ a.testnet-verify-badge:hover {
   border-color: #fbbf24;
 }
 
+/* Crown Race Progress Bar (Leaderboard top) */
+.crown-race-bar {
+  margin-bottom: 8px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.14) 0%, rgba(180, 83, 9, 0.18) 100%);
+  border: 1.5px solid rgba(251, 191, 36, 0.55);
+  box-shadow: inset 0 1px 0 rgba(254, 240, 138, 0.2);
+}
+
+.crown-race-bar.crowned {
+  border-color: #fde047;
+  background: linear-gradient(135deg, rgba(253, 224, 71, 0.24) 0%, rgba(245, 158, 11, 0.22) 100%);
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+}
+
+.crown-race-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.crown-race-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  color: #fef08a;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crown-race-metric {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #fde68a;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.crown-race-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 99px;
+  background: rgba(10, 7, 24, 0.92);
+  border: 1px solid var(--ink-border);
+  overflow: hidden;
+}
+
+.crown-race-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #f59e0b 0%, #fde047 65%, #fff7b2 100%);
+  box-shadow: 0 0 10px rgba(253, 224, 71, 0.65);
+  transition: width 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Testnet / Futurenet Segmented Switcher in ZK Lab */
+.net-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 99px;
+  background: rgba(12, 9, 28, 0.9);
+  border: 1.5px solid var(--ink-border);
+}
+
+.net-switch-btn {
+  border: none;
+  border-radius: 99px;
+  padding: 2px 7px;
+  font-family: var(--font-display);
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.net-switch-btn:hover {
+  color: #fff9f0;
+}
+
+.net-switch-btn.active.testnet {
+  background: #0f766e;
+  color: #99f6e4;
+}
+
+.net-switch-btn.active.futurenet {
+  background: #6b21a8;
+  color: #e9d5ff;
+}
+
+/* Live Soroban Testnet RPC Verification Note */
+.rpc-verify-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.rpc-verify-result.ok {
+  background: rgba(6, 95, 70, 0.55);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+
+.rpc-verify-result.bad {
+  background: rgba(136, 19, 55, 0.55);
+  border: 1px solid rgba(251, 113, 133, 0.45);
+  color: #fda4af;
+}
+
+.rpc-verify-result.err {
+  background: rgba(120, 53, 15, 0.45);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+}
+
+/* Shared Modal Backdrop & Cards (Field Guide & Victory Podium) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(10, 7, 24, 0.72);
+  backdrop-filter: blur(6px);
+  animation: fadeInBackdrop 150ms ease;
+}
+
+@keyframes fadeInBackdrop {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.modal-card {
+  position: relative;
+  width: 100%;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 16px;
+  border-width: 2.5px;
+  animation: popInUp 190ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Field Guide Modal */
+.field-guide-modal {
+  max-width: 680px;
+  border-color: #fde047;
+  box-shadow: 0 8px 0 var(--ink-border), 0 0 36px rgba(251, 191, 36, 0.22);
+}
+
+.field-guide-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.field-guide-section {
+  padding: 10px 12px;
+}
+
+.field-guide-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+
+.field-guide-unit-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.field-guide-unit-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 11px;
+  background: rgba(12, 9, 28, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.12);
+}
+
+.guide-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-family: var(--font-display);
+  font-weight: 700;
+}
+
+.guide-chip.win {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
+}
+
+.guide-chip.lose {
+  background: rgba(244, 63, 94, 0.22);
+  color: #fda4af;
+}
+
+.field-guide-trap-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.field-guide-trap-card {
+  padding: 8px 9px;
+  border-radius: 11px;
+  background: rgba(12, 9, 28, 0.72);
+  border: 1.5px solid rgba(244, 114, 182, 0.26);
+}
+
+.field-guide-bottom-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.field-guide-control-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.guide-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  min-width: 72px;
+  border-radius: 6px;
+  background: #0d0920;
+  border: 1.5px solid rgba(94, 234, 212, 0.45);
+  box-shadow: 0 2px 0 var(--ink-border);
+  color: #5eead4;
+  font-size: 9.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+/* Shard Crowned! Victory Podium Modal */
+.victory-modal {
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-color: #fde047;
+  background: linear-gradient(180deg, rgba(58, 38, 92, 0.97) 0%, rgba(24, 18, 48, 0.98) 100%);
+  box-shadow:
+    0 8px 0 var(--ink-border),
+    0 0 42px rgba(251, 191, 36, 0.4),
+    inset 0 1px 0 rgba(254, 240, 138, 0.35);
+}
+
+.victory-close-btn {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+
+.victory-crown-sprite {
+  width: 68px;
+  height: 68px;
+  filter: drop-shadow(0 4px 0 #0e0a20) drop-shadow(0 0 18px rgba(253, 224, 71, 0.7));
+}
+
+.victory-title {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.05;
+  background: linear-gradient(180deg, #fef9c3 0%, #fde047 50%, #f59e0b 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 2px 0 #0e0a20);
+}
+
+.victory-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.victory-stat-box {
+  text-align: center;
+  padding: 7px 4px;
+  border-radius: 11px;
+  background: rgba(12, 9, 28, 0.74);
+  border: 1.5px solid rgba(255, 255, 255, 0.1);
+}
+
+.victory-stat-val {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.victory-stat-label {
+  font-size: 9.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.victory-podium-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(12, 9, 28, 0.65);
+  border: 1.5px solid rgba(255, 255, 255, 0.07);
+}
+
+.victory-podium-row.rank-1 {
+  border-color: rgba(253, 224, 71, 0.55);
+  background: rgba(250, 204, 21, 0.12);
+}
+
+.victory-rank-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #140f2b;
+  flex-shrink: 0;
+}
+
 /* Responsive adjustments */
 @media (max-width: 1180px) {
   .left-dock {
@@ -1354,8 +1737,11 @@ a.testnet-verify-badge:hover {
     right: 350px;
   }
   .battle-report-dock {
-    left: 318px;
-    right: 350px;
+    left: 320px;
+    right: auto;
+  }
+  .battle-report-card {
+    width: min(320px, calc(100vw - 340px));
   }
   .quest-steps-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1381,10 +1767,23 @@ a.testnet-verify-badge:hover {
 }
 
 @media (max-width: 900px) {
-  .center-top-dock,
-  .battle-report-dock {
+  .center-top-dock {
     left: 16px;
     right: 16px;
+  }
+  .battle-report-dock,
+  .battle-report-dock.left-collapsed {
+    left: 12px;
+    right: auto;
+    bottom: 66px;
+  }
+  .battle-report-card {
+    width: min(340px, calc(100vw - 150px));
+  }
+  .field-guide-unit-grid,
+  .field-guide-trap-grid,
+  .field-guide-bottom-grid {
+    grid-template-columns: 1fr;
   }
   .toast-stack,
   .toast-stack.left-collapsed {

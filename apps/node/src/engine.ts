@@ -16,6 +16,7 @@ import {
   type Bounty,
   type CataclysmEvent,
   type CombatResult,
+  type CrownWinner,
   type DrandPulse,
   type GameEvent,
   type LordProfile,
@@ -104,6 +105,9 @@ const DEFAULT_REALM_NAME = 'Shard I: Shattered Meadows';
 const DEFAULT_SPEED_MULTIPLIER = 2;
 const DEFAULT_STRONGHOLD_BOND_GOLD = 60;
 const DEFAULT_MAX_ACTIVE_RIFTS = 6;
+const DEFAULT_CROWN_TARGET_ESSENCE = 150;
+const CROWN_TILE_THRESHOLD = 8;
+const CROWN_TILE_ESSENCE_THRESHOLD = 100;
 const STARTER_GOLD = 250;
 const SCOUT_FEE_GOLD = 20;
 const SCOUT_DEFENDER_REWARD = 5;
@@ -126,6 +130,7 @@ export interface WorldEngineOptions {
   riftTierBias?: RiftTierBias;
   stakesLabel?: string;
   maxActiveRifts?: number;
+  crownTargetEssence?: number;
   onStateChange?: (realmId: number) => void;
 }
 
@@ -181,7 +186,10 @@ export class WorldEngine {
   readonly stakesLabel: string;
   readonly maxActiveRifts: number;
   readonly yieldMultiplier: number;
+  readonly crownTargetEssence: number;
 
+  private crownWinner: CrownWinner | null = null;
+  private seasonNumber = 1;
   private latestDrand: DrandPulse = getCachedDrandPulse();
   private activeCataclysm: CataclysmEvent | null = null;
   private tiles: TileState[] = [];
@@ -219,19 +227,14 @@ export class WorldEngine {
         ? `High-Stakes (${this.bondCost}g Bond)`
         : `Blitz (${this.bondCost}g Bond)`);
     this.maxActiveRifts = opts.maxActiveRifts ?? DEFAULT_MAX_ACTIVE_RIFTS;
+    this.crownTargetEssence = opts.crownTargetEssence ?? DEFAULT_CROWN_TARGET_ESSENCE;
     this.yieldMultiplier = this.riftTierBias === 'high_stakes' ? 1.35 : 1.0;
     this.nextDeedTokenId = this.realmId * 1000 + 1;
     this.nextRelicTokenId = this.realmId * 5000 + 1;
     this.onStateChange = opts.onStateChange;
   }
 
-  async init(): Promise<void> {
-    preloadAllVkeys();
-    this.latestDrand = await fetchLatestDrandPulse(true);
-    this.lastDrandRefreshAt = Date.now();
-    this.generateRealm();
-    this.rotateCataclysm(this.latestDrand);
-
+  private spawnStarterRifts(): void {
     // Immediately spawn 3 mechanical Rift Dungeons per shard:
     // 2 already OPEN so players/agents can assault immediately, 1 in TELEGRAPH countdown.
     if (this.riftTierBias === 'high_stakes') {
@@ -270,6 +273,15 @@ export class WorldEngine {
       });
     }
     this.lastRiftSpawnAt = Date.now();
+  }
+
+  async init(): Promise<void> {
+    preloadAllVkeys();
+    this.latestDrand = await fetchLatestDrandPulse(true);
+    this.lastDrandRefreshAt = Date.now();
+    this.generateRealm();
+    this.rotateCataclysm(this.latestDrand);
+    this.spawnStarterRifts();
 
     this.emit(
       'realm_booted',
@@ -281,6 +293,7 @@ export class WorldEngine {
         drandRound: this.latestDrand.round,
         drandSource: this.latestDrand.source,
         activeRifts: this.rifts.length,
+        seasonNumber: this.seasonNumber,
       },
     );
 
@@ -302,9 +315,10 @@ export class WorldEngine {
   }
 
   private realmSeedHex(baseHex: string, suffix = ''): string {
+    const seasonPart = this.seasonNumber > 1 ? `:season:${this.seasonNumber}` : '';
     return crypto
       .createHash('sha256')
-      .update(`${baseHex}:realm:${this.realmId}${suffix}`)
+      .update(`${baseHex}:realm:${this.realmId}${seasonPart}${suffix}`)
       .digest('hex');
   }
 
@@ -548,6 +562,89 @@ export class WorldEngine {
     return this.events.filter((e) => e.id > sinceId);
   }
 
+  getProofById(proofId: string): ProofReceipt | undefined {
+    return this.proofs.find((p) => p.id === proofId);
+  }
+
+  private checkCrownVictory(address: string): CrownWinner | null {
+    if (this.crownWinner) return null;
+    const lord = this.lords[address];
+    if (!lord) return null;
+
+    const ownedTiles = this.tiles.filter((t) => t.owner === address).length;
+    const relicCount = this.relics.filter((r) => r.owner === address).length;
+
+    let reason: string | null = null;
+    if (lord.essence >= this.crownTargetEssence) {
+      reason = `Reached ${lord.essence} Rift Essence (target: ${this.crownTargetEssence})`;
+    } else if (ownedTiles >= CROWN_TILE_THRESHOLD && lord.essence >= CROWN_TILE_ESSENCE_THRESHOLD) {
+      reason = `Controlled ${ownedTiles} tiles with ${lord.essence} Rift Essence (${CROWN_TILE_THRESHOLD}+ tiles & ${CROWN_TILE_ESSENCE_THRESHOLD}+ Essence)`;
+    }
+
+    if (!reason) return null;
+
+    const winner: CrownWinner = {
+      address,
+      callsign: lord.callsign,
+      essence: lord.essence,
+      tiles: ownedTiles,
+      relics: relicCount,
+      victories: lord.victories,
+      crownedAt: Date.now(),
+      drandRound: this.latestDrand.round,
+      reason,
+    };
+    this.crownWinner = winner;
+    this.emit(
+      'shard_crowned',
+      `${lord.callsign} claimed the Shard Crown in Season ${this.seasonNumber}! (${reason})`,
+      { winner, seasonNumber: this.seasonNumber },
+    );
+    return winner;
+  }
+
+  async resetSeason() {
+    this.latestDrand = await fetchLatestDrandPulse(true);
+    this.lastDrandRefreshAt = Date.now();
+    this.seasonNumber += 1;
+    this.crownWinner = null;
+    this.rifts = [];
+    this.marches = [];
+    this.scouts = [];
+    this.lords = {};
+    this.relics = [];
+    this.warbands = [];
+    this.treaties = [];
+    this.bounties = [];
+    this.proofs = [];
+    this.collapseNotified.clear();
+    this.nextRiftSeedCounter = 1;
+
+    this.generateRealm();
+    this.rotateCataclysm(this.latestDrand);
+    this.spawnStarterRifts();
+
+    this.emit(
+      'season_reset',
+      `Season ${this.seasonNumber} began on ${this.name}! Fresh terrain & starter Rifts seeded from ${this.latestDrand.source} round #${this.latestDrand.round}.`,
+      {
+        realmId: this.realmId,
+        seasonNumber: this.seasonNumber,
+        drandRound: this.latestDrand.round,
+        drandSource: this.latestDrand.source,
+        activeRifts: this.rifts.length,
+      },
+    );
+    this.notify();
+
+    return {
+      ok: true,
+      seasonNumber: this.seasonNumber,
+      drandRound: this.latestDrand.round,
+      snapshot: this.getSnapshot(),
+    };
+  }
+
   getSummary(): RealmSummary {
     return {
       realmId: this.realmId,
@@ -571,6 +668,9 @@ export class WorldEngine {
       stakesLabel: this.stakesLabel,
       bondCost: this.bondCost,
       maxActiveRifts: this.maxActiveRifts,
+      crownTargetEssence: this.crownTargetEssence,
+      crownWinner: this.crownWinner,
+      seasonNumber: this.seasonNumber,
       serverTime: Date.now(),
       latestDrand: this.latestDrand,
       activeCataclysm: this.activeCataclysm,
@@ -585,7 +685,8 @@ export class WorldEngine {
       bounties: this.bounties,
       recentEvents: this.events.slice(-40),
       recentProofs: this.proofs.slice(-25),
-      deployedContracts: loadDeployedContracts(),
+      deployedContracts: loadDeployedContracts('testnet'),
+      futurenetContracts: loadDeployedContracts('futurenet'),
       standards: {
         network: 'Stellar Protocol 25 / Soroban',
         tokenStandard: 'SEP-41',
@@ -693,6 +794,9 @@ export class WorldEngine {
                 claimerThreatTier: rift.claimerThreatTier,
               },
             );
+            if (claimerLord) {
+              this.checkCrownVictory(claimerLord.address);
+            }
           } else {
             const essencePenalty = Math.min(10, rift.accumulatedEssence);
             rift.accumulatedEssence = Math.max(0, rift.accumulatedEssence - 10);
@@ -1026,6 +1130,7 @@ export class WorldEngine {
       },
     );
 
+    this.checkCrownVictory(claimerAddress);
     return { relic, goldBurst, essenceBurst };
   }
 
@@ -1334,6 +1439,9 @@ export class WorldEngine {
       `${lord.callsign} harvested (${tile.q},${tile.r}): +${harvestedGold} Gold${harvestedEssence > 0 ? `, +${harvestedEssence} Essence` : ''}${domainSuffix}.`,
       { address: lord.address, q: tile.q, r: tile.r, harvestedGold, harvestedEssence, domainLinks },
     );
+    if (harvestedEssence > 0) {
+      this.checkCrownVictory(lord.address);
+    }
     this.notify();
 
     return { ok: true, harvestedGold, harvestedEssence, domainLinks, lord, snapshot: this.getSnapshot() };
@@ -1416,6 +1524,9 @@ export class WorldEngine {
         tiles: tilesHarvested,
       },
     );
+    if (totalEssence > 0) {
+      this.checkCrownVictory(lord.address);
+    }
     this.notify();
 
     return {
@@ -1915,6 +2026,7 @@ export class WorldEngine {
         march.outcomeSummary = `Claimed Rift "${rift.name}" (${combat.attackerPower} vs ${combat.defenderPower} PWR, +${claimBonusGold}g/+${claimBonusEssence}e)`;
         this.autoClaimMatchingBounties(attacker.address, 'break_rift', targetTile.q, targetTile.r);
         this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
+        this.checkCrownVictory(attacker.address);
       } else {
         rift.guardians = combat.defenderSurvivors;
         march.outcomeSummary = `Repelled by Rift "${rift.name}" guardians (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
@@ -2121,6 +2233,7 @@ export class WorldEngine {
       attacker.gold += rewardGold;
       march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r}) [SEP-50 Deed #${targetTile.deedTokenId}]`;
       this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
+      this.checkCrownVictory(attacker.address);
     } else {
       targetTile.neutralGuards = combat.defenderSurvivors;
       march.outcomeSummary = `Repelled by borderland guards at (${targetTile.q},${targetTile.r}) (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
@@ -2317,6 +2430,7 @@ export class WorldEngine {
 
       if (attackerLord) attackerLord.victories += 1;
       this.autoClaimMatchingBounties(march.attacker, 'conquer_tile', targetTile.q, targetTile.r);
+      this.checkCrownVictory(march.attacker);
 
       march.outcomeSummary = `${attackerLord?.callsign ?? march.attacker.slice(0, 6)} conquered (${targetTile.q},${targetTile.r})${defenderRouted ? ' [DEFENDER ROUTED TIMEOUT]' : ''} (${combat.attackerPower} vs ${combat.defenderPower} PWR)${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}`;
     } else {
@@ -2504,6 +2618,7 @@ export class WorldEngine {
       drandRound: pulse.round,
     });
 
+    this.checkCrownVictory(lord.address);
     this.notify();
 
     return {

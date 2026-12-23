@@ -16,6 +16,7 @@ import { HeaderHUD } from './components/HeaderHUD';
 import { LeftSidebarTabs } from './components/LeftSidebarTabs';
 import { TileDrawer } from './components/TileDrawer';
 import { BattleReportCard } from './components/BattleReportCard';
+import { FieldGuideModal } from './components/FieldGuideModal';
 import { ZkProvingToast, type ToastItem } from './components/ZkProvingToast';
 import {
   connectRealmSocket,
@@ -26,10 +27,11 @@ import {
   spawnRealm,
   subscribeRealm,
   type BattleReportPayload,
+  type CrownWinnerInfo,
   type RealmSummary,
 } from './lib/api';
 import { sound } from './lib/sound';
-import { FX_SWORDS, FX_ZK_SHIELD, LOOT_CHEST_SPRITE } from './lib/sprites';
+import { FX_SWORDS, FX_ZK_SHIELD, LOOT_CHEST_SPRITE, RELIC_ICONS } from './lib/sprites';
 import {
   connectFreighterWallet,
   createQuickPlayWallet,
@@ -45,7 +47,7 @@ import {
   saveGarrisonWitness,
   saveMarchWitness,
 } from './lib/zkClient';
-import { Check, ChevronDown, ChevronUp, Crosshair, Sparkles, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Crosshair, RotateCcw, Sparkles, Trophy, X } from 'lucide-react';
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
 
@@ -73,8 +75,10 @@ export function App() {
   const [questCollapsed, setQuestCollapsed] = useState(false);
   const [questDismissed, setQuestDismissed] = useState(false);
 
-  // Active tactical Battle Report card
+  // Active tactical Battle Report card & modals
   const [activeBattleReport, setActiveBattleReport] = useState<BattleReportPayload | null>(null);
+  const [showFieldGuide, setShowFieldGuide] = useState(false);
+  const [dismissedWinnerKey, setDismissedWinnerKey] = useState<string | null>(null);
 
   // Stealth march targeting state
   const [targetingFrom, setTargetingFrom] = useState<{ q: number; r: number } | null>(null);
@@ -1106,10 +1110,62 @@ export function App() {
     [],
   );
 
+  const extSnapshot = snapshot as (RealmSnapshot & {
+    crownTargetEssence?: number;
+    crownWinner?: CrownWinnerInfo | null;
+    seasonNumber?: number;
+  }) | null;
+  const seasonNumber = extSnapshot?.seasonNumber ?? 1;
+  const crownWinner = extSnapshot?.crownWinner ?? null;
+  const winnerKey = crownWinner
+    ? `${activeRealmId}:${seasonNumber}:${crownWinner.address}:${crownWinner.crownedAt}`
+    : null;
+  const showVictoryModal = Boolean(crownWinner && winnerKey && dismissedWinnerKey !== winnerKey);
+
+  const topPodium = useMemo(() => {
+    if (!snapshot) return [];
+    return Object.values(snapshot.lords)
+      .sort((a, b) => b.essence - a.essence || b.victories - a.victories || b.gold - a.gold)
+      .slice(0, 3);
+  }, [snapshot]);
+
+  const handleResetSeason = async () => {
+    sound.play('click');
+    setBusy(true);
+    try {
+      const res = await realmApi.resetSeason({ realmId: activeRealmId });
+      if (res.snapshot) setSnapshot(res.snapshot);
+      else await refreshRealm();
+      setActiveBattleReport(null);
+      setTargetingFrom(null);
+      setPickedTarget(null);
+      setDismissedWinnerKey(null);
+      inFlightRevealsRef.current.clear();
+      sound.play('claim');
+      const nextSeason =
+        (res.snapshot as (RealmSnapshot & { seasonNumber?: number }) | undefined)?.seasonNumber ??
+        seasonNumber + 1;
+      pushToast('success', `Season ${nextSeason} started! Fresh drand seed & Rifts ready.`);
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Failed to start next season');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleEscapeKey = useCallback(() => {
+    if (showFieldGuide) {
+      setShowFieldGuide(false);
+      return;
+    }
+    if (showVictoryModal && winnerKey) {
+      setDismissedWinnerKey(winnerKey);
+      return;
+    }
     setTargetingFrom(null);
     setActiveBattleReport(null);
-  }, []);
+  }, [showFieldGuide, showVictoryModal, winnerKey]);
 
   const handleQuickRightClick = (targetQ: number, targetR: number) => {
     if (!snapshot || !wallet || !selectedCoord || busy) return;
@@ -1156,6 +1212,10 @@ export function App() {
         wallet={wallet}
         sfxMuted={sfxMuted}
         onToggleMute={handleToggleMute}
+        onOpenGuide={() => {
+          sound.play('click');
+          setShowFieldGuide(true);
+        }}
         onQuickPlay={handleQuickPlay}
         onConnectFreighter={handleConnectFreighter}
         onHarvestAll={() => void handleHarvestAll()}
@@ -1315,7 +1375,157 @@ export function App() {
       )}
 
       {/* Live ZK Proving Banner & Toast Notifications */}
-      <ZkProvingToast provingLabel={provingLabel} toasts={toasts} leftCollapsed={leftCollapsed} />
+      <ZkProvingToast
+        provingLabel={provingLabel}
+        toasts={toasts}
+        leftCollapsed={leftCollapsed}
+        hasBattleReport={Boolean(activeBattleReport)}
+      />
+
+      {/* Joyful Dismissible Shard Crowned! Victory Podium Modal */}
+      {showVictoryModal && crownWinner && winnerKey && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Shard Crowned Victory"
+          onClick={() => setDismissedWinnerKey(winnerKey)}
+        >
+          <div className="game-panel modal-card victory-modal" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="btn-chunky btn-slate btn-sm victory-close-btn"
+              style={{ padding: '5px 7px' }}
+              onClick={() => setDismissedWinnerKey(winnerKey)}
+              aria-label="Close victory modal"
+            >
+              <X size={15} />
+            </button>
+
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center', gap: 6 }}>
+              <img
+                src={RELIC_ICONS.crown_of_shards}
+                alt="Shard Crown"
+                className="pixel-art float-bob victory-crown-sprite"
+              />
+              <span className="badge" style={{ background: '#854d0e', color: '#fef08a', fontSize: 10.5 }}>
+                <Trophy size={11} /> Season {seasonNumber} Complete
+              </span>
+              <h2 className="font-display victory-title">Shard Crowned!</h2>
+              <div
+                className="font-display"
+                style={{
+                  fontSize: 20,
+                  fontWeight: 700,
+                  color: snapshot?.lords[crownWinner.address]?.color || '#5eead4',
+                }}
+              >
+                {crownWinner.callsign}
+              </div>
+              {crownWinner.reason && (
+                <div style={{ fontSize: 12, color: '#cbd5e1' }}>{crownWinner.reason}</div>
+              )}
+            </div>
+
+            <div className="victory-stats-grid">
+              <div className="victory-stat-box">
+                <div className="mono victory-stat-val" style={{ color: '#f9a8d4' }}>
+                  {Math.floor(crownWinner.essence)}
+                </div>
+                <div className="victory-stat-label">Essence</div>
+              </div>
+              <div className="victory-stat-box">
+                <div className="mono victory-stat-val" style={{ color: '#5eead4' }}>
+                  {crownWinner.tiles}
+                </div>
+                <div className="victory-stat-label">Deeds</div>
+              </div>
+              <div className="victory-stat-box">
+                <div className="mono victory-stat-val" style={{ color: '#d8b4fe' }}>
+                  {crownWinner.relics}
+                </div>
+                <div className="victory-stat-label">Relics</div>
+              </div>
+              <div className="victory-stat-box">
+                <div className="mono victory-stat-val" style={{ color: '#fde047' }}>
+                  {crownWinner.victories}
+                </div>
+                <div className="victory-stat-label">Victories</div>
+              </div>
+            </div>
+
+            {topPodium.length > 0 && (
+              <div className="game-card" style={{ padding: 9 }}>
+                <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fde047', marginBottom: 6 }}>
+                  Top 3 Podium
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  {topPodium.map((lord, idx) => {
+                    const deeds = snapshot?.tiles.filter((t) => t.owner === lord.address).length ?? 0;
+                    const rankColor = idx === 0 ? '#fde047' : idx === 1 ? '#e2e8f0' : '#fdba74';
+                    return (
+                      <div key={lord.address} className={`victory-podium-row rank-${idx + 1}`}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                          <span className="victory-rank-pill mono" style={{ background: rankColor }}>
+                            #{idx + 1}
+                          </span>
+                          <span
+                            style={{
+                              width: 9,
+                              height: 9,
+                              borderRadius: 99,
+                              background: lord.color,
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span
+                            className="font-display"
+                            style={{
+                              fontSize: 13,
+                              fontWeight: 700,
+                              color: '#fff9f0',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {lord.callsign}
+                          </span>
+                        </span>
+                        <span className="mono" style={{ fontSize: 11, color: '#f9a8d4', flexShrink: 0 }}>
+                          {Math.floor(lord.essence)} Ess · {deeds}T
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 8, marginTop: 2 }}>
+              <button
+                type="button"
+                className="btn-chunky btn-gold"
+                style={{ flex: 1 }}
+                disabled={busy}
+                onClick={() => void handleResetSeason()}
+              >
+                <RotateCcw size={15} /> Start Season {seasonNumber + 1}
+              </button>
+              <button
+                type="button"
+                className="btn-chunky btn-slate"
+                onClick={() => setDismissedWinnerKey(winnerKey)}
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Rules & RPS Cheat-Sheet Field Guide Modal */}
+      {showFieldGuide && <FieldGuideModal onClose={() => setShowFieldGuide(false)} />}
     </div>
   );
 }

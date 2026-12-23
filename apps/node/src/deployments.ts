@@ -6,25 +6,37 @@ import type { DeployedContractsInfo } from '@hex-and-dagger/game-core';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const DEFAULT_TESTNET_DEPLOYMENTS_PATH = path.resolve(
-  __dirname,
-  '../../../deployments/testnet.json',
-);
+export type DeploymentNetwork = 'testnet' | 'futurenet';
+
+const DEFAULT_DEPLOYMENTS_PATHS: Record<DeploymentNetwork, string> = {
+  testnet: path.resolve(__dirname, '../../../deployments/testnet.json'),
+  futurenet: path.resolve(__dirname, '../../../deployments/futurenet.json'),
+};
+
+const DEFAULT_RPC_URLS: Record<DeploymentNetwork, string> = {
+  testnet: 'https://soroban-testnet.stellar.org',
+  futurenet: 'https://rpc-futurenet.stellar.org',
+};
 
 interface CachedDeployment {
   filePath: string;
   mtimeMs: number;
   size: number;
   data: DeployedContractsInfo;
+  rpcUrl: string;
+  deployer: string | null;
 }
 
-let cachedDeployment: CachedDeployment | null = null;
+const cachedDeployments = new Map<DeploymentNetwork, CachedDeployment>();
 
 function isNonEmptyString(val: unknown): val is string {
   return typeof val === 'string' && val.trim().length > 0;
 }
 
-function parseDeployedContracts(raw: unknown): DeployedContractsInfo | null {
+function parseDeployedContracts(
+  raw: unknown,
+  network: DeploymentNetwork,
+): { info: DeployedContractsInfo; rpcUrl: string; deployer: string | null } | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const contractsObj = obj.contracts;
@@ -87,48 +99,85 @@ function parseDeployedContracts(raw: unknown): DeployedContractsInfo | null {
     }
   }
 
-  return info;
+  const rpcUrl = isNonEmptyString(obj.rpcUrl) ? obj.rpcUrl : DEFAULT_RPC_URLS[network];
+  const deployer = isNonEmptyString(obj.deployer) ? obj.deployer : null;
+  return { info, rpcUrl, deployer };
 }
 
-/**
- * Dynamically loads deployments/testnet.json with mtime/size caching so live
- * contract metadata becomes available over HTTP and WebSocket with zero restart.
- */
-export function loadDeployedContracts(): DeployedContractsInfo | null {
-  const filePath = process.env.DEPLOYMENTS_JSON_PATH || DEFAULT_TESTNET_DEPLOYMENTS_PATH;
+function resolveDeploymentPath(network: DeploymentNetwork): string {
+  if (network === 'futurenet') {
+    return process.env.FUTURENET_DEPLOYMENTS_JSON_PATH || DEFAULT_DEPLOYMENTS_PATHS.futurenet;
+  }
+  return process.env.DEPLOYMENTS_JSON_PATH || DEFAULT_DEPLOYMENTS_PATHS.testnet;
+}
+
+function loadDeploymentEntry(network: DeploymentNetwork): CachedDeployment | null {
+  const filePath = resolveDeploymentPath(network);
   let stat: fs.Stats;
   try {
     stat = fs.statSync(filePath);
   } catch {
-    cachedDeployment = null;
+    cachedDeployments.delete(network);
     return null;
   }
 
+  const cached = cachedDeployments.get(network);
   if (
-    cachedDeployment &&
-    cachedDeployment.filePath === filePath &&
-    cachedDeployment.mtimeMs === stat.mtimeMs &&
-    cachedDeployment.size === stat.size
+    cached &&
+    cached.filePath === filePath &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.size === stat.size
   ) {
-    return cachedDeployment.data;
+    return cached;
   }
 
   try {
     const rawText = fs.readFileSync(filePath, 'utf8');
-    const parsed = parseDeployedContracts(JSON.parse(rawText));
+    const parsed = parseDeployedContracts(JSON.parse(rawText), network);
     if (!parsed) {
-      cachedDeployment = null;
+      cachedDeployments.delete(network);
       return null;
     }
-    cachedDeployment = {
+    const entry: CachedDeployment = {
       filePath,
       mtimeMs: stat.mtimeMs,
       size: stat.size,
-      data: parsed,
+      data: parsed.info,
+      rpcUrl: parsed.rpcUrl,
+      deployer: parsed.deployer,
     };
-    return parsed;
+    cachedDeployments.set(network, entry);
+    return entry;
   } catch {
-    cachedDeployment = null;
+    cachedDeployments.delete(network);
     return null;
   }
+}
+
+/**
+ * Dynamically loads deployments/<network>.json (allowlisted public fields only)
+ * with mtime/size caching so live contract metadata streams over HTTP & WS with zero restart.
+ */
+export function loadDeployedContracts(
+  network: DeploymentNetwork = 'testnet',
+): DeployedContractsInfo | null {
+  return loadDeploymentEntry(network)?.data ?? null;
+}
+
+/**
+ * Returns public Soroban RPC configuration (rpcUrl, deployer public key, zk_veil contract ID)
+ * for read-only simulateTransaction calls. Never reads or exposes secret keys.
+ */
+export function loadSorobanZkVeilConfig(network: DeploymentNetwork = 'testnet'): {
+  rpcUrl: string;
+  deployer: string;
+  zkVeilContractId: string;
+} | null {
+  const entry = loadDeploymentEntry(network);
+  if (!entry || !entry.deployer) return null;
+  return {
+    rpcUrl: entry.rpcUrl,
+    deployer: entry.deployer,
+    zkVeilContractId: entry.data.contracts.zk_veil,
+  };
 }

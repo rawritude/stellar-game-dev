@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { UNIT_SPECS, type UnitKey } from '@hex-and-dagger/game-core';
 import { Coins, MapPin, Radio, ShieldAlert, Sparkles, Trophy, X } from 'lucide-react';
 import type { BattleReportPayload } from '../lib/api';
@@ -41,6 +41,16 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
 }) => {
   const totalPower = Math.max(1, report.attackerPower + report.defenderPower);
   const atkPct = Math.max(10, Math.min(90, Math.round((report.attackerPower / totalPower) * 100)));
+  const [displayAtkPct, setDisplayAtkPct] = useState(50);
+
+  useEffect(() => {
+    setDisplayAtkPct(50);
+    const raf = window.requestAnimationFrame(() => {
+      setDisplayAtkPct(atkPct);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [report.attackerName, report.defenderName, report.targetQ, report.targetR, report.drandRound, atkPct]);
+
   const trapIcon = resolveTrapIcon(report.trapTriggered);
   const critMult =
     typeof report.critMultiplierBps === 'number'
@@ -214,11 +224,11 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
           <div className="battle-power-track">
             <div
               className="battle-power-atk"
-              style={{ width: `${atkPct}%` }}
+              style={{ width: `${displayAtkPct}%` }}
             />
             <div
               className="battle-power-def"
-              style={{ width: `${100 - atkPct}%` }}
+              style={{ width: `${100 - displayAtkPct}%` }}
             />
           </div>
         </div>

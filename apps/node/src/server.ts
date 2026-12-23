@@ -14,11 +14,13 @@ import {
   encodeDrandPulseForSoroban,
   encodeVerifyingKeyForSoroban,
   toDataUri,
+  type SnarkjsProof,
   type SnarkjsVerifyingKey,
 } from '@hex-and-dagger/stellar-bridge';
 import { verifyOptionalStellarAuth } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { ActionError, WorldEngine, type WorldEngineOptions } from './engine.js';
+import { verifyProofOnSorobanTestnet } from './sorobanVerify.js';
 import { loadVkey, type CircuitName } from './zk.js';
 
 const PORT = Number(process.env.PORT) || 3001;
@@ -197,6 +199,36 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     engine.claimBounty(body as Parameters<WorldEngine['claimBounty']>[0]),
   'equip-relic': (engine, body) =>
     engine.equipRelic(body as Parameters<WorldEngine['equipRelic']>[0]),
+  'reset-season': (engine) => engine.resetSeason(),
+  'verify-on-testnet': async (engine, body) => {
+    const proofId = typeof body.proofId === 'string' ? body.proofId.trim() : '';
+    if (!proofId) {
+      throw new ActionError('proofId is required', 400);
+    }
+    const receipt = engine.getProofById(proofId);
+    if (!receipt) {
+      throw new ActionError(`Proof receipt "${proofId}" not found`, 404);
+    }
+    if (!receipt.proof) {
+      throw new ActionError(
+        `Proof receipt "${proofId}" does not retain raw Groth16 proof data (only the latest 15 proofs keep proof bodies)`,
+        400,
+      );
+    }
+    try {
+      return await verifyProofOnSorobanTestnet({
+        circuit: receipt.circuit,
+        proof: receipt.proof as unknown as SnarkjsProof,
+        publicSignals: receipt.publicSignals,
+        proofId: receipt.id,
+      });
+    } catch (err) {
+      throw new ActionError(
+        err instanceof Error ? err.message : 'Soroban Testnet RPC verification failed',
+        502,
+      );
+    }
+  },
 };
 
 async function dispatchAction(
@@ -467,11 +499,14 @@ app.get(
 );
 
 app.get('/api/contracts', (_req, res) => {
-  const deployedContracts = loadDeployedContracts();
+  const testnet = loadDeployedContracts('testnet');
+  const futurenet = loadDeployedContracts('futurenet');
   res.json({
     ok: true,
-    deployed: deployedContracts !== null,
-    deployedContracts,
+    deployed: testnet !== null,
+    testnet,
+    futurenet,
+    deployedContracts: testnet,
   });
 });
 

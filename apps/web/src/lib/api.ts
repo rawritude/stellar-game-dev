@@ -48,6 +48,33 @@ export interface BattleReportPayload {
   rewardEssence?: number;
 }
 
+export interface CrownWinnerInfo {
+  address: string;
+  callsign: string;
+  essence: number;
+  tiles: number;
+  relics: number;
+  victories: number;
+  crownedAt: number;
+  drandRound: number;
+  reason?: string;
+}
+
+export interface VerifyOnTestnetResponse {
+  ok?: boolean;
+  verifiedOnSoroban?: boolean;
+  network?: string;
+  contractId?: string;
+  circuit?: string;
+  circuitId?: number;
+  latestLedger?: number;
+  cpuInstructions?: number | string;
+  minResourceFee?: number | string;
+  latencyMs?: number;
+  error?: string;
+  message?: string;
+}
+
 export interface ActionResponse {
   ok?: boolean;
   error?: string;
@@ -199,7 +226,11 @@ export function fetchCircuitArtifactViaWs(
   });
 }
 
-async function postAction(path: string, body: Record<string, unknown>): Promise<ActionResponse> {
+async function postAction(
+  path: string,
+  body: Record<string, unknown>,
+  timeoutMs = 5000,
+): Promise<ActionResponse> {
   const actionName = path.replace(/^\/api\/action\//, '');
   const payloadWithRealm: Record<string, unknown> = {
     realmId: currentRealmId,
@@ -209,7 +240,7 @@ async function postAction(path: string, body: Record<string, unknown>): Promise<
   // Prefer live WebSocket action transport when open (sub-10ms, zero HTTP proxy 403s)
   if (isRealmSocketOpen()) {
     try {
-      return await sendWsAction(actionName, payloadWithRealm);
+      return await sendWsAction(actionName, payloadWithRealm, timeoutMs);
     } catch (err) {
       // If the server explicitly rejected the action (game logic error), surface it immediately.
       if (!(err instanceof WsTransportError)) {
@@ -396,6 +427,12 @@ export const realmApi = {
 
   equipRelic: (payload: { address: string; q: number; r: number; tokenId: number }) =>
     postAction('/api/action/equip-relic', payload),
+
+  resetSeason: (payload: { realmId?: number } = {}) =>
+    postAction('/api/action/reset-season', payload),
+
+  verifyOnTestnet: (payload: { proofId: string; realmId?: number }) =>
+    postAction('/api/action/verify-on-testnet', payload, 20000) as Promise<VerifyOnTestnetResponse>,
 };
 
 export function connectRealmSocket(

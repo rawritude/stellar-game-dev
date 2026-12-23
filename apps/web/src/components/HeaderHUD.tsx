@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Coins,
   Globe,
+  HelpCircle,
   KeyRound,
   MapPin,
   Plus,
@@ -27,6 +28,7 @@ interface HeaderHUDProps {
   wallet: WalletIdentity | null;
   sfxMuted: boolean;
   onToggleMute: () => void;
+  onOpenGuide?: () => void;
   onQuickPlay: () => void;
   onConnectFreighter: () => void;
   onHarvestAll: () => void;
@@ -60,6 +62,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   wallet,
   sfxMuted,
   onToggleMute,
+  onOpenGuide,
   onQuickPlay,
   onConnectFreighter,
   onHarvestAll,
@@ -390,6 +393,17 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
         >
           {sfxMuted ? <VolumeX size={14} color="#94a3b8" /> : <Volume2 size={14} color="#5eead4" />}
         </button>
+
+        {onOpenGuide && (
+          <button
+            className="btn-chunky btn-slate btn-sm mute-icon-btn"
+            onClick={onOpenGuide}
+            title="Field Guide: Quick Rules, RPS Counters & Controls (?)"
+            aria-label="Open Field Guide"
+          >
+            <HelpCircle size={14} color="#fde047" />
+          </button>
+        )}
 
         {!wallet ? (
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>

@@ -11,12 +11,14 @@ interface ZkProvingToastProps {
   provingLabel: string | null;
   toasts: ToastItem[];
   leftCollapsed?: boolean;
+  hasBattleReport?: boolean;
 }
 
 export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
   provingLabel,
   toasts,
   leftCollapsed = false,
+  hasBattleReport = false,
 }) => {
   return (
     <>
@@ -35,7 +37,9 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
       )}
 
       {toasts.length > 0 && (
-        <div className={`toast-stack ${leftCollapsed ? 'left-collapsed' : ''}`}>
+        <div
+          className={`toast-stack ${leftCollapsed ? 'left-collapsed' : ''} ${hasBattleReport ? 'has-battle-report' : ''}`}
+        >
           {toasts.map((t) => (
             <div key={t.id} className={`toast-item toast-${t.kind}`}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
