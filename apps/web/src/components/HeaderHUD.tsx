@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CROWN_DEEDS_ESSENCE_TARGET,
+  CROWN_DEEDS_TARGET,
+  CROWN_ESSENCE_TARGET,
   RELIC_CATALOG,
   type CataclysmEvent,
   type LordProfile,
@@ -12,6 +15,7 @@ import {
   ChevronRight,
   Coins,
   Copy,
+  Crown,
   Droplets,
   ExternalLink,
   Eye,
@@ -182,6 +186,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   const [showImportSecret, setShowImportSecret] = useState(false);
   const [importingKey, setImportingKey] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
+  const [confirmNewLord, setConfirmNewLord] = useState(false);
+  const confirmNewLordTimerRef = useRef<number | null>(null);
 
   const shardPopRef = useRef<HTMLDivElement | null>(null);
   const walletPopRef = useRef<HTMLDivElement | null>(null);
@@ -225,13 +231,26 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
     };
   }, [showShardPop, showWalletPop, showRelicVault, showDrandPop, showUpkeepPinned]);
 
-  // Reset secret reveal whenever popover closes or wallet changes
+  // Reset secret reveal & New Lord confirmation whenever popover closes or wallet changes
   useEffect(() => {
     if (!showWalletPop) {
       setRevealSecret(false);
       setImportError(null);
+      setConfirmNewLord(false);
+      if (confirmNewLordTimerRef.current !== null) {
+        window.clearTimeout(confirmNewLordTimerRef.current);
+        confirmNewLordTimerRef.current = null;
+      }
     }
   }, [showWalletPop, wallet?.address]);
+
+  useEffect(() => {
+    return () => {
+      if (confirmNewLordTimerRef.current !== null) {
+        window.clearTimeout(confirmNewLordTimerRef.current);
+      }
+    };
+  }, []);
 
   const me = (wallet && snapshot ? snapshot.lords[wallet.address] : null) as ExtendedLordProfile | null;
   const myTiles = useMemo(
@@ -239,6 +258,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
     [wallet, snapshot],
   );
   const myDeeds = myTiles.length;
+  const hasStronghold = myDeeds > 0;
   const myRelicsList = useMemo(
     () => (wallet && snapshot ? snapshot.relics.filter((r) => r.owner === wallet.address) : []),
     [wallet, snapshot],
@@ -603,109 +623,142 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
         )}
       </div>
 
-      {/* Center Unified Resource & World Pulse Pills (3 Crisp Pills!) */}
+      {/* Center Unified Resource & World Pulse Pills (calm on cold start!) */}
       <div className="hud-pills">
         {/* Pill 2: Unified Treasury Pill (Gold + Essence + Upkeep Tooltip + glowing +Collect button) */}
-        <div
-          ref={upkeepRef}
-          style={{ position: 'relative' }}
-          onMouseEnter={() => setShowUpkeepHover(true)}
-          onMouseLeave={() => setShowUpkeepHover(false)}
-        >
-          <div className="stat-pill treasury-pill" title="SEP-41 RealmGold, Rift Essence & Empire Upkeep">
-            <Coins size={13} color="#fbbf24" />
-            <span style={{ color: '#fde047' }}>{me ? `${Math.floor(me.gold)}g` : '—'}</span>
-            <span className="pill-sep">·</span>
-            <Sparkles size={12} color="#f472b6" />
-            <span style={{ color: '#f9a8d4' }}>{me ? `${Math.floor(me.essence)}e` : '—'}</span>
-            <button
-              type="button"
-              className={`treasury-info-btn ${showUpkeepPinned ? 'active' : ''}`}
-              onClick={() => setShowUpkeepPinned((v) => !v)}
-              title="Toggle Empire Upkeep breakdown"
-              aria-label="Empire Upkeep breakdown"
+        {hasStronghold && (
+          <div
+            ref={upkeepRef}
+            style={{ position: 'relative' }}
+            onMouseEnter={() => setShowUpkeepHover(true)}
+            onMouseLeave={() => setShowUpkeepHover(false)}
+          >
+            <div
+              className="stat-pill treasury-pill"
+              title={`SEP-41 RealmGold, Rift Essence & Crown Goal (${CROWN_ESSENCE_TARGET}E or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E)`}
             >
-              <Info size={11} />
-            </button>
-            {canCollectAll && (
-              <button
-                className="collect-pill-btn"
-                disabled={busy}
-                onClick={onHarvestAll}
-                title={`Harvest ~+${accruedGold}g across all ${myDeeds} owned tile${myDeeds === 1 ? '' : 's'}!`}
+              <Coins size={13} color="#fbbf24" />
+              <span style={{ color: '#fde047' }}>{me ? `${Math.floor(me.gold)}g` : '—'}</span>
+              <span className="pill-sep">·</span>
+              <Sparkles size={12} color="#f472b6" />
+              <span style={{ color: '#f9a8d4' }}>
+                {me ? `${Math.floor(me.essence)}/${CROWN_ESSENCE_TARGET}E` : '—'}
+              </span>
+              <span
+                title={`Crown Victory: reach ${CROWN_ESSENCE_TARGET}E OR ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E`}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  color: '#fde047',
+                  fontSize: 10,
+                  fontWeight: 700,
+                }}
               >
-                +Collect
+                <Crown size={11} color="#fbbf24" />
+              </span>
+              <button
+                type="button"
+                className={`treasury-info-btn ${showUpkeepPinned ? 'active' : ''}`}
+                onClick={() => setShowUpkeepPinned((v) => !v)}
+                title="Toggle Empire Upkeep & Crown Goal breakdown"
+                aria-label="Empire Upkeep breakdown"
+              >
+                <Info size={11} />
               </button>
+              {canCollectAll && (
+                <button
+                  className="collect-pill-btn"
+                  disabled={busy}
+                  onClick={onHarvestAll}
+                  title={`Harvest ~+${accruedGold}g across all ${myDeeds} owned tile${myDeeds === 1 ? '' : 's'}!`}
+                >
+                  +Collect
+                </button>
+              )}
+            </div>
+
+            {showUpkeepTip && (
+              <div className="game-panel upkeep-tooltip" role="tooltip">
+                <div className="font-display upkeep-tooltip-title">
+                  <Coins size={12} color="#fbbf24" />
+                  <span>Empire Economy</span>
+                  <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#94a3b8' }}>
+                    {myDeeds} {myDeeds === 1 ? 'Deed' : 'Deeds'}
+                  </span>
+                </div>
+                <div className="upkeep-row">
+                  <span className="upkeep-label">Gross Yield</span>
+                  <span className="mono upkeep-val gross">+{grossYieldPerMin}g / min</span>
+                </div>
+                <div className="upkeep-row">
+                  <span className="upkeep-label">Empire Upkeep</span>
+                  <span className="mono upkeep-val upkeep">-{upkeepPerMin}g / min</span>
+                </div>
+                <div className="upkeep-divider" />
+                <div className="upkeep-row">
+                  <span className="upkeep-label" style={{ color: '#fff9f0', fontWeight: 700 }}>Net Income</span>
+                  <span className={`mono upkeep-val ${netIncomePerMin >= 0 ? 'net-pos' : 'net-neg'}`}>
+                    {netIncomePerMin >= 0 ? '+' : ''}
+                    {netIncomePerMin}g / min
+                  </span>
+                </div>
+                <div className="upkeep-row" style={{ marginTop: 2 }}>
+                  <span className="upkeep-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Sparkles size={10} color="#f472b6" /> Passive Essence
+                  </span>
+                  <span className="mono upkeep-val" style={{ color: '#f9a8d4' }}>
+                    +{passiveEssencePerMin}E / min
+                  </span>
+                </div>
+                <div className="upkeep-divider" />
+                <div className="upkeep-row">
+                  <span className="upkeep-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#fde047' }}>
+                    <Crown size={10} color="#fbbf24" /> Crown Goal
+                  </span>
+                  <span className="mono upkeep-val" style={{ color: '#fde047', fontSize: 10 }}>
+                    {CROWN_ESSENCE_TARGET}E or {CROWN_DEEDS_TARGET}D+{CROWN_DEEDS_ESSENCE_TARGET}E
+                  </span>
+                </div>
+                <div className="upkeep-footnote">
+                  {myDeeds <= 2
+                    ? 'Upkeep is 0g for ≤2 Deeds. Claim Rifts & upgrade Keep/Vault to race for the Crown!'
+                    : 'Upkeep scales with 3+ Deeds & army. Claim Rifts & upgrade Keep/Vault for Essence!'}
+                </div>
+              </div>
             )}
           </div>
-
-          {showUpkeepTip && (
-            <div className="game-panel upkeep-tooltip" role="tooltip">
-              <div className="font-display upkeep-tooltip-title">
-                <Coins size={12} color="#fbbf24" />
-                <span>Empire Economy</span>
-                <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#94a3b8' }}>
-                  {myDeeds} {myDeeds === 1 ? 'Tile' : 'Tiles'}
-                </span>
-              </div>
-              <div className="upkeep-row">
-                <span className="upkeep-label">Gross Yield</span>
-                <span className="mono upkeep-val gross">+{grossYieldPerMin}g / min</span>
-              </div>
-              <div className="upkeep-row">
-                <span className="upkeep-label">Empire Upkeep</span>
-                <span className="mono upkeep-val upkeep">-{upkeepPerMin}g / min</span>
-              </div>
-              <div className="upkeep-divider" />
-              <div className="upkeep-row">
-                <span className="upkeep-label" style={{ color: '#fff9f0', fontWeight: 700 }}>Net Income</span>
-                <span className={`mono upkeep-val ${netIncomePerMin >= 0 ? 'net-pos' : 'net-neg'}`}>
-                  {netIncomePerMin >= 0 ? '+' : ''}
-                  {netIncomePerMin}g / min
-                </span>
-              </div>
-              <div className="upkeep-row" style={{ marginTop: 2 }}>
-                <span className="upkeep-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                  <Sparkles size={10} color="#f472b6" /> Passive Essence
-                </span>
-                <span className="mono upkeep-val" style={{ color: '#f9a8d4' }}>
-                  +{passiveEssencePerMin}E / min
-                </span>
-              </div>
-              <div className="upkeep-footnote">
-                {myDeeds <= 2
-                  ? 'Upkeep is 0g for ≤2 tiles. Essence: +1E/m per Deed, +3E/m Keep/Vault Lv.2+.'
-                  : 'Upkeep scales with 3+ tiles & army. Essence: +1E/m per Deed, +3E/m Keep/Vault Lv.2+.'}
-              </div>
-            </div>
-          )}
-        </div>
+        )}
 
         {/* Pill 3: Unified Assets Pill (Deeds + clickable Relic Vault trigger) */}
-        <div ref={relicVaultRef} style={{ position: 'relative' }}>
-          <div className="stat-pill" title="Owned SEP-50 Land Deeds & Relic NFTs">
-            <MapPin size={13} color="#2dd4bf" />
-            <span style={{ color: '#5eead4' }}>{myDeeds}</span>
-            <span className="label">{myDeeds === 1 ? 'Deed' : 'Deeds'}</span>
-            <span className="pill-sep">·</span>
-            <button
-              type="button"
-              className={`relics-pill-trigger ${showRelicVault ? 'active' : ''}`}
-              onClick={() => {
-                setShowRelicVault((v) => !v);
-                setShowShardPop(false);
-                setShowWalletPop(false);
-                setShowDrandPop(false);
-              }}
-              title="Open Relic Vault & Loadout Popover"
-              aria-expanded={showRelicVault}
+        {hasStronghold && (
+          <div ref={relicVaultRef} style={{ position: 'relative' }}>
+            <div
+              className="stat-pill"
+              title={`Owned SEP-50 Land Deeds (${myDeeds}/${CROWN_DEEDS_TARGET} for Dominion Crown) & Relic NFTs`}
             >
-              <Trophy size={12} color="#c084fc" />
-              <span style={{ color: '#d8b4fe' }}>{myRelics}</span>
-              <span className="label">{myRelics === 1 ? 'Relic' : 'Relics'}</span>
-              <ChevronDown size={10} color="#c4b5fd" />
-            </button>
-          </div>
+              <MapPin size={13} color="#2dd4bf" />
+              <span style={{ color: '#5eead4' }}>{myDeeds}</span>
+              <span className="label">{myDeeds === 1 ? 'Deed' : 'Deeds'}</span>
+              <span className="pill-sep">·</span>
+              <button
+                type="button"
+                className={`relics-pill-trigger ${showRelicVault ? 'active' : ''}`}
+                onClick={() => {
+                  setShowRelicVault((v) => !v);
+                  setShowShardPop(false);
+                  setShowWalletPop(false);
+                  setShowDrandPop(false);
+                }}
+                title="Open Relic Vault & Loadout Popover"
+                aria-expanded={showRelicVault}
+              >
+                <Trophy size={12} color="#c084fc" />
+                <span style={{ color: '#d8b4fe' }}>{myRelics}</span>
+                <span className="label">{myRelics === 1 ? 'Relic' : 'Relics'}</span>
+                <ChevronDown size={10} color="#c4b5fd" />
+              </button>
+            </div>
 
           {showRelicVault && (
             <div className="game-panel relic-vault-popover" role="dialog" aria-label="Relic Vault">
@@ -854,7 +907,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               )}
             </div>
           )}
-        </div>
+          </div>
+        )}
 
         {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name + clickable popover) */}
         <div ref={drandPopRef} style={{ position: 'relative' }}>
@@ -1020,12 +1074,12 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           onClick={onToggleAutoReveal}
           title={
             autoReveal
-              ? 'Auto-Strike ON: arriving marches auto-reveal & strike/reinforce!'
-              : 'Auto-Strike OFF: click manually when your march arrives.'
+              ? 'Auto-Reveal ON: arriving marches auto-strike & reinforce (separate from bottom Auto-Scan fog explorer).'
+              : 'Auto-Reveal OFF: reveal arriving marches manually (separate from bottom Auto-Scan fog explorer).'
           }
         >
           <Zap size={12} />
-          <span>Auto</span>
+          <span>Auto-Reveal</span>
         </button>
 
         <button
@@ -1212,6 +1266,19 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     </div>
                   </div>
 
+                  <button
+                    type="button"
+                    className="btn-chunky btn-sky btn-sm"
+                    style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+                    disabled={fundingTestnet || busy}
+                    onClick={onFundTestnet}
+                  >
+                    <Droplets size={13} />
+                    {fundingTestnet
+                      ? 'Funding XLM + GLD…'
+                      : 'Fund Testnet (10k XLM + 500 GLD)'}
+                  </button>
+
                   {/* Verified On-Chain SEP-50 Deeds Shelf */}
                   <div className="onchain-nft-shelf">
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -1257,19 +1324,6 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                       </div>
                     )}
                   </div>
-
-                  <button
-                    type="button"
-                    className="btn-chunky btn-sky btn-sm"
-                    style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
-                    disabled={fundingTestnet || busy}
-                    onClick={onFundTestnet}
-                  >
-                    <Droplets size={13} />
-                    {fundingTestnet
-                      ? 'Funding XLM + GLD…'
-                      : 'Fund Testnet (10k XLM + 500 GLD)'}
-                  </button>
                 </div>
 
                 {/* Collapsible Backup / Import Key (S...) Section */}
@@ -1405,16 +1459,97 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     {copiedPub ? 'Copied G...' : 'Copy G...'}
                   </button>
                   <button
-                    className="btn-chunky btn-gold btn-sm"
+                    className={`btn-chunky btn-sm ${confirmNewLord ? 'btn-pink' : 'btn-gold'}`}
                     style={{ flex: 1 }}
                     onClick={() => {
+                      if (!confirmNewLord) {
+                        setConfirmNewLord(true);
+                        if (confirmNewLordTimerRef.current !== null) {
+                          window.clearTimeout(confirmNewLordTimerRef.current);
+                        }
+                        confirmNewLordTimerRef.current = window.setTimeout(() => {
+                          setConfirmNewLord(false);
+                          confirmNewLordTimerRef.current = null;
+                        }, 6000);
+                        return;
+                      }
+                      if (confirmNewLordTimerRef.current !== null) {
+                        window.clearTimeout(confirmNewLordTimerRef.current);
+                        confirmNewLordTimerRef.current = null;
+                      }
+                      setConfirmNewLord(false);
                       setShowWalletPop(false);
                       onQuickPlay();
                     }}
+                    title={confirmNewLord ? 'Click again to replace your local Lord keypair' : 'Create a brand new local Lord wallet'}
                   >
-                    <RefreshCw size={12} /> New Lord
+                    <RefreshCw size={12} /> {confirmNewLord ? 'Confirm' : 'New Lord'}
                   </button>
                 </div>
+                {confirmNewLord && (
+                  <div
+                    role="alert"
+                    style={{
+                      marginTop: 6,
+                      padding: '5px 8px',
+                      borderRadius: 8,
+                      background: 'rgba(159, 18, 57, 0.34)',
+                      border: '1px solid rgba(251, 113, 133, 0.65)',
+                      color: '#fecdd3',
+                      fontSize: 10,
+                      lineHeight: 1.3,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 6,
+                    }}
+                  >
+                    <span>Wipe local Lord? Backup S... key first</span>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowKeySection(true);
+                          setRevealSecret(true);
+                        }}
+                        style={{
+                          background: 'rgba(255,255,255,0.12)',
+                          border: '1px solid rgba(255,255,255,0.22)',
+                          borderRadius: 5,
+                          color: '#fef08a',
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          padding: '2px 5px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Backup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (confirmNewLordTimerRef.current !== null) {
+                            window.clearTimeout(confirmNewLordTimerRef.current);
+                            confirmNewLordTimerRef.current = null;
+                          }
+                          setConfirmNewLord(false);
+                        }}
+                        style={{
+                          background: 'rgba(15,23,42,0.45)',
+                          border: '1px solid rgba(148,163,184,0.35)',
+                          borderRadius: 5,
+                          color: '#cbd5e1',
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          padding: '2px 5px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
                 <button
                   className="btn-chunky btn-purple btn-sm"
                   style={{ width: '100%', marginTop: 6 }}

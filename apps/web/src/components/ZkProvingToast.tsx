@@ -30,11 +30,34 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
         <div className="zk-overlay">
           <Sparkles size={22} color="#f0abfc" className="spin-slow" />
           <div>
-            <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#fef08a' }}>
-              Forging BN254 Groth16 ZK Proof…
+            <div
+              className="font-display"
+              style={{
+                fontSize: 15,
+                fontWeight: 700,
+                color: '#fef08a',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+              }}
+            >
+              <span>Cloaking with ZK Shadow…</span>
+              <span
+                className="badge"
+                style={{
+                  background: '#581c87',
+                  color: '#e9d5ff',
+                  borderColor: '#a855f7',
+                  fontSize: 9.5,
+                  padding: '1px 6px',
+                  fontWeight: 700,
+                }}
+              >
+                Groth16
+              </span>
             </div>
             <div style={{ fontSize: 12, color: '#d8b4fe' }}>
-              {provingLabel} (running WASM prover in your browser!)
+              {provingLabel}
             </div>
           </div>
         </div>

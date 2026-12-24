@@ -197,13 +197,15 @@ export function computeUpkeepBracket(
 export function computeTileEssencePerMin(params: {
   tile: TileState;
   hasCrown: boolean;
+  domainLinks?: number;
 }): number {
-  const { tile, hasCrown } = params;
+  const { tile, hasCrown, domainLinks = 0 } = params;
   let epm = 1.0;
-  if (tile.structures.keep >= 3) epm += 5.0;
-  else if (tile.structures.keep >= 2) epm += 3.0;
-  if (tile.structures.vault >= 3) epm += 5.0;
-  else if (tile.structures.vault >= 2) epm += 3.0;
+  if (tile.structures.keep >= 3) epm += 8.0;
+  else if (tile.structures.keep >= 2) epm += 5.0;
+  if (tile.structures.vault >= 3) epm += 8.0;
+  else if (tile.structures.vault >= 2) epm += 5.0;
+  if (domainLinks >= 3) epm += 1.5;
   if (tile.biome === 'marsh') epm *= 1.25;
   if (hasCrown) epm *= 1.2;
   return epm;

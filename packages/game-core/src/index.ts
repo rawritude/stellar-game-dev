@@ -145,10 +145,10 @@ export interface TileState {
 
 export type RiftTier = 1 | 2 | 3;
 
-export const CROWN_ESSENCE_TARGET = 200;
-export const CROWN_DEEDS_TARGET = 8;
-export const CROWN_DEEDS_ESSENCE_TARGET = 120;
-export const SCOUT_COST = 8;
+export const CROWN_ESSENCE_TARGET = 280;
+export const CROWN_DEEDS_TARGET = 9;
+export const CROWN_DEEDS_ESSENCE_TARGET = 160;
+export const SCOUT_COST = 5;
 export const SCOUT_DEFENDER_REWARD = 5;
 export const DEFENDER_REVEAL_WINDOW_MS = 14_000;
 export const RIFT_ESSENCE_CAPS: Record<RiftTier, number> = {

@@ -272,6 +272,7 @@ export function renderAtlasMinimap({
 export interface AtlasMinimapProps {
   gridSize: number;
   activeRiftCount: number;
+  hiddenRiftCount?: number;
   collapsed: boolean;
   rightCollapsed: boolean;
   canvasRef: React.MutableRefObject<HTMLCanvasElement | null>;
@@ -282,6 +283,7 @@ export interface AtlasMinimapProps {
 export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
   gridSize,
   activeRiftCount,
+  hiddenRiftCount = 0,
   collapsed,
   rightCollapsed,
   canvasRef,
@@ -289,6 +291,11 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
   onPanToClientPoint,
 }) => {
   const dragRef = React.useRef(false);
+  const showHiddenLabel = activeRiftCount === 0 && hiddenRiftCount > 0;
+  const riftLabel = showHiddenLabel
+    ? `${hiddenRiftCount} Hidden`
+    : `${activeRiftCount} ${activeRiftCount === 1 ? 'Rift' : 'Rifts'}`;
+  const riftColor = showHiddenLabel ? '#d8b4fe' : '#f472b6';
 
   if (collapsed) {
     return (
@@ -296,12 +303,22 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
         type="button"
         className={`minimap-pill ${rightCollapsed ? 'right-collapsed' : ''}`}
         aria-label="Expand Continent Minimap"
-        title={`Expand ${gridSize}×${gridSize} interactive minimap`}
+        title={`Expand ${gridSize}×${gridSize} interactive minimap${showHiddenLabel ? ` (${hiddenRiftCount} Rifts hidden in fog)` : ''}`}
         onClick={() => onToggleCollapse(false)}
       >
         <span>{gridSize}×{gridSize} Map</span>
         <span style={{ color: 'rgba(184, 176, 216, 0.55)' }}>·</span>
-        <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
+        <span
+          style={{
+            color: riftColor,
+            background: showHiddenLabel ? 'rgba(168, 85, 247, 0.22)' : undefined,
+            border: showHiddenLabel ? '1px solid rgba(192, 132, 252, 0.45)' : undefined,
+            borderRadius: showHiddenLabel ? 999 : undefined,
+            padding: showHiddenLabel ? '0 6px' : undefined,
+          }}
+        >
+          {riftLabel}
+        </span>
         <ChevronUp size={13} color="#fde047" />
       </button>
     );
@@ -315,7 +332,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
       <div className="minimap-header">
         <span>{gridSize}×{gridSize} Atlas</span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
+          <span style={{ color: riftColor }}>{riftLabel}</span>
           <button
             type="button"
             className="minimap-collapse-btn"

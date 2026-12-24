@@ -3835,6 +3835,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         <AtlasMinimap
           gridSize={snapshot.gridSize}
           activeRiftCount={activeRiftCount}
+          hiddenRiftCount={fSnapUI?.hiddenRiftCount ?? 0}
           collapsed={minimapCollapsed}
           rightCollapsed={rightCollapsed}
           canvasRef={minimapCanvasRef}

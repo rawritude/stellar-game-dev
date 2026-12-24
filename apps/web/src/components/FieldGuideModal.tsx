@@ -1,6 +1,14 @@
 import React from 'react';
-import { TRAP_SPECS, UNIT_SPECS, type TrapType, type UnitKey } from '@hex-and-dagger/game-core';
-import { BookOpen, Keyboard, ShieldCheck, Swords, X } from 'lucide-react';
+import {
+  CROWN_DEEDS_ESSENCE_TARGET,
+  CROWN_DEEDS_TARGET,
+  CROWN_ESSENCE_TARGET,
+  TRAP_SPECS,
+  UNIT_SPECS,
+  type TrapType,
+  type UnitKey,
+} from '@hex-and-dagger/game-core';
+import { BookOpen, Coins, Crown, Keyboard, MapPin, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
 import { FX_ZK_SHIELD, TRAP_ICONS, UNIT_PORTRAITS } from '../lib/sprites';
 
 interface FieldGuideModalProps {
@@ -43,7 +51,7 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose }) => 
                 Field Guide
               </h2>
               <div style={{ fontSize: 11, color: '#b8b0d8' }}>
-                Quick rules, RPS counters, ZK traps, RTS controls &amp; Stellar stack
+                How to win, RPS counters, secret traps, RTS controls &amp; Stellar stack
               </div>
             </div>
           </div>
@@ -59,6 +67,62 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose }) => 
         </div>
 
         <div className="field-guide-body">
+          {/* Section 0: How to Win (Crown Victory) */}
+          <section
+            className="game-card field-guide-section"
+            style={{
+              borderColor: 'rgba(253, 224, 71, 0.45)',
+              background: 'linear-gradient(135deg, rgba(120, 53, 15, 0.24) 0%, rgba(28, 19, 54, 0.85) 100%)',
+            }}
+          >
+            <div className="field-guide-section-title" style={{ color: '#fde047' }}>
+              <Crown size={14} /> How to Win (Crown Victory)
+            </div>
+            <div style={{ fontSize: 11.5, color: '#fef9c3', marginBottom: 7, lineHeight: 1.35 }}>
+              First Lord to hit{' '}
+              <b className="mono" style={{ color: '#fde047' }}>{CROWN_ESSENCE_TARGET}E</b>{' '}
+              OR{' '}
+              <b className="mono" style={{ color: '#5eead4' }}>
+                {CROWN_DEEDS_TARGET} Deeds + {CROWN_DEEDS_ESSENCE_TARGET}E
+              </b>{' '}
+              claims the Shard Crown!
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 6 }}>
+              <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#fde047' }}>
+                  <Coins size={12} color="#fbbf24" /> Gold (G)
+                </div>
+                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                  Recruit squads, upgrade Keeps &amp; Vaults, arm traps, and send Scouts.
+                </div>
+              </div>
+              <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#f9a8d4' }}>
+                  <Sparkles size={12} color="#f472b6" /> Essence (E)
+                </div>
+                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                  Your victory points — earned from Deeds, Keep/Vault Lv.2+, Rift raids &amp; PvP siphons.
+                </div>
+              </div>
+              <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#5eead4' }}>
+                  <MapPin size={12} color="#2dd4bf" /> Deeds (Territory)
+                </div>
+                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                  Claimed hexes earn Gold &amp; Essence, unlock adjacent Links, and speed up Crown Victory.
+                </div>
+              </div>
+              <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#f472b6' }}>
+                  <Crown size={12} color="#f472b6" /> Rift Dungeons
+                </div>
+                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                  Follow Seismic Echoes in the mist to capture &amp; delve Rifts for huge Essence bursts + Relics!
+                </div>
+              </div>
+            </div>
+          </section>
+
           {/* Section 1: 4 Playful Monsters & RPS Counters */}
           <section className="game-card field-guide-section">
             <div className="field-guide-section-title" style={{ color: '#fdba74' }}>

@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   coordKey,
+  CROWN_DEEDS_ESSENCE_TARGET,
+  CROWN_DEEDS_TARGET,
+  CROWN_ESSENCE_TARGET,
   getFrontierFogCoords,
   hexDistance,
   pickBestSpawnHex,
+  UNIT_SPECS,
   type Bounty,
   type RealmSnapshot,
   type RelicNFT,
@@ -158,9 +162,9 @@ export function App() {
   // Battle Chronicle (last 15 battles, persisted per shard in sessionStorage)
   const [battleChronicle, setBattleChronicle] = useState<ChronicleEntry[]>(() => loadChronicle(1));
 
-  // Panel layout state — Left Sidebar starts collapsed into the 52px vertical icon rail!
+  // Panel layout state — both side panels start collapsed on cold boot so OnboardingOverlay is the single CTA!
   const [leftCollapsed, setLeftCollapsed] = useState(true);
-  const [rightCollapsed, setRightCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(true);
 
   // Dark Forest Auto-Explorer & Manual Tile Scanning state
   const [autoExplore, setAutoExplore] = useState(false);
@@ -168,12 +172,14 @@ export function App() {
   const [isClaimingKeep, setIsClaimingKeep] = useState(false);
   const [bootRealmReady, setBootRealmReady] = useState(false);
   const [recommendedRealmId, setRecommendedRealmId] = useState<number | undefined>(undefined);
-  const [riftEchoBanner, setRiftEchoBanner] = useState<{
-    hint: RiftEchoHint;
-    q: number;
-    r: number;
-    nonce: number;
-  } | null>(null);
+  const [riftEchoLog, setRiftEchoLog] = useState<
+    Array<{
+      q: number;
+      r: number;
+      hint: RiftEchoHint;
+      ts: number;
+    }>
+  >([]);
   const riftEchoTimerRef = useRef<number | null>(null);
   const scanEnergyRef = useRef<{ energy: number; max: number; updatedAt: number } | null>(null);
   const autoScanPausedEnergyRef = useRef(false);
@@ -545,7 +551,7 @@ export function App() {
     prevViewerRef.current = nextViewer;
     setAutoExplore(false);
     setScanningCoord(null);
-    setRiftEchoBanner(null);
+    setRiftEchoLog([]);
     scanEnergyRef.current = null;
     autoScanPausedEnergyRef.current = false;
     switchRealmSubscription(activeRealmIdRef.current, nextViewer);
@@ -563,7 +569,7 @@ export function App() {
       setActiveBattleReport(null);
       setAutoExplore(false);
       setScanningCoord(null);
-      setRiftEchoBanner(null);
+      setRiftEchoLog([]);
       scanEnergyRef.current = null;
       autoScanPausedEnergyRef.current = false;
       setBattleChronicle(loadChronicle(realmId));
@@ -807,12 +813,14 @@ export function App() {
   const handleSelectTile = (q: number, r: number) => {
     sound.play('click');
     setSelectedCoord({ q, r });
+    setRightCollapsed(false);
   };
 
   const handleFocusTile = (q: number, r: number) => {
     sound.play('click');
     setSelectedCoord({ q, r });
     setFocusRequest({ q, r, nonce: Date.now() });
+    setRightCollapsed(false);
   };
 
   const handleFocusLord = (address: string) => {
@@ -848,6 +856,7 @@ export function App() {
     setSelectedCoord({ q: best.q, r: best.r });
     setPickedTarget({ q: targetQ, r: targetR });
     setTargetingFrom(null);
+    setRightCollapsed(false);
     if (bestDist > 4) {
       pushToast(
         'info',
@@ -1019,12 +1028,13 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm(activeRealmIdRef.current, activeWallet.address);
 
-      // Immediately center & glide camera to Close zoom on the player's new Keep!
+      // Immediately center & glide camera to Close zoom on the player's new Keep and open its drawer!
       setSelectedCoord({ q, r });
       setFocusRequest({ q, r, nonce: Date.now() });
+      setRightCollapsed(false);
 
       sound.play('claim');
-      pushToast('success', `Critter Keep planted at (${q},${r})! Groth16 proved in ${proved.provingMs}ms.`);
+      pushToast('success', `Critter Keep planted at (${q},${r})! Cloaked in ${proved.provingMs}ms.`);
 
       if (onChainMode) {
         void anchorActionOnTestnet({
@@ -1054,14 +1064,20 @@ export function App() {
   };
 
   const showRiftEcho = useCallback((hint: RiftEchoHint, q: number, r: number) => {
-    setRiftEchoBanner({ hint, q, r, nonce: Date.now() });
+    const ts = Date.now();
+    setRiftEchoLog((prev) => {
+      const deduped = prev.filter(
+        (entry) => !(entry.q === q && entry.r === r && entry.hint.direction === hint.direction && entry.hint.distance === hint.distance),
+      );
+      return [{ q, r, hint, ts }, ...deduped].slice(0, 3);
+    });
     if (riftEchoTimerRef.current !== null) {
       window.clearTimeout(riftEchoTimerRef.current);
     }
     riftEchoTimerRef.current = window.setTimeout(() => {
-      setRiftEchoBanner(null);
+      setRiftEchoLog([]);
       riftEchoTimerRef.current = null;
-    }, 4500);
+    }, 8000);
   }, []);
 
   useEffect(() => {
@@ -1199,7 +1215,7 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('recruit');
-      pushToast('success', `Queued +${count} ${unit} at (${q},${r})!`);
+      pushToast('success', `Queued +${count} ${UNIT_SPECS[unit].name}${count === 1 ? '' : 's'} at (${q},${r})!`);
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Recruit failed');
@@ -1215,8 +1231,15 @@ export function App() {
       const res = await realmApi.harvest({ address: activeWallet.address, q, r });
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
+      const harvestedGold = typeof res.harvestedGold === 'number' ? Math.round(res.harvestedGold) : 0;
+      const harvestedEss = typeof res.harvestedEssence === 'number' ? Math.round(res.harvestedEssence) : 0;
       sound.play('loot');
-      pushToast('success', `Harvested SEP-41 RealmGold from (${q},${r})!`);
+      pushToast(
+        'success',
+        harvestedGold > 0 || harvestedEss > 0
+          ? `Harvested +${harvestedGold}g${harvestedEss > 0 ? ` +${harvestedEss}E` : ''} from (${q},${r})!`
+          : `Harvested RealmGold from (${q},${r})!`,
+      );
 
       if (onChainMode && testnetXlmBalance && Number(testnetXlmBalance) > 0) {
         void handleAnchorOnChainSimple(
@@ -2003,19 +2026,33 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [autoExplore, hasStronghold, wallet, snapshot?.fogMode, handleExploreTile, pushToast]);
 
-  // Quiet 1-line next-step hint tucked cleanly inside Right Action Card only while < 2 Deeds
+  // 5-stage progression hint guiding players from Keep drop all the way to Crown Victory
   const nextStepHint = useMemo(() => {
-    if (!snapshot || myTiles.length >= 2) return null;
-    if (!hasStronghold) return 'Drop your Critter Keep in the lit clearing to begin.';
-    const hasOpenRift = snapshot.rifts.some((r) => r.status === 'open');
-    if (frontierList.length > 0 && (snapshot.exploredCount ?? 0) < 28) {
-      return 'Next: Tap a glowing mist edge or Auto-Scan to discover nearby hexes & Rifts.';
+    if (!snapshot) return null;
+    if (myTiles.length === 0) {
+      return 'Drop your Critter Keep in the lit clearing.';
     }
-    if (hasOpenRift) {
-      return 'Next: Select an open Rift Dungeon or neighboring hex to March & Capture.';
+    if (myTiles.length === 1) {
+      return 'Scan a glowing mist edge or capture a nearby hex (+10% Gold Link).';
     }
-    return 'Next: Select a neighboring neutral hex and click March & Capture to win Deed #2.';
-  }, [snapshot, myTiles.length, hasStronghold, frontierList.length]);
+    const myAddr = wallet?.address ?? null;
+    const hasSealedTrap = myAddr
+      ? myTiles.some((t) => {
+          const w = getGarrisonWitness(myAddr, t.q, t.r);
+          return Boolean(t.garrisonCommitment && w && w.trap > 0);
+        })
+      : false;
+    if (myTiles.length === 2 && !hasSealedTrap) {
+      return 'Open Secret Defense to hide your squad & arm a trap.';
+    }
+    const hasClaimedRift = Boolean(
+      myAddr && snapshot.rifts.some((r) => r.status === 'claimed' && r.claimer === myAddr),
+    );
+    if (!hasClaimedRift) {
+      return 'Follow Rift Seismic Echoes (Auto-Scan) to find & raid a Rift Dungeon!';
+    }
+    return `Delve claimed Rifts & upgrade Keep/Vault to race for the Crown (${CROWN_ESSENCE_TARGET}E or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E)!`;
+  }, [snapshot, myTiles, wallet?.address]);
 
   const handleBattleReport = useCallback(
     (report: BattleReportPayload) => {
@@ -2176,8 +2213,8 @@ export function App() {
         busy={busy}
       />
 
-      {/* Center Top Viewport Dock — Targeting banner or thrilling Rift Seismic Echo ping */}
-      {(targetingFrom || riftEchoBanner) && (
+      {/* Center Top Viewport Dock — Targeting banner or persistent Rift Seismic Echo trail */}
+      {(targetingFrom || riftEchoLog.length > 0) && (
         <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
           {targetingFrom ? (
             <div className="targeting-banner">
@@ -2195,27 +2232,60 @@ export function App() {
                 <X size={13} /> Cancel
               </button>
             </div>
-          ) : riftEchoBanner ? (
-            <div
-              key={riftEchoBanner.nonce}
-              className={`rift-echo-toast ${riftEchoBanner.hint.intensity === 'strong' ? 'is-strong' : ''}`}
-              role="status"
-            >
-              <Radar size={16} className="spin-slow" color={riftEchoBanner.hint.intensity === 'strong' ? '#f472b6' : '#5eead4'} style={{ flexShrink: 0 }} />
-              <span>
-                {riftEchoBanner.hint.intensity === 'strong' ? 'Strong seismic hum detected' : 'Seismic hum detected'} — hidden Rift{' '}
-                <b>~{riftEchoBanner.hint.distance} hex{riftEchoBanner.hint.distance === 1 ? '' : 'es'} {riftEchoBanner.hint.direction}</b>
-              </span>
-              <button
-                type="button"
-                className="rift-echo-close"
-                aria-label="Dismiss Rift echo"
-                onClick={() => setRiftEchoBanner(null)}
+          ) : (() => {
+            const latest = riftEchoLog[0];
+            const prevEchoes = riftEchoLog.slice(1);
+            return (
+              <div
+                key={latest.ts}
+                className={`rift-echo-toast ${latest.hint.intensity === 'strong' ? 'is-strong' : ''}`}
+                role="status"
+                style={{ flexDirection: 'column', alignItems: 'center', gap: 3, borderRadius: prevEchoes.length > 0 ? 14 : 999, padding: prevEchoes.length > 0 ? '7px 14px' : undefined }}
               >
-                <X size={13} />
-              </button>
-            </div>
-          ) : null}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Radar size={16} className="spin-slow" color={latest.hint.intensity === 'strong' ? '#f472b6' : '#5eead4'} style={{ flexShrink: 0 }} />
+                  <span>
+                    {latest.hint.intensity === 'strong' ? 'Strong echo' : 'Seismic echo'} at ({latest.q},{latest.r}) — hidden Rift{' '}
+                    <b>~{latest.hint.distance} hex{latest.hint.distance === 1 ? '' : 'es'} {latest.hint.direction}</b>
+                  </span>
+                  <button
+                    type="button"
+                    className="rift-echo-close"
+                    aria-label="Dismiss Rift echo"
+                    onClick={() => {
+                      if (riftEchoTimerRef.current !== null) {
+                        window.clearTimeout(riftEchoTimerRef.current);
+                        riftEchoTimerRef.current = null;
+                      }
+                      setRiftEchoLog([]);
+                    }}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+                {prevEchoes.length > 0 && (
+                  <div
+                    className="mono"
+                    style={{
+                      fontSize: 10,
+                      color: 'rgba(226, 232, 240, 0.85)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      alignItems: 'center',
+                      gap: 6,
+                    }}
+                  >
+                    <span style={{ color: '#94a3b8' }}>Prev:</span>
+                    {prevEchoes.map((e, idx) => (
+                      <span key={`${e.q},${e.r},${e.ts}-${idx}`}>
+                        ({e.q},{e.r}) {e.hint.direction} ~{e.hint.distance}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -2307,6 +2377,8 @@ export function App() {
       {activeBattleReport && (
         <BattleReportCard
           report={activeBattleReport}
+          myAddress={wallet?.address ?? null}
+          myCallsign={(wallet && snapshot?.lords[wallet.address]?.callsign) || wallet?.callsign || null}
           leftCollapsed={leftCollapsed}
           rightCollapsed={rightCollapsed}
           onClose={() => setActiveBattleReport(null)}

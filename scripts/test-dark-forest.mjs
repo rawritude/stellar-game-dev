@@ -787,8 +787,8 @@ async function runSuite() {
     assert.equal(defNow.reserveUnits, 10, `Expected Defender reserve=10, got ${defNow.reserveUnits}`);
     assert.equal(atkNow.reserveUnits, 10, `Expected Attacker bounced back to 10, got ${atkNow.reserveUnits}`);
 
-    // Now Defender launches & reveals an offensive march -> clears Defender's own spawnShieldUntil!
-    const defOffensive = await launchMarch(
+    // Wave 20 Spawn Grace Veil rule: peaceful neutral expansion preserves Defender's Spawn Veil.
+    const defNeutral = await launchMarch(
       shardId,
       defender,
       defTile,
@@ -796,10 +796,34 @@ async function runSuite() {
       { vanguard: 1, ranger: 0, arcanist: 0, raider: 0 },
       10,
     );
-    // Start Check #7's back-to-back launches right after Defender launches so ETA waits overlap.
+    const defNeutralReveal = await waitAndRevealMarch(shardId, defender, defNeutral);
+    assert.equal(defNeutralReveal.march.status, 'resolved', 'Expected Defender neutral march resolved');
+
+    const afterNeutral = await getRealm(shardId);
+    const defAfterNeutral = afterNeutral.tiles.find((t) => t.q === defTile.q && t.r === defTile.r);
+    const shieldPreserved =
+      typeof defAfterNeutral.spawnShieldUntil === 'number' && defAfterNeutral.spawnShieldUntil > Date.now();
+    assert.equal(
+      shieldPreserved,
+      true,
+      `Expected Defender spawnShieldUntil preserved after neutral expansion, got ${defAfterNeutral.spawnShieldUntil}`,
+    );
+
+    // Now Defender launches & reveals a hostile PvP march against Attacker -> clears Defender's own spawnShieldUntil!
+    const defOffensive = await launchMarch(
+      shardId,
+      defender,
+      defTile,
+      atkTile,
+      { vanguard: 1, ranger: 0, arcanist: 0, raider: 0 },
+      defAfterNeutral.reserveUnits,
+    );
     defOffensiveLaunchPromise = defOffensive;
     const defReveal = await waitAndRevealMarch(shardId, defender, defOffensive);
-    assert.equal(defReveal.march.status, 'resolved', 'Expected Defender offensive march resolved');
+    assert.ok(
+      defReveal.march.status === 'resolved' || defReveal.march.status === 'awaiting_defender_reveal',
+      `Expected Defender offensive PvP march resolved or awaiting_defender_reveal, got ${defReveal.march.status}`,
+    );
 
     const afterBreak = await getRealm(shardId);
     const defBroken = afterBreak.tiles.find((t) => t.q === defTile.q && t.r === defTile.r);
@@ -808,16 +832,20 @@ async function runSuite() {
     assert.equal(
       shieldStillActive,
       false,
-      `Expected Defender spawnShieldUntil cleared after offensive reveal, got ${defBroken.spawnShieldUntil}`,
+      `Expected Defender spawnShieldUntil cleared after PvP reveal, got ${defBroken.spawnShieldUntil}`,
     );
 
-    return `deflected=true (def=${defNow.reserveUnits}, atk=${atkNow.reserveUnits}), offensive break cleared shield`;
+    return `deflected=true (def=${defNow.reserveUnits}, atk=${atkNow.reserveUnits}), neutral preserved veil, PvP break cleared shield`;
   });
 
   // 7. Simultaneous Siege Self-Battle Fix
   await check(7, 'Simultaneous Siege Self-Battle Fix (reinforced === true)', async () => {
     assert.ok(siegePlan, 'Siege plan not initialized in check #6');
     const { atkTile, weakTile } = siegePlan;
+    const preSiegeRealm = await getRealm(shardId);
+    const atkLive = preSiegeRealm.tiles.find((t) => t.q === atkTile.q && t.r === atkTile.r);
+    const atkReserve = atkLive?.reserveUnits ?? 10;
+    assert.ok(atkReserve >= 8, `Expected Attacker reserve >= 8 before Check #7, got ${atkReserve}`);
 
     const march1 = await launchMarch(
       shardId,
@@ -825,7 +853,7 @@ async function runSuite() {
       atkTile,
       weakTile,
       { vanguard: 3, ranger: 2, arcanist: 1, raider: 0 },
-      10,
+      atkReserve,
     );
     await sleep(1000);
     const march2 = await launchMarch(
@@ -834,7 +862,7 @@ async function runSuite() {
       atkTile,
       weakTile,
       { vanguard: 1, ranger: 1, arcanist: 0, raider: 0 },
-      4,
+      atkReserve - 6,
     );
 
     const reveal1 = await waitAndRevealMarch(shardId, attacker, march1);

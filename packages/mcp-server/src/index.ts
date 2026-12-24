@@ -1131,7 +1131,7 @@ server.tool(
 // 9. zk_scout_tile
 server.tool(
   'zk_scout_tile',
-  'Request a zero-knowledge partial proof (8g fee; 0g if target tile is unsealed) on a rival Keep or claimed Rift without revealing their full roster. Fresh Pinned ZK Intel grants +10% ATK & -50% Trap ("Intel Advantage"). queryType: 0=vanguard, 1=ranger, 2=arcanist, 3=raider, 4=trapArmed (threshold 1).',
+  'Request a zero-knowledge partial proof (5g fee; 0g if target tile is unsealed) on a rival Keep or claimed Rift without revealing their full roster. Fresh Pinned ZK Intel grants +10% ATK & -50% Trap ("Intel Advantage"). queryType: 0=vanguard, 1=ranger, 2=arcanist, 3=raider, 4=trapArmed (threshold 1).',
   {
     q: z.number().int().min(0).max(63).describe('Target rival hex q coordinate.'),
     r: z.number().int().min(0).max(63).describe('Target rival hex r coordinate.'),
@@ -1315,7 +1315,7 @@ server.tool(
 // 12. diplomacy_and_bounties
 server.tool(
   'diplomacy_and_bounties',
-  'Execute diplomacy, bounties, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty; min 5g bond, +10% Trade Gold bonus per active partner), accept_treaty, decline_treaty, post_bounty, cancel_bounty (refunds open bounty escrow), or equip_relic. Note: ZK scouting costs 8g (0g unsealed) and grants +10% ATK & -50% Trap Intel Advantage.',
+  'Execute diplomacy, bounties, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty; min 5g bond, +10% Trade Gold bonus per active partner), accept_treaty, decline_treaty, post_bounty, cancel_bounty (refunds open bounty escrow), or equip_relic. Note: ZK scouting costs 5g (0g unsealed) and grants +10% ATK & -50% Trap Intel Advantage.',
   {
     action: z
       .enum([

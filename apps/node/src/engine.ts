@@ -339,6 +339,10 @@ export class WorldEngine {
     };
   }
 
+  private getMaxMarchRange(): number {
+    return this.gridSize >= 24 ? 5 : 4;
+  }
+
   private clearOwnerSpawnShield(address: string): void {
     for (const tile of this.tiles) {
       if (tile.owner === address && tile.spawnShieldUntil) {
@@ -502,6 +506,7 @@ export class WorldEngine {
     return computeTileEssencePerMin({
       tile,
       hasCrown: this.hasCrownOfShards(lordAddress, tile),
+      domainLinks: this.countDomainLinks(tile),
     });
   }
 
@@ -1855,7 +1860,7 @@ export class WorldEngine {
       { lords: this.lords, warbands: this.warbands },
       lord.address,
     );
-    const exploredSet = this.getExploredKeys(lord.address);
+    const exploredSet = this.getExploredKeysWithWarband(lord.address);
     const activeVision = computeActiveVisionSet(this.tiles, lord.address, warbandMembers);
     const key = coordKey(tile.q, tile.r);
     const viewerOpts = body.sparse ? { sparse: true } : undefined;
@@ -2638,8 +2643,9 @@ export class WorldEngine {
     if (provenOriginQ !== body.fromQ || provenOriginR !== body.fromR) {
       throw new ActionError('Proof origin coordinates do not match fromQ/fromR', 400);
     }
-    if (provenMaxRange < 1 || provenMaxRange > 4) {
-      throw new ActionError(`Proof maxRange (${provenMaxRange}) must be between 1 and 4`, 400);
+    const maxMarchRange = this.getMaxMarchRange();
+    if (provenMaxRange < 1 || provenMaxRange > maxMarchRange) {
+      throw new ActionError(`Proof maxRange (${provenMaxRange}) must be between 1 and ${maxMarchRange}`, 400);
     }
     if (this.usedMarchCommitments.has(provenCommitment)) {
       throw new ActionError('Replay detected: stealth march commitment already used', 409);
@@ -2732,8 +2738,9 @@ export class WorldEngine {
     }
 
     const targetTile = this.getTile(body.targetQ, body.targetR);
-    if (hexDistance(march.fromQ, march.fromR, body.targetQ, body.targetR) > 4) {
-      throw new ActionError('Target exceeds maximum march range of 4 hexes', 400);
+    const maxMarchRange = this.getMaxMarchRange();
+    if (hexDistance(march.fromQ, march.fromR, body.targetQ, body.targetR) > maxMarchRange) {
+      throw new ActionError(`Target exceeds maximum march range of ${maxMarchRange} hexes`, 400);
     }
     const squad = parseSquad(body.squad);
     if (totalSquadUnits(squad) !== march.squadSize) {
@@ -2797,7 +2804,7 @@ export class WorldEngine {
 
         if (!this.crownWinner) {
           claimBonusGold = Math.round(25 * rift.tier * this.yieldMultiplier);
-          claimBonusEssence = Math.round(15 * rift.tier * this.yieldMultiplier);
+          claimBonusEssence = Math.round(10 * rift.tier * this.yieldMultiplier);
           attacker.gold += claimBonusGold;
           attacker.essence += claimBonusEssence;
         }
@@ -3027,7 +3034,6 @@ export class WorldEngine {
     }
 
     // Case 4: Unowned neutral tile -> resolve immediately against neutralGuards!
-    this.clearOwnerSpawnShield(attacker.address);
     const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
     const defenderSquadSnapshot: Squad = { ...targetTile.neutralGuards };
     const combat = resolveCombat({
@@ -3590,11 +3596,11 @@ export class WorldEngine {
 
     if (choice === 'smash_boss') {
       const roll = deterministicByte(pulse.randomness, 11) / 255;
-      const threshold = reserveUnits >= rift.tier * 4 ? 0.78 : 0.58;
+      const threshold = reserveUnits >= rift.tier * 4 ? 0.65 : 0.48;
       if (roll < threshold) {
         success = true;
         rewardGold = 25 * rift.tier;
-        rewardEssence = 15 * rift.tier;
+        rewardEssence = 10 * rift.tier;
         rift.relicBonusBps = 350;
         outcome = `Vault Boss Smashed! +${rewardGold}g +${rewardEssence}e & Empowered Relic!`;
       } else {
@@ -3862,6 +3868,8 @@ export class WorldEngine {
     treaty.status = 'active';
     treaty.signedAt = now;
     treaty.expiresAt = now + 5 * 60_000;
+    this.clearOwnerSpawnShield(treaty.lordA);
+    this.clearOwnerSpawnShield(lordB.address);
 
     this.emit(
       'treaty_signed',

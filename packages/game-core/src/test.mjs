@@ -27,6 +27,10 @@ if (typeof registerHooks === 'function') {
 
 const {
   BASE_VISION_RADIUS,
+  CROWN_DEEDS_ESSENCE_TARGET,
+  CROWN_DEEDS_TARGET,
+  CROWN_ESSENCE_TARGET,
+  SCOUT_COST,
   computeActiveVisionSet,
   computeRiftEchoHint,
   computeThreatTier,
@@ -501,6 +505,17 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
   console.log(
     `[PASS] fog vision, frontier coords, spawn diversity (${distinctSpawns.size}/100 unique), and rift echo`,
   );
+}
+
+// ============================================================================
+// 4. Wave 20 Canonical Balance Targets
+// ============================================================================
+{
+  assert.equal(CROWN_ESSENCE_TARGET, 280);
+  assert.equal(CROWN_DEEDS_TARGET, 9);
+  assert.equal(CROWN_DEEDS_ESSENCE_TARGET, 160);
+  assert.equal(SCOUT_COST, 5);
+  console.log('[PASS] wave 20 balance constants (crown=280E / 9D+160E, scout=5g)');
 }
 
 const elapsedMs = (performance.now() - startMs).toFixed(1);

@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { RELIC_CATALOG, type Bounty, type RealmSnapshot, type TileState } from '@hex-and-dagger/game-core';
+import {
+  CROWN_DEEDS_ESSENCE_TARGET,
+  CROWN_DEEDS_TARGET,
+  RELIC_CATALOG,
+  type Bounty,
+  type RealmSnapshot,
+  type TileState,
+} from '@hex-and-dagger/game-core';
 import {
   Bot,
   Check,
@@ -747,7 +754,7 @@ await agent.claimStronghold(4, 4);`;
                         ? winnerWarbandName
                           ? `Crowned with ${winnerWarbandName}`
                           : 'Reigning Shard Champion'
-                        : `Target: ${crownTarget} Ess (or 8 Deeds + 120 Ess)`}
+                        : `Target: ${crownTarget} Ess (or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET} Ess)`}
                     </div>
                   </div>
                 );

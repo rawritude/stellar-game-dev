@@ -35,7 +35,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
           <div className="onboarding-copy">
             <h2 className="font-display onboarding-title">Enter the Frontier</h2>
             <p className="onboarding-subtitle">
-              Plant your Critter Keep, clear the Fog of War, and claim hidden Rift Dungeons.
+              Drop your Keep to claim your clearing, scout the mist for Rifts, and race to the Crown!
             </p>
           </div>
         </div>
@@ -53,7 +53,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
           )}
           <span>
             {proving
-              ? 'Sealing Your Keep with Groth16...'
+              ? 'Planting & Cloaking Keep...'
               : suggestedCoord
                 ? `Drop Your Critter Keep (${suggestedCoord.q}, ${suggestedCoord.r})`
                 : 'Drop Your Critter Keep'}

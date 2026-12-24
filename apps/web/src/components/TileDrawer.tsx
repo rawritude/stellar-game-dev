@@ -29,6 +29,7 @@ import {
   Compass,
   Crosshair,
   Eye,
+  EyeOff,
   Hammer,
   Loader2,
   Radar,
@@ -244,10 +245,10 @@ function estimateCombatOdds(params: {
 }
 
 const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string }> = [
-  { key: 'keep', name: 'Critter Keep', desc: '+18% Def · +3E/m Lv2+' },
+  { key: 'keep', name: 'Critter Keep', desc: '+18% Def · +5E/m Lv2+' },
   { key: 'barracks', name: 'Monster Barracks', desc: '+Supply & Speed' },
   { key: 'watchtower', name: 'Peep Watchtower', desc: 'Scout & Stealth Radar' },
-  { key: 'vault', name: 'Shiny Vault', desc: '+Gold · +3E/m Lv2+' },
+  { key: 'vault', name: 'Shiny Vault', desc: '+Gold · +5E/m Lv2+' },
 ];
 
 const SCOUT_LABELS: Record<ScoutQueryType, string> = {
@@ -564,6 +565,105 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     });
   }, [selectedTile, selectedRift, quickSquad, isFriendlyTarget, myAddress]);
 
+  const hasQuickActionCard = Boolean(
+    (isFriendlyTarget || isRival || Boolean(selectedRift)) &&
+      strongestInRangeOrigin &&
+      quickSquad &&
+      quickSquadTotal >= 2,
+  );
+  const showQuickRiftRaidCard = Boolean(
+    hasQuickActionCard && selectedRift && selectedRift.status === 'open' && !isFriendlyTarget,
+  );
+  const showQuickRivalSiegeCard = Boolean(
+    hasQuickActionCard && isRival && !isFriendlyTarget,
+  );
+
+  // Merge verified pinned intel and recent scout requests into one deduplicated list
+  const unifiedScoutIntel = useMemo(() => {
+    const rows: Array<{
+      id: string;
+      status: 'verified' | 'pending' | 'timed_out';
+      meetsThreshold?: boolean;
+      sourceLabel?: 'ALLY' | 'YOU';
+      label: string;
+    }> = [];
+    const seenVerifiedKeys = new Set<string>();
+    const seenPinnedQueries = new Set<string>();
+
+    for (const intel of tilePinnedIntel) {
+      const normThreshold = intel.queryType === 4 ? 1 : intel.threshold;
+      const queryKey = `${intel.queryType}:${normThreshold}`;
+      const fullKey = `${queryKey}:${intel.meetsThreshold ? 1 : 0}`;
+      if (seenVerifiedKeys.has(fullKey)) continue;
+      seenVerifiedKeys.add(fullKey);
+      seenPinnedQueries.add(queryKey);
+      rows.push({
+        id: `pin-${intel.id}`,
+        status: 'verified',
+        meetsThreshold: intel.meetsThreshold,
+        sourceLabel: intel.scoutedBy !== myAddress ? 'ALLY' : 'YOU',
+        label:
+          intel.queryType === 4
+            ? intel.meetsThreshold
+              ? 'Hidden Trap ARMED'
+              : 'No Trap Armed'
+            : `${SCOUT_LABELS[intel.queryType]} ${normThreshold}`,
+      });
+    }
+
+    for (const sc of tileScoutHistory) {
+      const normThreshold = sc.queryType === 4 ? 1 : sc.threshold;
+      const queryKey = `${sc.queryType}:${normThreshold}`;
+      if (sc.status === 'answered') {
+        const fullKey = `${queryKey}:${sc.meetsThreshold ? 1 : 0}`;
+        if (seenVerifiedKeys.has(fullKey) || seenPinnedQueries.has(queryKey)) continue;
+        seenVerifiedKeys.add(fullKey);
+      }
+      rows.push({
+        id: `sc-${sc.id}`,
+        status:
+          sc.status === 'pending'
+            ? 'pending'
+            : sc.status === 'timed_out'
+              ? 'timed_out'
+              : 'verified',
+        meetsThreshold: sc.meetsThreshold,
+        sourceLabel: sc.attacker === myAddress ? 'YOU' : undefined,
+        label:
+          sc.queryType === 4
+            ? sc.status === 'answered'
+              ? sc.meetsThreshold
+                ? 'Hidden Trap ARMED'
+                : 'No Trap Armed'
+              : 'Trap Armed?'
+            : `${SCOUT_LABELS[sc.queryType]} ${normThreshold}`,
+      });
+    }
+
+    return rows;
+  }, [tilePinnedIntel, tileScoutHistory, myAddress]);
+
+  // Accrued harvestable RealmGold preview for the selected owned tile (matches HeaderHUD formula)
+  const selectedTileAccruedGold = useMemo(() => {
+    if (!selectedTile || !snapshot || !isMine) return 0;
+    const refNow = nowMs ?? snapshot.serverTime ?? Date.now();
+    const hasCrown = Boolean(
+      myAddress && snapshot.relics.some((r) => r.owner === myAddress && r.kind === 'crown_of_shards'),
+    );
+    const isHighStakes = Boolean(snapshot.stakesLabel && /high/i.test(snapshot.stakesLabel));
+    const yieldMult = isHighStakes ? 1.35 : 1;
+    let goldPerMin =
+      (24 + selectedTile.structures.vault * 12 + (selectedTile.isStronghold ? 10 : 0)) * yieldMult;
+    if (selectedTile.biome === 'meadow') goldPerMin *= 1.25;
+    if (snapshot.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
+    if (hasCrown) goldPerMin *= 1.2;
+
+    const elapsedSec = Math.max(0, (refNow - selectedTile.lastHarvestAt) / 1000);
+    if (elapsedSec < 2) return 0;
+    const netTilePerMin = Math.max(6, goldPerMin - selectedTile.reserveUnits * 0.15);
+    return Math.floor((netTilePerMin * elapsedSec) / 60);
+  }, [selectedTile, snapshot, isMine, myAddress, nowMs]);
+
   const adjustUnit = (
     setter: React.Dispatch<React.SetStateAction<Squad>>,
     key: UnitKey,
@@ -648,7 +748,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
               disabled={busy}
               onClick={() => onRespondScout(req)}
             >
-              <Shield size={13} /> Answer Truthfully with Groth16 Proof
+              <Shield size={13} /> Answer Scout Secretly (Verified)
             </button>
           </div>
         ))}
@@ -726,8 +826,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
           );
         })}
 
-        {/* Quiet 1-line next-step hint (replaces bulky top Quest Strip, shown only while < 2 Deeds) */}
-        {myTiles.length < 2 && nextStepHint && (
+        {/* Quiet 1-line next-step hint guiding players from Keep drop to Crown Victory */}
+        {nextStepHint && (
           <div className="drawer-next-hint">
             <Compass size={12} color="#5eead4" style={{ flexShrink: 0 }} />
             <span>{nextStepHint}</span>
@@ -940,6 +1040,20 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       )}
                       Threat T{selectedTile.threatTier}
                     </span>
+                    {isRival && selectedTile.visibility === 'explored' && (
+                      <span
+                        className="badge"
+                        style={{
+                          background: 'rgba(51, 65, 85, 0.92)',
+                          color: '#fde68a',
+                          borderColor: 'rgba(251, 191, 36, 0.5)',
+                        }}
+                        title="Outside active vision — troop reserves, traps, or Threat Tier may have changed since your last visit."
+                      >
+                        <EyeOff size={10} color="#fde68a" />
+                        Last Seen (Stale Intel)
+                      </span>
+                    )}
                     {(() => {
                       const shieldUntil = (selectedTile as ScaledTileState).spawnShieldUntil;
                       if (!shieldUntil || shieldUntil <= nowMs) return null;
@@ -947,7 +1061,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       return (
                         <span
                           className="spawn-veil-pill"
-                          title="Spawn Grace Veil: blocks hostile PvP raids on this Keep until timer ends (breaks immediately if the owner launches a hostile raid)."
+                          title="PvP protected — attacking a rival or Rift drops your shield"
+                          aria-label={`Spawn Veil ${secsLeft}s remaining: PvP protected, attacking a rival or Rift drops your shield`}
                         >
                           <Shield size={11} color="#fde047" />
                           <span>Spawn Veil · {secsLeft}s</span>
@@ -1515,7 +1630,10 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 : 'Early Extract (50% · No Relic)'}
                           </button>
                         )}
-                        {hasStronghold && selectedRift.status !== 'telegraph' && selectedRift.claimer !== myAddress && (
+                        {hasStronghold &&
+                          selectedRift.status !== 'telegraph' &&
+                          selectedRift.claimer !== myAddress &&
+                          !showQuickRiftRaidCard && (
                           <button
                             className="btn-chunky btn-pink btn-sm"
                             style={{ flex: 1 }}
@@ -1810,7 +1928,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
               </div>
             )}
 
-            {/* === RIVAL TILE ACTIONS (ZK Scout + Verified Dossier + Conquer) === */}
+            {/* === RIVAL TILE ACTIONS (ZK Scout + Unified Verified Intel + Conquer) === */}
             {isRival && (
               <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
@@ -1820,7 +1938,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                     <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 9.5 }}>
-                      8g
+                      5g
                     </span>
                     <span className="badge" style={{ background: '#1e1640', color: '#c4b5fd' }}>
                       Keep Lv{selectedTile.structures.keep}
@@ -1839,54 +1957,86 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 )}
 
                 <div style={{ fontSize: 10.5, color: '#99f6e4', lineHeight: 1.3 }}>
-                  Fresh Pinned Intel grants <b>+10% ATK &amp; -50% Trap</b> (0g if target is unsealed).
+                  Fresh Intel grants <b>+10% ATK &amp; -50% Trap</b> (0g if target is unsealed).
                 </div>
 
-                {/* Verified ZK Scout Dossier (pinned partial facts visible to you or your Warband!) */}
-                {tilePinnedIntel.length > 0 && (
+                {/* Unified Verified Scout Intel Card (deduplicates pinned intel + recent scout history) */}
+                {unifiedScoutIntel.length > 0 && (
                   <div className="zk-dossier-card">
                     <div className="zk-dossier-title font-display">
-                      <img src={FX_ZK_SHIELD} alt="ZK Intel" className="badge-sprite" />
-                      <span>Verified ZK Scout Dossier</span>
+                      <img src={FX_ZK_SHIELD} alt="Scout Intel" className="badge-sprite" />
+                      <span>Verified Scout Intel</span>
                       <span className="badge" style={{ marginLeft: 'auto', background: '#065f46', color: '#a7f3d0', fontSize: 9, padding: '0 6px' }}>
-                        {tilePinnedIntel.length} PINNED
+                        {unifiedScoutIntel.length}
                       </span>
                     </div>
                     <div className="zk-dossier-list">
-                      {tilePinnedIntel.map((intel) => {
-                        const fromAlly = intel.scoutedBy !== myAddress;
-                        const shortFact =
-                          intel.queryType === 4
-                            ? intel.meetsThreshold
-                              ? 'Hidden Trap ARMED'
-                              : 'No Trap Armed'
-                            : `${SCOUT_LABELS[intel.queryType]} ${intel.threshold}`;
+                      {unifiedScoutIntel.map((row) => {
+                        const isPending = row.status === 'pending';
+                        const isTimedOut = row.status === 'timed_out';
+                        const isYes = row.status === 'verified' && Boolean(row.meetsThreshold);
                         return (
-                          <div key={intel.id} className={`zk-dossier-pill ${intel.meetsThreshold ? 'yes' : 'no'}`}>
+                          <div
+                            key={row.id}
+                            className={`zk-dossier-pill ${isPending || isTimedOut ? '' : isYes ? 'yes' : 'no'}`}
+                            style={
+                              isPending
+                                ? { background: 'rgba(133, 77, 14, 0.35)', borderColor: 'rgba(250, 204, 21, 0.45)', color: '#fef08a' }
+                                : isTimedOut
+                                  ? { background: 'rgba(51, 65, 85, 0.45)', borderColor: 'rgba(148, 163, 184, 0.35)', color: '#cbd5e1' }
+                                  : undefined
+                            }
+                          >
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                              <CheckCircle2
-                                size={12}
-                                color={intel.meetsThreshold ? '#6ee7b7' : '#fda4af'}
-                                style={{ flexShrink: 0 }}
-                              />
+                              {isPending ? (
+                                <Timer size={12} color="#fde047" style={{ flexShrink: 0 }} />
+                              ) : isTimedOut ? (
+                                <AlertTriangle size={12} color="#94a3b8" style={{ flexShrink: 0 }} />
+                              ) : (
+                                <CheckCircle2
+                                  size={12}
+                                  color={isYes ? '#6ee7b7' : '#fda4af'}
+                                  style={{ flexShrink: 0 }}
+                                />
+                              )}
                               <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {shortFact}
+                                {row.label}
                               </span>
                             </div>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                              <span className="mono" style={{ fontSize: 9, opacity: 0.78 }}>
-                                {fromAlly ? 'ALLY' : 'YOU'}
-                              </span>
+                              {row.sourceLabel && (
+                                <span className="mono" style={{ fontSize: 9, opacity: 0.78 }}>
+                                  {row.sourceLabel}
+                                </span>
+                              )}
                               <span
                                 className="badge"
                                 style={{
                                   fontSize: 9,
                                   padding: '0 5px',
-                                  background: intel.meetsThreshold ? '#047857' : '#9f1239',
+                                  background: isPending
+                                    ? '#854d0e'
+                                    : isTimedOut
+                                      ? '#475569'
+                                      : isYes
+                                        ? '#047857'
+                                        : '#9f1239',
                                   color: '#fff',
                                 }}
                               >
-                                {intel.meetsThreshold ? 'YES' : 'NO'}
+                                {isPending ? (
+                                  'PENDING'
+                                ) : isTimedOut ? (
+                                  'TIMEOUT'
+                                ) : isYes ? (
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                                    <Check size={9} strokeWidth={3} /> YES
+                                  </span>
+                                ) : (
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                                    <X size={9} strokeWidth={3} /> NO
+                                  </span>
+                                )}
                               </span>
                             </span>
                           </div>
@@ -1896,11 +2046,34 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   </div>
                 )}
 
-                {selectedTile.garrisonCommitment && (
-                  <div className="mono" style={{ fontSize: 10.5, color: '#94a3b8', wordBreak: 'break-all' }}>
-                    Poseidon(6): {selectedTile.garrisonCommitment.slice(0, 26)}…
-                  </div>
-                )}
+                {/* 1-Tap Scout Presets */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {(
+                    [
+                      { label: 'Trap Armed?', queryType: 4 as ScoutQueryType, threshold: 1 },
+                      { label: 'Heavy Guard?', queryType: 0 as ScoutQueryType, threshold: 5 },
+                      { label: 'Stabnibs?', queryType: 3 as ScoutQueryType, threshold: 3 },
+                    ]
+                  ).map((preset) => {
+                    const active =
+                      scoutType === preset.queryType &&
+                      (preset.queryType === 4 || scoutThreshold === preset.threshold);
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        className={`btn-chunky btn-sm ${active ? 'btn-sky' : 'btn-slate'}`}
+                        style={{ padding: '2px 7px', fontSize: 10, borderRadius: 99 }}
+                        onClick={() => {
+                          setScoutType(preset.queryType);
+                          setScoutThreshold(preset.threshold);
+                        }}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 74px', gap: 6 }}>
                   <select
@@ -1943,9 +2116,9 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       )
                     }
                   >
-                    <Eye size={13} /> Send ZK Scout (8g)
+                    <Eye size={13} /> Send ZK Scout (5g)
                   </button>
-                  {hasStronghold && (
+                  {hasStronghold && !showQuickRivalSiegeCard && (
                     <button
                       className="btn-chunky btn-orange btn-sm"
                       style={{ flex: 1 }}
@@ -1956,54 +2129,6 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     </button>
                   )}
                 </div>
-
-                {tileScoutHistory.length > 0 && (
-                  <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: '#b8b0d8' }}>Recent ZK Scout Intel</div>
-                    {tileScoutHistory.map((sc) => (
-                      <div
-                        key={sc.id}
-                        style={{
-                          fontSize: 11.5,
-                          padding: '6px 8px',
-                          borderRadius: 9,
-                          background: 'rgba(12,9,28,0.7)',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                        }}
-                      >
-                        <span>
-                          {SCOUT_LABELS[sc.queryType]} {sc.queryType === 4 ? '' : sc.threshold}
-                        </span>
-                        <span
-                          className="badge"
-                          style={{
-                            background:
-                              sc.status === 'pending'
-                                ? '#854d0e'
-                                : sc.meetsThreshold
-                                  ? '#0f766e'
-                                  : '#9f1239',
-                            color: '#fff',
-                          }}
-                        >
-                          {sc.status === 'pending' ? (
-                            'PENDING'
-                          ) : sc.meetsThreshold ? (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                              <Check size={10} strokeWidth={3} /> YES ZK
-                            </span>
-                          ) : (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                              <X size={10} strokeWidth={3} /> NO ZK
-                            </span>
-                          )}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
 
@@ -2021,10 +2146,10 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   </button>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'garrison' ? 'btn-purple' : 'btn-slate'}`}
-                    style={{ padding: '4px 5px', fontSize: 10.5, gap: 3 }}
+                    style={{ padding: '4px 5px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
                     onClick={() => setOwnedSection('garrison')}
                   >
-                    <img src={FX_ZK_SHIELD} alt="ZK" className="badge-sprite" style={{ width: 12, height: 12 }} /> ZK Veil
+                    <img src={FX_ZK_SHIELD} alt="Secret Defense" className="badge-sprite" style={{ width: 12, height: 12 }} /> Secret Defense
                   </button>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'march' ? 'btn-orange' : 'btn-slate'}`}
@@ -2051,11 +2176,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         </div>
                         <button
                           className="btn-chunky btn-gold btn-sm"
-                          style={{ padding: '3px 8px', fontSize: 10.5, flexShrink: 0 }}
+                          style={{ padding: '3px 8px', fontSize: 10.5, flexShrink: 0, whiteSpace: 'nowrap' }}
                           disabled={busy}
                           onClick={() => onHarvest(selectedTile.q, selectedTile.r)}
+                          title={
+                            selectedTileAccruedGold >= 1
+                              ? `Harvest ~${selectedTileAccruedGold}g accrued on this hex`
+                              : 'Harvest accrued gold from this hex'
+                          }
                         >
-                          <Coins size={11} /> Harvest
+                          <Coins size={11} /> {selectedTileAccruedGold >= 1 ? `Harvest +${selectedTileAccruedGold}g` : 'Harvest'}
                         </button>
                       </div>
                       {(() => {
@@ -2086,14 +2216,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 onStartTargeting(selectedTile.q, selectedTile.r);
                               }}
                             >
-                              <Crosshair size={11} /> {hasUnsealed ? 'Send Army' : 'Expand / Send Army'}
+                              <Crosshair size={11} /> {hasUnsealed ? 'Launch March' : 'Expand / Launch March'}
                             </button>
                             {hasUnsealed && (
                               <button
                                 type="button"
                                 className="btn-chunky btn-purple btn-sm"
                                 style={{ width: '100%', padding: '4px 6px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
-                                title={`Seal ${unsealedCount} unassigned critter${unsealedCount === 1 ? '' : 's'} into ZK Veil`}
+                                title="Hides exact troop counts, arms your trap, and forces rivals to pay 5g to scout — your units can still march anytime!"
                                 disabled={busy}
                                 onClick={() => {
                                   const fullSquad = buildSmartSquad(selectedTile.reserveUnits, 1.0);
@@ -2106,7 +2236,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                   );
                                 }}
                               >
-                                <Shield size={11} /> Seal {unsealedCount} ZK
+                                <Shield size={11} /> Hide {unsealedCount} + Trap
                               </button>
                             )}
                           </div>
@@ -2365,13 +2495,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   </>
                 )}
 
-                {/* --- SUB-TAB 2: ZK HIDDEN GARRISON & TRAP EDITOR --- */}
+                {/* --- SUB-TAB 2: SECRET DEFENSE & TRAP EDITOR --- */}
                 {ownedSection === 'garrison' && (
                   <div className="game-card" style={{ padding: '9px 10px', display: 'flex', flexDirection: 'column', gap: 7 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                       <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#d8b4fe', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        <img src={FX_ZK_SHIELD} alt="ZK Shield" className="pixel-art" style={{ width: 20, height: 20 }} />
-                        ZK Garrison &amp; Trap
+                        <img src={FX_ZK_SHIELD} alt="Secret Defense Shield" className="pixel-art" style={{ width: 20, height: 20 }} />
+                        Secret Defense &amp; Trap
                       </span>
                       <span
                         className="badge"
@@ -2387,7 +2517,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     </div>
 
                     <p style={{ fontSize: 11, color: '#b8b0d8', lineHeight: 1.35 }}>
-                      Counts &amp; trap stay <b>secret locally</b> — only Poseidon(6) &amp; Threat Tier go on-chain via Groth16.
+                      Hides exact squad counts &amp; arms your trap — rivals only see Threat Tier until impact!
                     </p>
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -2533,26 +2663,26 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         )
                       }
                     >
-                      <Shield size={14} /> Seal ZK Garrison (Groth16)
+                      <Shield size={14} /> Seal Secret Defense
                     </button>
 
                     {savedWitness && (
                       <div style={{ fontSize: 10.5, color: '#5eead4', display: 'flex', alignItems: 'center', gap: 5 }}>
-                        <CheckCircle2 size={12} style={{ flexShrink: 0 }} /> Local witness saved for auto-scout &amp; defense.
+                        <CheckCircle2 size={12} style={{ flexShrink: 0 }} /> Defense saved privately on your device for auto-scouting &amp; battle.
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* --- SUB-TAB 3: LAUNCH STEALTH MARCH (ZK TARGET CONCEALMENT) --- */}
+                {/* --- SUB-TAB 3: LAUNCH STEALTH MARCH (HIDDEN DESTINATION) --- */}
                 {ownedSection === 'march' && (
                   <div className="game-card" style={{ padding: '9px 10px', display: 'flex', flexDirection: 'column', gap: 7 }}>
                     <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fdba74', display: 'flex', alignItems: 'center', gap: 5 }}>
                       <Swords size={13} />
-                      Launch ZK Stealth March
+                      Launch Stealth March
                     </div>
                     <p style={{ fontSize: 11, color: '#b8b0d8', lineHeight: 1.35 }}>
-                      Target stays <b>hidden</b> behind a Poseidon(7) Groth16 proof until impact (range ≤ 4).
+                      Rivals see shadows leave your Keep — never your destination until arrival! (range ≤ 4)
                     </p>
 
                     {/* Target Picker Box */}

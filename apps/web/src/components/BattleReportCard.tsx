@@ -3,6 +3,7 @@ import { UNIT_SPECS, type UnitKey } from '@hex-and-dagger/game-core';
 import { Coins, Eye, MapPin, Radio, ShieldAlert, Sparkles, Trophy, X } from 'lucide-react';
 import type { BattleReportPayload } from '../lib/api';
 import {
+  BADGE_WARBAND,
   FX_SWORDS,
   LOOT_CHEST_SPRITE,
   TRAP_ICONS,
@@ -11,6 +12,8 @@ import {
 
 interface BattleReportCardProps {
   report: BattleReportPayload;
+  myAddress?: string | null;
+  myCallsign?: string | null;
   onClose: () => void;
   onFocusTile: (q: number, r: number) => void;
   leftCollapsed?: boolean;
@@ -36,6 +39,8 @@ function resolveTrapIcon(trapTriggered?: string | null): string | null {
 
 export const BattleReportCard: React.FC<BattleReportCardProps> = ({
   report,
+  myAddress = null,
+  myCallsign = null,
   onClose,
   onFocusTile,
   leftCollapsed = false,
@@ -60,13 +65,54 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
       : null;
   const isHighCrit = (report.critMultiplierBps ?? 10000) >= 10500;
 
-  const outcomeTitle = report.riftClaimed
-    ? 'RIFT CLAIMED!'
-    : report.attackerWins
-      ? 'ATTACKER VICTORY!'
-      : 'DEFENDER HELD!';
+  const repWithAddrs = report as BattleReportPayload & {
+    attackerAddress?: string;
+    defenderAddress?: string;
+  };
+  const isMeAttacker = Boolean(
+    (myAddress && repWithAddrs.attackerAddress === myAddress) ||
+      (myCallsign && report.attackerName === myCallsign),
+  );
+  const isMeDefender = Boolean(
+    (myAddress && repWithAddrs.defenderAddress === myAddress) ||
+      (myCallsign && report.defenderName === myCallsign),
+  );
+  const isParticipant = isMeAttacker || isMeDefender;
+  const viewerWon = isMeAttacker ? report.attackerWins : isMeDefender ? !report.attackerWins : null;
 
-  const accentColor = report.attackerWins ? '#fde047' : '#5eead4';
+  const outcomeTitle = report.riftClaimed
+    ? isParticipant && viewerWon === false
+      ? 'DEFEAT!'
+      : 'RIFT CLAIMED!'
+    : isParticipant
+      ? viewerWon
+        ? 'VICTORY!'
+        : 'DEFEAT!'
+      : report.attackerWins
+        ? 'ATTACKER VICTORY!'
+        : 'DEFENDER HELD!';
+
+  const accentColor = isParticipant
+    ? viewerWon
+      ? '#fde047'
+      : '#fb7185'
+    : report.attackerWins
+      ? '#fde047'
+      : '#5eead4';
+
+  const hasModifiers = Boolean(
+    report.warbandRally ||
+      report.trapTriggered ||
+      report.scoutedIntelAdvantage ||
+      critMult ||
+      report.defenderRouted,
+  );
+  const hasRewards = Boolean(
+    report.deedTransferred ||
+      (report.rewardGold ?? 0) > 0 ||
+      (report.essenceSiphoned ?? 0) > 0 ||
+      (report.rewardEssence ?? 0) > 0,
+  );
 
   return (
     <div
@@ -78,7 +124,13 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
         className="game-panel battle-report-card"
         style={{
           borderColor: accentColor,
-          boxShadow: `0 6px 0 var(--ink-border), 0 0 24px ${report.attackerWins ? 'rgba(253, 224, 71, 0.28)' : 'rgba(45, 212, 191, 0.28)'}`,
+          boxShadow: `0 6px 0 var(--ink-border), 0 0 24px ${
+            isParticipant && !viewerWon
+              ? 'rgba(251, 113, 133, 0.28)'
+              : report.attackerWins
+                ? 'rgba(253, 224, 71, 0.28)'
+                : 'rgba(45, 212, 191, 0.28)'
+          }`,
         }}
       >
         {/* Header */}
@@ -110,7 +162,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                 {report.isRift && report.riftName ? (
                   <span style={{ color: '#f9a8d4', fontWeight: 700 }}>{report.riftName}</span>
                 ) : (
-                  <span>Tactical Clash</span>
+                  <span>{isParticipant ? (isMeAttacker ? 'Your Attack' : 'Your Defense') : 'Tactical Clash'}</span>
                 )}
                 <button
                   className="badge"
@@ -235,99 +287,146 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
           </div>
         </div>
 
-        {/* Trap, drand Crit Roll, and Loot Badges */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 8 }}>
-          {critMult && (
+        {/* Compact Modifiers Strip: Why the Battle Went This Way */}
+        {hasModifiers && (
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 5,
+              marginTop: 8,
+              padding: '5px 7px',
+              borderRadius: 8,
+              background: 'rgba(12, 9, 28, 0.58)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
             <span
-              className="badge"
               style={{
-                background: isHighCrit ? 'rgba(250, 204, 21, 0.22)' : 'rgba(56, 189, 248, 0.16)',
-                color: isHighCrit ? '#fde047' : '#7dd3fc',
-                borderColor: isHighCrit ? '#fbbf24' : '#38bdf8',
-                fontSize: 10.5,
+                fontSize: 9,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.04em',
+                color: '#94a3b8',
+                marginRight: 2,
               }}
             >
-              <Radio size={10} /> {critMult}× {report.drandRound ? `· drand #${report.drandRound}` : 'drand roll'}
+              Modifiers
             </span>
-          )}
 
-          {report.trapTriggered && (
-            <span
-              className="badge"
-              style={{
-                background: 'rgba(236, 72, 153, 0.25)',
-                color: '#fbcfe8',
-                borderColor: '#f472b6',
-                fontSize: 10.5,
-              }}
-            >
-              {trapIcon && (
-                <img src={trapIcon} alt="Trap" className="pixel-art" style={{ width: 14, height: 14 }} />
-              )}
-              {report.trapTriggered}
-            </span>
-          )}
+            {report.warbandRally && (
+              <span
+                className="badge"
+                style={{
+                  background: 'rgba(6, 182, 212, 0.24)',
+                  color: '#a5f3fc',
+                  borderColor: '#22d3ee',
+                  fontSize: 10,
+                }}
+              >
+                <img src={BADGE_WARBAND} alt="Warband Rally" className="pixel-art" style={{ width: 13, height: 13 }} />
+                Warband Rally +20%
+              </span>
+            )}
 
-          {report.defenderRouted && (
-            <span
-              className="badge"
-              style={{
-                background: 'rgba(251, 113, 133, 0.2)',
-                color: '#fecdd3',
-                borderColor: '#fb7185',
-                fontSize: 10.5,
-              }}
-            >
-              <ShieldAlert size={10} /> Defender Routed
-            </span>
-          )}
+            {report.scoutedIntelAdvantage && (
+              <span
+                className="badge"
+                style={{
+                  background: 'rgba(13, 148, 136, 0.25)',
+                  color: '#5eead4',
+                  borderColor: '#2dd4bf',
+                  fontSize: 10,
+                }}
+              >
+                <Eye size={10} /> Scout Intel +10%
+              </span>
+            )}
 
-          {report.deedTransferred && (
-            <span className="badge" style={{ background: '#0f766e', color: '#99f6e4', fontSize: 10.5 }}>
-              <Trophy size={10} /> Deed Captured!
-            </span>
-          )}
+            {report.trapTriggered && (
+              <span
+                className="badge"
+                style={{
+                  background: 'rgba(236, 72, 153, 0.25)',
+                  color: '#fbcfe8',
+                  borderColor: '#f472b6',
+                  fontSize: 10,
+                }}
+              >
+                {trapIcon && (
+                  <img src={trapIcon} alt="Trap" className="pixel-art" style={{ width: 13, height: 13 }} />
+                )}
+                {report.trapTriggered}
+              </span>
+            )}
 
-          {(report.rewardGold ?? 0) > 0 && (
-            <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 10.5 }}>
-              <Coins size={10} /> +{Math.round(report.rewardGold!)}g
-            </span>
-          )}
+            {critMult && (
+              <span
+                className="badge"
+                style={{
+                  background: isHighCrit ? 'rgba(250, 204, 21, 0.22)' : 'rgba(56, 189, 248, 0.16)',
+                  color: isHighCrit ? '#fde047' : '#7dd3fc',
+                  borderColor: isHighCrit ? '#fbbf24' : '#38bdf8',
+                  fontSize: 10,
+                }}
+              >
+                <Radio size={10} /> Crit {critMult}× {report.drandRound ? `· #${report.drandRound}` : ''}
+              </span>
+            )}
 
-          {report.scoutedIntelAdvantage && (
-            <span
-              className="badge"
-              style={{
-                background: 'rgba(13, 148, 136, 0.25)',
-                color: '#5eead4',
-                borderColor: '#2dd4bf',
-                fontSize: 10.5,
-              }}
-            >
-              <Eye size={10} /> Intel +10% ATK
-            </span>
-          )}
+            {report.defenderRouted && (
+              <span
+                className="badge"
+                style={{
+                  background: 'rgba(251, 113, 133, 0.2)',
+                  color: '#fecdd3',
+                  borderColor: '#fb7185',
+                  fontSize: 10,
+                }}
+              >
+                <ShieldAlert size={10} /> Defender Routed
+              </span>
+            )}
+          </div>
+        )}
 
-          {(report.essenceSiphoned ?? 0) > 0 && (
-            <span
-              className="badge"
-              style={{
-                background: 'rgba(192, 38, 211, 0.26)',
-                color: '#f5d0fe',
-                borderColor: '#e879f9',
-                fontSize: 10.5,
-              }}
-            >
-              <Sparkles size={10} /> +{Math.round(report.essenceSiphoned!)}E Siphoned
-            </span>
-          )}
+        {/* Spoils & Loot Badges */}
+        {hasRewards && (
+          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 6 }}>
+            {report.deedTransferred && (
+              <span className="badge" style={{ background: '#0f766e', color: '#99f6e4', fontSize: 10.5 }}>
+                <Trophy size={10} /> Deed Captured!
+              </span>
+            )}
 
-          {(report.rewardEssence ?? 0) > 0 && (
-            <span className="badge" style={{ background: '#701a75', color: '#f5d0fe', fontSize: 10.5 }}>
-              <Sparkles size={10} /> +{Math.round(report.rewardEssence!)} Ess
-            </span>
-          )}
-        </div>
+            {(report.rewardGold ?? 0) > 0 && (
+              <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 10.5 }}>
+                <Coins size={10} /> +{Math.round(report.rewardGold!)}g
+              </span>
+            )}
+
+            {(report.essenceSiphoned ?? 0) > 0 && (
+              <span
+                className="badge"
+                style={{
+                  background: 'rgba(192, 38, 211, 0.26)',
+                  color: '#f5d0fe',
+                  borderColor: '#e879f9',
+                  fontSize: 10.5,
+                }}
+              >
+                <Sparkles size={10} /> +{Math.round(report.essenceSiphoned!)}E Siphoned
+              </span>
+            )}
+
+            {(report.rewardEssence ?? 0) > 0 && (
+              <span className="badge" style={{ background: '#701a75', color: '#f5d0fe', fontSize: 10.5 }}>
+                <Sparkles size={10} /> +{Math.round(report.rewardEssence!)}E
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
