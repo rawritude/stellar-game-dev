@@ -261,7 +261,11 @@ export function createMechanicalRift(params: {
 
   const riftSeed = realmSeedHex(pulse.randomness, realmId, seasonNumber, `:rift:${seedCounter}`);
   const tierRoll = deterministicByte(riftSeed, 3) % 100;
-  const tier: RiftTier = params.tierOverride ?? rollRiftTier(tierRoll, riftTierBias);
+  const activeTier1Count = rifts.filter((rf) => rf.status !== 'collapsed' && rf.tier === 1).length;
+  const minTier1Target = gridSize >= 24 ? 2 : 1;
+  const tier: RiftTier =
+    params.tierOverride ??
+    (activeTier1Count < minTier1Target ? 1 : rollRiftTier(tierRoll, riftTierBias));
 
   const chosenTile = selectRiftSpawnTile({
     tiles,

@@ -1030,7 +1030,16 @@ export class WorldEngine {
     const safeOffset = Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0);
     const needle = search.trim().toLowerCase();
     const base = this.getSnapshot();
-    const all = Object.values(base.lords);
+    const tilesByLord = new Map<string, number>();
+    for (const tile of this.tiles) {
+      if (tile.owner) {
+        tilesByLord.set(tile.owner, (tilesByLord.get(tile.owner) ?? 0) + 1);
+      }
+    }
+    const all = Object.values(base.lords).map((l) => ({
+      ...l,
+      tiles: tilesByLord.get(l.address) ?? 0,
+    }));
     const filtered = needle
       ? all.filter(
           (l) =>
@@ -1851,9 +1860,15 @@ export class WorldEngine {
     const key = coordKey(tile.q, tile.r);
     const viewerOpts = body.sparse ? { sparse: true } : undefined;
 
+    const hiddenRifts = this.rifts.filter((rf) => {
+      if (rf.status === 'collapsed') return false;
+      const rk = coordKey(rf.q, rf.r);
+      return rk !== key && !exploredSet.has(rk) && !activeVision.has(rk);
+    });
+
     if (exploredSet.has(key)) {
       this.lastExploreAt.set(lord.address, now);
-      const riftEcho = computeRiftEchoHint(tile.q, tile.r, this.rifts);
+      const riftEcho = computeRiftEchoHint(tile.q, tile.r, hiddenRifts);
       return {
         ok: true,
         alreadyExplored: true,
@@ -1930,7 +1945,7 @@ export class WorldEngine {
     const neutralUnits = tile.owner === null ? totalSquadUnits(tile.neutralGuards) : 0;
     const bonusGold = hasRift ? 6 : 3;
     lord.gold += bonusGold;
-    const riftEcho = computeRiftEchoHint(tile.q, tile.r, this.rifts);
+    const riftEcho = computeRiftEchoHint(tile.q, tile.r, hiddenRifts);
 
     this.emit(
       'tile_explored',
@@ -2231,14 +2246,15 @@ export class WorldEngine {
     }
     this.notify();
 
+    const snap = this.getSnapshot();
     return {
       ok: true,
       totalGold,
       totalEssence,
       upkeepDeducted,
       tilesHarvested,
-      lord,
-      snapshot: this.getSnapshot(),
+      lord: snap.lords[lord.address] ?? lord,
+      snapshot: snap,
     };
   }
 
