@@ -8,11 +8,12 @@ import {
   type TrapType,
   type UnitKey,
 } from '@hex-and-dagger/game-core';
-import { BookOpen, Coins, Compass, Crown, Flag, Footprints, Keyboard, MapPin, Radio, Share2, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
+import { BookOpen, Coins, Compass, Crown, Flag, Footprints, Keyboard, MapPin, Play, Radio, Share2, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
 import { FX_ZK_SHIELD, TRAP_ICONS, UNIT_PORTRAITS } from '../lib/sprites';
 
 interface FieldGuideModalProps {
   onClose: () => void;
+  onStartTutorial?: () => void;
 }
 
 const UNIT_ORDER: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
@@ -33,7 +34,7 @@ const STACK = [
   { badge: 'CAP-74/75', color: '#e9d5ff', bg: '#6b21a8', desc: 'Protocol 25 BN254 Groth16 + Poseidon ZK fog-of-war' },
 ];
 
-export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose }) => {
+export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onStartTutorial }) => {
   return (
     <div
       className="modal-backdrop"
@@ -55,15 +56,30 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose }) => 
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            className="btn-chunky btn-slate btn-sm"
-            style={{ padding: '5px 7px' }}
-            onClick={onClose}
-            aria-label="Close Field Guide"
-          >
-            <X size={15} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            {onStartTutorial && (
+              <button
+                type="button"
+                className="btn-chunky btn-mint btn-sm"
+                onClick={() => {
+                  onClose();
+                  onStartTutorial();
+                }}
+              >
+                <Play size={13} />
+                <span>Interactive Tutorial</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-chunky btn-slate btn-sm"
+              style={{ padding: '5px 7px' }}
+              onClick={onClose}
+              aria-label="Close Field Guide"
+            >
+              <X size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="field-guide-body">

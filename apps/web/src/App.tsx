@@ -32,6 +32,11 @@ import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { TileDrawer } from './components/TileDrawer';
 import { BattleReportCard } from './components/BattleReportCard';
 import { FieldGuideModal } from './components/FieldGuideModal';
+import {
+  TUTORIAL_STEPS,
+  TutorialCoach,
+  type TutorialStepId,
+} from './components/TutorialCoach';
 import { ZkProvingToast, type ToastItem } from './components/ZkProvingToast';
 import {
   connectRealmSocket,
@@ -97,7 +102,56 @@ async function computeLocalScanHash(q: number, r: number, realmId: number): Prom
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
 const ON_CHAIN_MODE_KEY = 'hex_dagger_onchain_mode';
+const TUTORIAL_STORAGE_KEY = 'hex_dagger_tutorial_v1';
 const MAX_CHRONICLE_ENTRIES = 15;
+
+interface TutorialState {
+  enabled: boolean;
+  dismissed: boolean;
+  minimized: boolean;
+  completedSteps: TutorialStepId[];
+  activeStep: TutorialStepId;
+}
+
+const DEFAULT_TUTORIAL_STATE: TutorialState = {
+  enabled: true,
+  dismissed: false,
+  minimized: false,
+  completedSteps: [],
+  activeStep: 'drop_keep',
+};
+
+const VALID_TUTORIAL_STEPS = new Set<TutorialStepId>(TUTORIAL_STEPS.map((s) => s.id));
+
+function loadTutorialState(): TutorialState {
+  try {
+    const raw = localStorage.getItem(TUTORIAL_STORAGE_KEY);
+    if (!raw) return DEFAULT_TUTORIAL_STATE;
+    const parsed = JSON.parse(raw) as Partial<TutorialState>;
+    const completedSteps = Array.isArray(parsed.completedSteps)
+      ? Array.from(
+          new Set(
+            parsed.completedSteps.filter((s): s is TutorialStepId =>
+              VALID_TUTORIAL_STEPS.has(s as TutorialStepId),
+            ),
+          ),
+        )
+      : [];
+    const activeStep =
+      typeof parsed.activeStep === 'string' && VALID_TUTORIAL_STEPS.has(parsed.activeStep as TutorialStepId)
+        ? (parsed.activeStep as TutorialStepId)
+        : TUTORIAL_STEPS.find((s) => !completedSteps.includes(s.id))?.id ?? 'hunt_rift';
+    return {
+      enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
+      dismissed: typeof parsed.dismissed === 'boolean' ? parsed.dismissed : false,
+      minimized: typeof parsed.minimized === 'boolean' ? parsed.minimized : false,
+      completedSteps,
+      activeStep,
+    };
+  } catch {
+    return DEFAULT_TUTORIAL_STATE;
+  }
+}
 
 function chronicleStorageKey(realmId: number): string {
   return `hex_dagger_chronicle_v1_r${realmId}`;
@@ -258,6 +312,45 @@ export function App() {
   const [activeBattleReport, setActiveBattleReport] = useState<BattleReportPayload | null>(null);
   const [showFieldGuide, setShowFieldGuide] = useState(false);
   const [dismissedWinnerKey, setDismissedWinnerKey] = useState<string | null>(null);
+
+  // Interactive 6-step Play-By-Doing Tutorial state (persisted in localStorage)
+  const [tutorial, setTutorial] = useState<TutorialState>(() => loadTutorialState());
+  const [requestedDrawerTab, setRequestedDrawerTab] = useState<{
+    tab: 'recruit' | 'zk' | 'march';
+    nonce: number;
+  } | null>(null);
+  const drawerTabNonceRef = useRef(1);
+  const manualTutorialStartRef = useRef(false);
+  const tutorialRef = useRef(tutorial);
+  tutorialRef.current = tutorial;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(TUTORIAL_STORAGE_KEY, JSON.stringify(tutorial));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [tutorial]);
+
+  const completeTutorialStep = useCallback((step: TutorialStepId) => {
+    const cur = tutorialRef.current;
+    if (cur.completedSteps.includes(step)) return;
+    if (cur.enabled && !cur.dismissed) {
+      sound.play('claim');
+    }
+    setTutorial((prev) => {
+      if (prev.completedSteps.includes(step)) return prev;
+      const nextCompleted = [...prev.completedSteps, step];
+      const nextIncomplete = TUTORIAL_STEPS.find((s) => !nextCompleted.includes(s.id));
+      const nextActive =
+        prev.activeStep === step && nextIncomplete ? nextIncomplete.id : prev.activeStep;
+      return {
+        ...prev,
+        completedSteps: nextCompleted,
+        activeStep: nextActive,
+      };
+    });
+  }, []);
 
   // Stealth march targeting state
   const [targetingFrom, setTargetingFrom] = useState<{ q: number; r: number } | null>(null);
@@ -1219,6 +1312,7 @@ export function App() {
             showRiftEcho(res.riftEcho, q, r);
           }
         }
+        completeTutorialStep('scan_mist');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Could not scan hex';
         const isEnergyError = /scan energy|recharging|429/i.test(msg);
@@ -1252,7 +1346,7 @@ export function App() {
         setScanningCoord((prev) => (prev && prev.q === q && prev.r === r ? null : prev));
       }
     },
-    [wallet, ensureWallet, pushToast, showRiftEcho],
+    [wallet, ensureWallet, pushToast, showRiftEcho, completeTutorialStep],
   );
 
   const handleUpgradeStructure = async (q: number, r: number, structure: StructureKind) => {
@@ -1264,6 +1358,7 @@ export function App() {
       else await refreshRealm();
       sound.play('upgrade');
       pushToast('success', `Upgraded ${structure} at (${q},${r})!`);
+      completeTutorialStep('recruit_build');
 
       if (onChainMode) {
         void anchorActionOnTestnet({
@@ -1290,6 +1385,7 @@ export function App() {
       else await refreshRealm();
       sound.play('recruit');
       pushToast('success', `Queued +${count} ${UNIT_SPECS[unit].name}${count === 1 ? '' : 's'} at (${q},${r})!`);
+      completeTutorialStep('recruit_build');
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Recruit failed');
@@ -1397,6 +1493,7 @@ export function App() {
       else await refreshRealm();
       sound.play('zkSeal');
       pushToast('success', `ZK Garrison sealed (Tier ${proved.threatTier}) in ${proved.provingMs}ms!`);
+      completeTutorialStep('seal_trap');
 
       if (onChainMode) {
         void anchorActionOnTestnet({
@@ -1481,6 +1578,7 @@ export function App() {
         'success',
         `Stealth March launched (${proved.squadSize} critters)! Target hidden via Groth16 (${proved.provingMs}ms).`,
       );
+      completeTutorialStep('capture_hex');
 
       if (onChainMode) {
         void anchorActionOnTestnet({
@@ -1764,6 +1862,7 @@ export function App() {
         sound.play('loot');
         pushToast('success', outcome);
       }
+      completeTutorialStep('hunt_rift');
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Rift Delve failed');
@@ -1995,12 +2094,13 @@ export function App() {
         sound.play('click');
         const label = kind === 'rally' ? 'Rally' : kind === 'rift' ? 'Rift' : 'Danger';
         pushToast('info', `${label} beacon pinged at (${q},${r})!`);
+        completeTutorialStep('hunt_rift');
       } catch (err) {
         sound.play('error');
         pushToast('error', err instanceof Error ? err.message : 'Beacon ping failed');
       }
     },
-    [ensureWallet, pushToast],
+    [ensureWallet, pushToast, completeTutorialStep],
   );
 
   const handleBroadcastLocation = useCallback(
@@ -2424,6 +2524,207 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [autoExplore, hasStronghold, wallet, snapshot?.fogMode, handleExploreTile, pushToast]);
 
+  // Explored hex count (for automatic 'scan_mist' milestone detection)
+  const exploredCount = useMemo(() => {
+    if (!snapshot || !snapshot.fogMode) return 0;
+    let count = 0;
+    for (const t of snapshot.tiles) {
+      if (t.visibility === 'visible' || t.visibility === 'explored') count += 1;
+    }
+    return count;
+  }, [snapshot]);
+
+  // Automatic live milestone detection (real play-by-doing!)
+  useEffect(() => {
+    if (!snapshot || !hasStronghold) return;
+    // Auto-dismiss for returning veterans (3+ tiles and zero tutorial progress on load)
+    if (
+      !manualTutorialStartRef.current &&
+      myTiles.length >= 3 &&
+      tutorial.completedSteps.length === 0 &&
+      !tutorial.dismissed
+    ) {
+      setTutorial((prev) => (prev.dismissed ? prev : { ...prev, dismissed: true }));
+      return;
+    }
+    if (!tutorial.completedSteps.includes('drop_keep')) {
+      completeTutorialStep('drop_keep');
+    }
+    if (myTiles.length >= 2 && !tutorial.completedSteps.includes('capture_hex')) {
+      completeTutorialStep('capture_hex');
+    }
+    if (snapshot.fogMode && exploredCount >= 17 && !tutorial.completedSteps.includes('scan_mist')) {
+      completeTutorialStep('scan_mist');
+    }
+  }, [
+    snapshot,
+    hasStronghold,
+    myTiles.length,
+    exploredCount,
+    tutorial.completedSteps,
+    tutorial.dismissed,
+    completeTutorialStep,
+  ]);
+
+  useEffect(() => {
+    if (autoExplore && hasStronghold) {
+      completeTutorialStep('scan_mist');
+    }
+  }, [autoExplore, hasStronghold, completeTutorialStep]);
+
+  useEffect(() => {
+    if (exploreMode === 'core' && hasStronghold && tutorial.enabled && !tutorial.dismissed) {
+      completeTutorialStep('hunt_rift');
+    }
+  }, [exploreMode, hasStronghold, tutorial.enabled, tutorial.dismissed, completeTutorialStep]);
+
+  const handleToggleTutorialEnabled = useCallback(() => {
+    sound.play('click');
+    setTutorial((prev) => {
+      const nextEnabled = !prev.enabled;
+      return {
+        ...prev,
+        enabled: nextEnabled,
+        dismissed: nextEnabled ? false : prev.dismissed,
+      };
+    });
+  }, []);
+
+  const handleStartTutorial = useCallback(() => {
+    sound.play('click');
+    manualTutorialStartRef.current = true;
+    setShowFieldGuide(false);
+    setTutorial((prev) => {
+      const firstIncomplete = TUTORIAL_STEPS.find((s) => !prev.completedSteps.includes(s.id));
+      if (!firstIncomplete) {
+        return {
+          ...prev,
+          enabled: true,
+          dismissed: false,
+          minimized: false,
+          completedSteps: hasStronghold ? ['drop_keep'] : [],
+          activeStep: hasStronghold ? 'scan_mist' : 'drop_keep',
+        };
+      }
+      return {
+        ...prev,
+        enabled: true,
+        dismissed: false,
+        minimized: false,
+        activeStep: firstIncomplete.id,
+      };
+    });
+  }, [hasStronghold]);
+
+  const handleDismissTutorial = useCallback(() => {
+    sound.play('click');
+    setTutorial((prev) => ({ ...prev, dismissed: true }));
+  }, []);
+
+  const handleFinishTutorial = useCallback(() => {
+    completeTutorialStep('hunt_rift');
+    sound.play('claim');
+    setTutorial((prev) => ({
+      ...prev,
+      dismissed: true,
+      completedSteps: prev.completedSteps.includes('hunt_rift')
+        ? prev.completedSteps
+        : [...prev.completedSteps, 'hunt_rift'],
+    }));
+  }, [completeTutorialStep]);
+
+  const handleTutorialAction = useCallback(
+    async (step: TutorialStepId) => {
+      sound.play('click');
+      const snap = snapshotRef.current;
+      const keep = myTiles.find((t) => t.isStronghold) ?? myTiles[0] ?? null;
+
+      if (step === 'drop_keep') {
+        await handleDropBestKeep();
+        return;
+      }
+
+      if (step === 'scan_mist') {
+        setAutoExplore(true);
+        const firstFrontier = frontierListRef.current[0];
+        if (firstFrontier) {
+          const energyInfo = scanEnergyRef.current;
+          let canScanNow = true;
+          if (energyInfo && energyInfo.energy < 1) {
+            let maxWtLv = 0;
+            for (const t of myTilesRef.current) {
+              if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
+            }
+            const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
+            const gained = Math.floor(Math.max(0, Date.now() - energyInfo.updatedAt) / regenMs);
+            canScanNow = Math.min(energyInfo.max, energyInfo.energy + gained) >= 1;
+          }
+          if (canScanNow) {
+            void handleExploreTile(firstFrontier.q, firstFrontier.r, false);
+          }
+        }
+        return;
+      }
+
+      if (step === 'capture_hex') {
+        if (!keep) return;
+        setSelectedCoord({ q: keep.q, r: keep.r });
+        setFocusRequest({ q: keep.q, r: keep.r, nonce: Date.now() });
+        setRightCollapsed(false);
+        setRequestedDrawerTab({ tab: 'march', nonce: drawerTabNonceRef.current++ });
+        setTargetingFrom({ q: keep.q, r: keep.r });
+        return;
+      }
+
+      if (step === 'recruit_build') {
+        if (!keep) return;
+        setSelectedCoord({ q: keep.q, r: keep.r });
+        setFocusRequest({ q: keep.q, r: keep.r, nonce: Date.now() });
+        setRightCollapsed(false);
+        setRequestedDrawerTab({ tab: 'recruit', nonce: drawerTabNonceRef.current++ });
+        return;
+      }
+
+      if (step === 'seal_trap') {
+        if (!keep) return;
+        setSelectedCoord({ q: keep.q, r: keep.r });
+        setFocusRequest({ q: keep.q, r: keep.r, nonce: Date.now() });
+        setRightCollapsed(false);
+        setRequestedDrawerTab({ tab: 'zk', nonce: drawerTabNonceRef.current++ });
+        return;
+      }
+
+      if (step === 'hunt_rift') {
+        const visibleRift = snap
+          ? snap.rifts.find((rf) => {
+              if (rf.status === 'collapsed') return false;
+              const tile = snap.tiles.find((t) => t.q === rf.q && t.r === rf.r);
+              return !snap.fogMode || (tile && tile.visibility !== 'unexplored');
+            }) ?? null
+          : null;
+        if (visibleRift) {
+          setSelectedCoord({ q: visibleRift.q, r: visibleRift.r });
+          setFocusRequest({ q: visibleRift.q, r: visibleRift.r, nonce: Date.now() });
+          setRightCollapsed(false);
+          pushToast('info', `Focused Rift Dungeon "${visibleRift.name}" at (${visibleRift.q},${visibleRift.r})!`);
+        } else {
+          setExploreMode('core');
+          setAutoExplore(true);
+          pushToast('info', 'Pushing Auto-Scan toward the Abyssal Core & hidden Rifts!');
+        }
+        completeTutorialStep('hunt_rift');
+      }
+    },
+    [myTiles, handleDropBestKeep, handleExploreTile, pushToast, completeTutorialStep],
+  );
+
+  const tutorialAllComplete = useMemo(
+    () => TUTORIAL_STEPS.every((s) => tutorial.completedSteps.includes(s.id)),
+    [tutorial.completedSteps],
+  );
+  const showTutorialCoach = Boolean(hasStronghold && tutorial.enabled && !tutorial.dismissed);
+  const showTutorialSpotlight = Boolean(showTutorialCoach && !tutorial.minimized && !tutorialAllComplete);
+
   // 5-stage progression hint guiding players from Keep drop all the way to Crown Victory
   const nextStepHint = useMemo(() => {
     if (!snapshot) return null;
@@ -2812,6 +3113,7 @@ export function App() {
             return (
               <button
                 type="button"
+                className={showTutorialSpotlight && tutorial.activeStep === 'hunt_rift' ? 'tutorial-spotlight-pulse' : undefined}
                 onClick={handleCycleExploreMode}
                 title={`${mMeta.desc} (Click to cycle Echo / Core / Spiral)`}
                 style={{
@@ -2936,6 +3238,39 @@ export function App() {
           rightCollapsed={rightCollapsed}
           suggestedCoord={suggestedSpawnCoord}
           onDropKeep={() => void handleDropBestKeep()}
+          tutorialEnabled={tutorial.enabled}
+          onToggleTutorial={handleToggleTutorialEnabled}
+          onOpenFieldGuide={() => {
+            sound.play('click');
+            setShowFieldGuide(true);
+          }}
+        />
+      )}
+
+      {/* Interactive 6-Step Play-By-Doing Tutorial Coach */}
+      {showTutorialCoach && !showVictoryModal && (
+        <TutorialCoach
+          activeStep={tutorial.activeStep}
+          completedSteps={tutorial.completedSteps}
+          minimized={tutorial.minimized}
+          leftCollapsed={leftCollapsed}
+          hasTopBanner={Boolean(targetingFrom)}
+          allComplete={tutorialAllComplete}
+          onSelectStep={(step) => {
+            sound.play('click');
+            setTutorial((prev) => ({ ...prev, activeStep: step }));
+          }}
+          onRunStepAction={(step) => void handleTutorialAction(step)}
+          onToggleMinimize={() => {
+            sound.play('click');
+            setTutorial((prev) => ({ ...prev, minimized: !prev.minimized }));
+          }}
+          onSkip={handleDismissTutorial}
+          onFinish={handleFinishTutorial}
+          onOpenFieldGuide={() => {
+            sound.play('click');
+            setShowFieldGuide(true);
+          }}
         />
       )}
 
@@ -3008,7 +3343,9 @@ export function App() {
           selectedCoord && frontierKeySet.has(coordKey(selectedCoord.q, selectedCoord.r)),
         )}
         scanningCoord={scanningCoord}
-        nextStepHint={nextStepHint}
+        nextStepHint={showTutorialCoach && !tutorial.minimized ? null : nextStepHint}
+        activeTutorialStep={showTutorialSpotlight ? tutorial.activeStep : null}
+        requestedTab={requestedDrawerTab}
         collapsed={rightCollapsed}
         onCollapsedChange={setRightCollapsed}
       />
@@ -3211,7 +3548,12 @@ export function App() {
       )}
 
       {/* Quick Rules & RPS Cheat-Sheet Field Guide Modal */}
-      {showFieldGuide && <FieldGuideModal onClose={() => setShowFieldGuide(false)} />}
+      {showFieldGuide && (
+        <FieldGuideModal
+          onClose={() => setShowFieldGuide(false)}
+          onStartTutorial={handleStartTutorial}
+        />
+      )}
     </div>
   );
 }

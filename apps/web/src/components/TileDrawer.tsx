@@ -76,6 +76,7 @@ import {
   UNIT_PORTRAITS,
   UNIT_SPRITES,
 } from '../lib/sprites';
+import type { TutorialStepId } from './TutorialCoach';
 
 type ExtendedSnapshotWithIntel = RealmSnapshot & {
   pinnedIntel?: PinnedZkIntel[];
@@ -120,6 +121,8 @@ interface TileDrawerProps {
   isFrontierSelected?: boolean;
   scanningCoord?: { q: number; r: number } | null;
   nextStepHint?: string | null;
+  activeTutorialStep?: TutorialStepId | null;
+  requestedTab?: { tab: 'recruit' | 'zk' | 'march'; nonce: number } | null;
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }
@@ -375,6 +378,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   isFrontierSelected = false,
   scanningCoord = null,
   nextStepHint = null,
+  activeTutorialStep = null,
+  requestedTab = null,
   collapsed: controlledCollapsed,
   onCollapsedChange,
 }) => {
@@ -452,6 +457,18 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
       setOwnedSection('march');
     }
   }, [pickedTarget, selectedTile, myAddress]);
+
+  // Controlled tab sync from interactive tutorial coach actions
+  useEffect(() => {
+    if (!requestedTab) return;
+    const mapped: 'build' | 'garrison' | 'march' =
+      requestedTab.tab === 'recruit'
+        ? 'build'
+        : requestedTab.tab === 'zk'
+          ? 'garrison'
+          : 'march';
+    setOwnedSection(mapped);
+  }, [requestedTab?.nonce]);
 
   const myTiles = useMemo(
     () => (snapshot && myAddress ? snapshot.tiles.filter((t) => t.owner === myAddress) : []),
@@ -2447,7 +2464,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <Hammer size={11} /> Recruit &amp; Build
                   </button>
                   <button
-                    className={`btn-chunky btn-sm ${ownedSection === 'garrison' ? 'btn-purple' : 'btn-slate'}`}
+                    className={`btn-chunky btn-sm ${ownedSection === 'garrison' ? 'btn-purple' : 'btn-slate'}${activeTutorialStep === 'seal_trap' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
                     style={{ padding: '4px 5px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
                     onClick={() => setOwnedSection('garrison')}
                   >
@@ -2510,7 +2527,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           >
                             <button
                               type="button"
-                              className="btn-chunky btn-orange btn-sm"
+                              className={`btn-chunky btn-orange btn-sm${activeTutorialStep === 'capture_hex' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
                               style={{ width: '100%', padding: '4px 6px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
                               disabled={busy || selectedTile.reserveUnits < 1}
                               onClick={() => {
@@ -2523,7 +2540,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             {hasUnsealed && (
                               <button
                                 type="button"
-                                className="btn-chunky btn-purple btn-sm"
+                                className={`btn-chunky btn-purple btn-sm${activeTutorialStep === 'seal_trap' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
                                 style={{ width: '100%', padding: '4px 6px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
                                 title="Hides exact troop counts, arms your trap, and forces rivals to pay 5g to scout — your units can still march anytime!"
                                 disabled={busy}
@@ -2560,7 +2577,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           return (
                             <button
                               key={st.key}
-                              className="btn-chunky btn-slate btn-sm"
+                              className={`btn-chunky btn-slate btn-sm${activeTutorialStep === 'recruit_build' && isMine && st.key === 'keep' ? ' tutorial-spotlight-pulse' : ''}`}
                               disabled={busy || maxed}
                               title={maxed ? `${st.name} MAX (${tipDesc})` : `Upgrade ${st.name} to Lv.${lv + 1} (${cost}g) · ${tipDesc}`}
                               onClick={() => onUpgradeStructure(selectedTile.q, selectedTile.r, st.key)}
@@ -2754,7 +2771,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#e9d5ff', lineHeight: 1.15 }}>
                         Recruit Monster Squads
                       </div>
-                      {UNIT_KEYS.map((key) => {
+                      {UNIT_KEYS.map((key, idx) => {
                         const u = UNIT_SPECS[key];
                         return (
                           <div
@@ -2785,7 +2802,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             </div>
                             <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
                               <button
-                                className="btn-chunky btn-lime btn-sm"
+                                className={`btn-chunky btn-lime btn-sm${activeTutorialStep === 'recruit_build' && isMine && idx === 0 ? ' tutorial-spotlight-pulse' : ''}`}
                                 style={{ padding: '3px 7px', fontSize: 10.5 }}
                                 disabled={busy}
                                 onClick={() => onRecruit(selectedTile.q, selectedTile.r, key, 1)}
@@ -2965,7 +2982,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     </div>
 
                     <button
-                      className="btn-chunky btn-purple"
+                      className={`btn-chunky btn-purple${activeTutorialStep === 'seal_trap' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
                       style={{ width: '100%', padding: '7px 12px', fontSize: 12.5 }}
                       disabled={busy || garrisonTotal > selectedTile.reserveUnits}
                       onClick={() =>
