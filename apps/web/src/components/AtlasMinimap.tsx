@@ -1,8 +1,8 @@
 import React from 'react';
 import { ChevronUp, Minus } from 'lucide-react';
-import { BIOME_META, type RealmSnapshot } from '@hex-and-dagger/game-core';
+import { BIOME_META, type RealmSnapshot, type TacticalBeacon } from '@hex-and-dagger/game-core';
 import { getTileVisibility, type FogAwareTileLike } from '../lib/fogRenderer';
-import { HEX_SIZE, axialToPixel, computeMinimapTransform } from '../lib/hexCamera';
+import { HEX_SIZE, SQRT3, axialToPixel, computeMinimapTransform } from '../lib/hexCamera';
 import { getMarchWitness } from '../lib/zkClient';
 import type { ScaledTileState } from '../lib/api';
 
@@ -121,6 +121,23 @@ export function renderAtlasMinimap({
     }
   }
 
+  // Subtle dashed violet center ring marking the high-reward Abyssal Core radius
+  const centerCoord = Math.floor(snap.gridSize / 2);
+  const midThresh = Math.max(2, Math.round(snap.gridSize * 0.18));
+  const coreCenterW = axialToPixel(centerCoord, centerCoord);
+  const coreCenterM = toMm(coreCenterW.x, coreCenterW.y);
+  const coreRadPx = Math.max(6, (midThresh - 0.5) * HEX_SIZE * SQRT3 * scale);
+  mctx.save();
+  mctx.beginPath();
+  mctx.arc(coreCenterM.x, coreCenterM.y, coreRadPx, 0, Math.PI * 2);
+  mctx.fillStyle = 'rgba(192, 132, 252, 0.08)';
+  mctx.fill();
+  mctx.setLineDash([2.5, 2.5]);
+  mctx.strokeStyle = 'rgba(192, 132, 252, 0.62)';
+  mctx.lineWidth = 1.2;
+  mctx.stroke();
+  mctx.restore();
+
   // Pulsing Home dot on the player's primary Keep!
   if (myHomeKeep) {
     const hwp = axialToPixel(myHomeKeep.q, myHomeKeep.r);
@@ -168,11 +185,47 @@ export function renderAtlasMinimap({
     mctx.restore();
   }
 
+  const nowMm = Date.now();
+
+  // Pulsing dots for visible Warband Tactical Beacons (rally=amber, rift=fuchsia, danger=rose)
+  const mmBeacons: TacticalBeacon[] = snap.beacons ?? [];
+  for (const beacon of mmBeacons) {
+    if (beacon.expiresAt <= nowMm) continue;
+    if (fogMode) {
+      const bTile = tileByCoord.get(`${beacon.q},${beacon.r}`);
+      if (bTile && getTileVisibility(bTile) === 'unexplored') continue;
+    }
+    const bwp = axialToPixel(beacon.q, beacon.r);
+    const bmp = toMm(bwp.x, bwp.y);
+    const bColor =
+      beacon.kind === 'rally'
+        ? '#fbbf24'
+        : beacon.kind === 'rift'
+          ? '#e879f9'
+          : '#fb7185';
+    const bPhase = (t * 2.2 + beacon.q * 0.37 + beacon.r * 0.53) % 1;
+    mctx.save();
+    mctx.beginPath();
+    mctx.arc(bmp.x, bmp.y, 2.2 + bPhase * (isDenseGrid ? 4.5 : 5.5), 0, Math.PI * 2);
+    mctx.strokeStyle = bColor;
+    mctx.globalAlpha = (1 - bPhase) * 0.85;
+    mctx.lineWidth = 1.2;
+    mctx.stroke();
+    mctx.globalAlpha = 1;
+    mctx.beginPath();
+    mctx.arc(bmp.x, bmp.y, isDenseGrid ? 2.1 : 2.5, 0, Math.PI * 2);
+    mctx.fillStyle = bColor;
+    mctx.fill();
+    mctx.lineWidth = 0.8;
+    mctx.strokeStyle = '#0f0a22';
+    mctx.stroke();
+    mctx.restore();
+  }
+
   // Animated dashed lines + moving squad dot for visible active marches on minimap
   mctx.save();
   mctx.setLineDash([2.5, 2]);
   mctx.lineDashOffset = -t * 10;
-  const nowMm = Date.now();
   for (const march of snap.marches) {
     if (march.status === 'resolved' || march.status === 'expired') continue;
     const lordMm = snap.lords[march.attacker];
@@ -273,6 +326,8 @@ export interface AtlasMinimapProps {
   gridSize: number;
   activeRiftCount: number;
   hiddenRiftCount?: number;
+  fogMode?: boolean;
+  exploredCount?: number;
   collapsed: boolean;
   rightCollapsed: boolean;
   canvasRef: React.MutableRefObject<HTMLCanvasElement | null>;
@@ -284,6 +339,8 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
   gridSize,
   activeRiftCount,
   hiddenRiftCount = 0,
+  fogMode = false,
+  exploredCount,
   collapsed,
   rightCollapsed,
   canvasRef,
@@ -291,11 +348,37 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
   onPanToClientPoint,
 }) => {
   const dragRef = React.useRef(false);
-  const showHiddenLabel = activeRiftCount === 0 && hiddenRiftCount > 0;
-  const riftLabel = showHiddenLabel
-    ? `${hiddenRiftCount} Hidden`
-    : `${activeRiftCount} ${activeRiftCount === 1 ? 'Rift' : 'Rifts'}`;
-  const riftColor = showHiddenLabel ? '#d8b4fe' : '#f472b6';
+  const showHiddenPill = hiddenRiftCount > 0;
+  const exploredPct =
+    fogMode && typeof exploredCount === 'number'
+      ? Math.max(0, Math.min(100, Math.round((exploredCount / Math.max(1, gridSize * gridSize)) * 100)))
+      : null;
+  const mapLabel =
+    exploredPct !== null ? `${gridSize}×${gridSize} · ${exploredPct}%` : `${gridSize}×${gridSize} Map`;
+  const headerLabel =
+    exploredPct !== null ? `${gridSize}×${gridSize} · ${exploredPct}%` : `${gridSize}×${gridSize} Atlas`;
+  const riftLabel =
+    activeRiftCount > 0
+      ? `${activeRiftCount} ${activeRiftCount === 1 ? 'Rift' : 'Rifts'}`
+      : showHiddenPill
+        ? `${hiddenRiftCount} Hidden`
+        : '0 Rifts';
+  const riftColor = activeRiftCount === 0 && showHiddenPill ? '#d8b4fe' : '#f472b6';
+
+  const hiddenBadge = showHiddenPill ? (
+    <span
+      style={{
+        color: '#d8b4fe',
+        background: 'rgba(168, 85, 247, 0.22)',
+        border: '1px solid rgba(192, 132, 252, 0.45)',
+        borderRadius: 999,
+        padding: '0 6px',
+        fontSize: 10.5,
+      }}
+    >
+      {hiddenRiftCount} Hidden
+    </span>
+  ) : null;
 
   if (collapsed) {
     return (
@@ -303,22 +386,21 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
         type="button"
         className={`minimap-pill ${rightCollapsed ? 'right-collapsed' : ''}`}
         aria-label="Expand Continent Minimap"
-        title={`Expand ${gridSize}×${gridSize} interactive minimap${showHiddenLabel ? ` (${hiddenRiftCount} Rifts hidden in fog)` : ''}`}
+        title={`Expand ${gridSize}×${gridSize} interactive minimap${exploredPct !== null ? ` (${exploredPct}% explored)` : ''}${showHiddenPill ? ` (${hiddenRiftCount} Rifts hidden in fog)` : ''}`}
         onClick={() => onToggleCollapse(false)}
       >
-        <span>{gridSize}×{gridSize} Map</span>
+        <span>{mapLabel}</span>
         <span style={{ color: 'rgba(184, 176, 216, 0.55)' }}>·</span>
-        <span
-          style={{
-            color: riftColor,
-            background: showHiddenLabel ? 'rgba(168, 85, 247, 0.22)' : undefined,
-            border: showHiddenLabel ? '1px solid rgba(192, 132, 252, 0.45)' : undefined,
-            borderRadius: showHiddenLabel ? 999 : undefined,
-            padding: showHiddenLabel ? '0 6px' : undefined,
-          }}
-        >
-          {riftLabel}
-        </span>
+        {activeRiftCount > 0 ? (
+          <>
+            <span style={{ color: riftColor }}>{riftLabel}</span>
+            {hiddenBadge}
+          </>
+        ) : showHiddenPill ? (
+          hiddenBadge
+        ) : (
+          <span style={{ color: riftColor }}>{riftLabel}</span>
+        )}
         <ChevronUp size={13} color="#fde047" />
       </button>
     );
@@ -330,9 +412,15 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
       aria-label="Continent Minimap"
     >
       <div className="minimap-header">
-        <span>{gridSize}×{gridSize} Atlas</span>
+        <span>{headerLabel}</span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-          <span style={{ color: riftColor }}>{riftLabel}</span>
+          {activeRiftCount > 0 ? (
+            <span style={{ color: riftColor }}>{riftLabel}</span>
+          ) : showHiddenPill ? (
+            hiddenBadge
+          ) : (
+            <span style={{ color: riftColor }}>{riftLabel}</span>
+          )}
           <button
             type="button"
             className="minimap-collapse-btn"

@@ -1,11 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BIOME_META,
+  SPACE_ZONE_META,
   TRAP_SPECS,
   UNIT_SPECS,
   computeThreatTier,
+  getMaxMarchRange,
+  getSpaceZone,
   hexDistance,
   totalSquadUnits,
+  type BeaconKind,
   type RealmSnapshot,
   type RiftDungeon,
   type ScoutQueryType,
@@ -30,6 +34,8 @@ import {
   Crosshair,
   Eye,
   EyeOff,
+  Flag,
+  Flame,
   Hammer,
   Loader2,
   Radar,
@@ -104,6 +110,7 @@ interface TileDrawerProps {
   onDelveRift: (riftId: string, choice: 'smash_boss' | 'sneak_vault') => Promise<void>;
   onEquipRelic: (q: number, r: number, tokenId: number) => Promise<void>;
   onExploreTile?: (q: number, r: number) => Promise<void> | void;
+  onPlaceBeacon?: (q: number, r: number, kind: BeaconKind, note?: string) => Promise<void> | void;
   onDropKeepNearby?: () => void;
   isFrontierSelected?: boolean;
   scanningCoord?: { q: number; r: number } | null;
@@ -285,6 +292,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   onDelveRift,
   onEquipRelic,
   onExploreTile,
+  onPlaceBeacon,
   onDropKeepNearby,
   isFrontierSelected = false,
   scanningCoord = null,
@@ -292,6 +300,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   collapsed: controlledCollapsed,
   onCollapsedChange,
 }) => {
+  const maxMarchRange = getMaxMarchRange(snapshot?.gridSize ?? 16);
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const collapsed = controlledCollapsed ?? internalCollapsed;
   const setCollapsed = (next: boolean) => {
@@ -484,14 +493,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     );
   }, [snapshot, selectedTile, selectedRift, isRival, myAddress, myLord?.warbandId]);
 
-  // Strongest owned origin tile within Circom stealth_march range (1 <= hexDistance <= 4) with reserve >= 2
+  // Strongest owned origin tile within Circom stealth_march range (1 <= hexDistance <= maxMarchRange) with reserve >= 2
   const strongestInRangeOrigin = useMemo(() => {
     if (!selectedTile || !myAddress || myTiles.length === 0) return null;
     const candidates = myTiles
       .filter((t) => {
         if (t.q === selectedTile.q && t.r === selectedTile.r) return false;
         const d = hexDistance(t.q, t.r, selectedTile.q, selectedTile.r);
-        return d >= 1 && d <= 4 && t.reserveUnits >= 2;
+        return d >= 1 && d <= maxMarchRange && t.reserveUnits >= 2;
       })
       .sort((a, b) => {
         if (b.reserveUnits !== a.reserveUnits) return b.reserveUnits - a.reserveUnits;
@@ -501,7 +510,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
         );
       });
     return candidates[0] ?? null;
-  }, [selectedTile, myAddress, myTiles]);
+  }, [selectedTile, myAddress, myTiles, maxMarchRange]);
 
   const packCounterInfo = useMemo(() => {
     if (!selectedTile || isFriendlyTarget) return null;
@@ -971,6 +980,38 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <span className="badge" style={{ background: '#140f2b', color: '#c4b5fd', fontSize: 10, padding: '1px 6px' }}>
                       ({selectedTile.q}, {selectedTile.r})
                     </span>
+                    {(() => {
+                      const zone = getSpaceZone(selectedTile.q, selectedTile.r, snapshot?.gridSize ?? 16);
+                      const zMeta = SPACE_ZONE_META[zone];
+                      const bonusLabel =
+                        zone === 'core'
+                          ? '+30%g · +2E/m'
+                          : zone === 'mid'
+                            ? '+15%g'
+                            : '';
+                      const bg =
+                        zone === 'core'
+                          ? 'rgba(88, 28, 135, 0.72)'
+                          : zone === 'mid'
+                            ? 'rgba(12, 74, 110, 0.72)'
+                            : 'rgba(6, 78, 59, 0.72)';
+                      return (
+                        <span
+                          className="badge"
+                          title={zMeta.desc}
+                          style={{
+                            background: bg,
+                            color: zMeta.accent,
+                            borderColor: `${zMeta.accent}88`,
+                            fontSize: 9.5,
+                            padding: '1px 6px',
+                          }}
+                        >
+                          {zMeta.name}
+                          {bonusLabel ? ` ${bonusLabel}` : ''}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div style={{ fontSize: 11, color: '#e2e8f0', marginTop: 2 }}>
                     Bonus: <b>{BIOME_META[selectedTile.biome].bonus}</b>
@@ -1136,6 +1177,93 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   </span>
                 )}
               </div>
+
+              {hasStronghold && onPlaceBeacon && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    marginTop: 4,
+                    paddingTop: 4,
+                    borderTop: '1px solid rgba(255,255,255,0.08)',
+                  }}
+                >
+                  {(() => {
+                    const isWarband = Boolean(myLord?.warbandId);
+                    const baseTip = isWarband
+                      ? 'Share a live beacon ping with your Warband (60s)'
+                      : 'Personal map pin — join a Warband to share pings with allies';
+                    const chips: Array<{
+                      kind: BeaconKind;
+                      label: string;
+                      color: string;
+                      border: string;
+                      bg: string;
+                      icon: React.ReactNode;
+                      tip: string;
+                    }> = [
+                      {
+                        kind: 'rally',
+                        label: 'Ping Rally',
+                        color: '#fde68a',
+                        border: 'rgba(251, 191, 36, 0.45)',
+                        bg: 'rgba(120, 53, 15, 0.42)',
+                        icon: <Flag size={10} color="#fbbf24" />,
+                        tip: `${baseTip}. Rally allies here for +20% Warband Rally!`,
+                      },
+                      {
+                        kind: 'rift',
+                        label: 'Ping Rift',
+                        color: '#f5d0fe',
+                        border: 'rgba(232, 121, 249, 0.45)',
+                        bg: 'rgba(112, 26, 117, 0.42)',
+                        icon: <Flame size={10} color="#e879f9" />,
+                        tip: `${baseTip}. Mark a Rift Dungeon location.`,
+                      },
+                      {
+                        kind: 'danger',
+                        label: 'Ping Danger',
+                        color: '#fecdd3',
+                        border: 'rgba(251, 113, 133, 0.45)',
+                        bg: 'rgba(136, 19, 55, 0.42)',
+                        icon: <AlertTriangle size={10} color="#fb7185" />,
+                        tip: `${baseTip}. Warn allies about enemy threats or traps.`,
+                      },
+                    ];
+                    return chips.map((chip) => (
+                      <button
+                        key={chip.kind}
+                        type="button"
+                        disabled={busy}
+                        title={chip.tip}
+                        onClick={() => void onPlaceBeacon(selectedTile.q, selectedTile.r, chip.kind)}
+                        style={{
+                          flex: 1,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 3,
+                          padding: '2px 4px',
+                          borderRadius: 6,
+                          border: `1px solid ${chip.border}`,
+                          background: chip.bg,
+                          color: chip.color,
+                          fontSize: 9.5,
+                          fontWeight: 700,
+                          lineHeight: 1.2,
+                          cursor: busy ? 'not-allowed' : 'pointer',
+                          whiteSpace: 'nowrap',
+                          opacity: busy ? 0.6 : 1,
+                        }}
+                      >
+                        {chip.icon}
+                        {chip.label}
+                      </button>
+                    ));
+                  })()}
+                </div>
+              )}
             </div>
 
             {/* === 1-CLICK QUICK ACTION: STEALTH MARCH / RAID RIFT / REINFORCE === */}
@@ -1878,7 +2006,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     disabled
                   >
                     <Compass size={13} />
-                    Need an owned Keep within 4 hexes (2+ critters)
+                    Need an owned Keep within {maxMarchRange} hexes (2+ critters)
                   </button>
                 )}
               </div>
@@ -2682,7 +2810,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       Launch Stealth March
                     </div>
                     <p style={{ fontSize: 11, color: '#b8b0d8', lineHeight: 1.35 }}>
-                      Rivals see shadows leave your Keep — never your destination until arrival! (range ≤ 4)
+                      Rivals see shadows leave your Keep — never your destination until arrival! (range ≤ {maxMarchRange})
                     </p>
 
                     {/* Target Picker Box */}
@@ -2699,7 +2827,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       }}
                     >
                       <div>
-                        <div style={{ fontSize: 10, color: '#94a3b8' }}>Target Hex (Range ≤ 4)</div>
+                        <div style={{ fontSize: 10, color: '#94a3b8' }}>Target Hex (Range ≤ {maxMarchRange})</div>
                         {pickedTarget ? (
                           <div className="font-display" style={{ fontSize: 13.5, color: '#fef08a' }}>
                             ({pickedTarget.q}, {pickedTarget.r}) •{' '}
@@ -2842,7 +2970,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             marchTotal < 1 ||
                             marchTotal > selectedTile.reserveUnits ||
                             hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) < 1 ||
-                            hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) > 4
+                            hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r) > maxMarchRange
                           }
                           onClick={() => {
                             if (!pickedTarget) return;

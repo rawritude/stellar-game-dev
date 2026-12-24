@@ -232,7 +232,10 @@ export function projectSnapshotForViewer(
   options?: ProjectFogOptions,
 ): RealmSnapshot {
   if (!viewerAddress) {
-    return snapshot;
+    return {
+      ...snapshot,
+      beacons: [],
+    };
   }
 
   const warbandMembers = getWarbandMemberSet(snapshot, viewerAddress);
@@ -386,6 +389,10 @@ export function projectSnapshotForViewer(
     return activeVision.has(key) || effectiveExplored.has(key);
   });
 
+  const projectedBeacons = (snapshot.beacons ?? []).filter(
+    (b) => b.author === viewerAddress || (viewerWarbandId !== null && b.warbandId === viewerWarbandId),
+  );
+
   const projectedEvents = filterEventsForViewer(
     snapshot.recentEvents,
     viewerAddress,
@@ -437,6 +444,7 @@ export function projectSnapshotForViewer(
     bounties: projectedBounties,
     treaties: projectedTreaties,
     ...(snapshot.pinnedIntel !== undefined ? { pinnedIntel: projectedPinnedIntel } : {}),
+    beacons: projectedBeacons,
     lords: projectedLords,
     recentEvents: projectedEvents,
   };

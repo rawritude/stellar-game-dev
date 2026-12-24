@@ -2,6 +2,7 @@ import {
   RIFT_NAMES,
   deterministicByte,
   generateBiome,
+  getSpaceZone,
   hexDistance,
   hexNeighbors,
   type Biome,
@@ -190,6 +191,10 @@ export function selectRiftSpawnTile(params: {
       if (isBorderland) {
         weight = 20;
       }
+    }
+
+    if (tier >= 2 && getSpaceZone(tile.q, tile.r, gridSize) === 'core') {
+      weight = Math.round(weight * 1.4);
     }
 
     if (hasUnderdogBias && trailingLordTiles.length > 0) {

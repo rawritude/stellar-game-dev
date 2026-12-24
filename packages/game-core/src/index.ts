@@ -413,6 +413,7 @@ export interface RealmSnapshot {
   recentEvents: GameEvent[];
   recentProofs: ProofReceipt[];
   pinnedIntel?: PinnedZkIntel[];
+  beacons?: TacticalBeacon[];
   recentOnChainTxs?: OnChainTxReceipt[];
   deployedContracts?: DeployedContractsInfo | null;
   futurenetContracts?: DeployedContractsInfo | null;
@@ -458,6 +459,62 @@ export function hexNeighbors(q: number, r: number, gridSize = 16): Array<{ q: nu
   return dirs
     .map(([dq, dr]) => ({ q: q + dq, r: r + dr }))
     .filter((c) => c.q >= 0 && c.q < gridSize && c.r >= 0 && c.r < gridSize);
+}
+
+export function getMaxMarchRange(gridSize: number): number {
+  return gridSize >= 24 ? 5 : 4;
+}
+
+export type SpaceZone = 'rim' | 'mid' | 'core';
+
+export const SPACE_ZONE_META: Record<
+  SpaceZone,
+  { name: string; goldBonusPct: number; essencePerMin: number; accent: string; desc: string }
+> = {
+  rim: {
+    name: 'Outer Rim',
+    goldBonusPct: 0,
+    essencePerMin: 0,
+    accent: '#34d399',
+    desc: 'Safe starter frontier with lighter neutral guards.',
+  },
+  mid: {
+    name: 'Borderlands',
+    goldBonusPct: 15,
+    essencePerMin: 0,
+    accent: '#38bdf8',
+    desc: 'Contested mid-ring: +15% Gold harvest yield.',
+  },
+  core: {
+    name: 'Abyssal Core',
+    goldBonusPct: 30,
+    essencePerMin: 2,
+    accent: '#c084fc',
+    desc: 'Rich center ring: +30% Gold yield & +2 Essence/min.',
+  },
+};
+
+export function getSpaceZone(q: number, r: number, gridSize: number): SpaceZone {
+  const center = Math.floor(gridSize / 2);
+  const outerThresh = Math.max(3, Math.round(gridSize * 0.36));
+  const midThresh = Math.max(2, Math.round(gridSize * 0.18));
+  const dist = hexDistance(q, r, center, center);
+  return dist < midThresh ? 'core' : dist < outerThresh ? 'mid' : 'rim';
+}
+
+export type BeaconKind = 'rally' | 'rift' | 'danger';
+
+export interface TacticalBeacon {
+  id: string;
+  q: number;
+  r: number;
+  kind: BeaconKind;
+  author: string;
+  authorCallsign: string;
+  warbandId: string | null;
+  note?: string;
+  createdAt: number;
+  expiresAt: number;
 }
 
 export function totalSquadUnits(s: Squad): number {

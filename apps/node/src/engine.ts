@@ -13,6 +13,7 @@ import {
   computeThreatTier,
   coordKey,
   deterministicByte,
+  getMaxMarchRange,
   getTileVisionRadius,
   hexDistance,
   hexNeighbors,
@@ -20,6 +21,7 @@ import {
   resolveCombat,
   totalSquadUnits,
   type BattleReport,
+  type BeaconKind,
   type Bounty,
   type CataclysmEvent,
   type CombatResult,
@@ -42,12 +44,13 @@ import {
   type StakedTreaty,
   type StealthMarch,
   type StructureKind,
+  type TacticalBeacon,
   type TileState,
   type TrapType,
   type UnitKey,
   type Warband,
 } from '@hex-and-dagger/game-core';
-import { isValidStellarAddress } from './auth.js';
+import { isValidStellarAddress, sanitizeDisplayText } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { fetchLatestDrandPulse, getCachedDrandPulse } from './drand.js';
 import {
@@ -158,6 +161,7 @@ export class WorldEngine {
   private warbands: Warband[] = [];
   private treaties: StakedTreaty[] = [];
   private bounties: Bounty[] = [];
+  private beacons: TacticalBeacon[] = [];
   private events: GameEvent[] = [];
   private proofs: ProofReceipt[] = [];
   private pinnedIntel: PinnedZkIntel[] = [];
@@ -340,7 +344,7 @@ export class WorldEngine {
   }
 
   private getMaxMarchRange(): number {
-    return this.gridSize >= 24 ? 5 : 4;
+    return getMaxMarchRange(this.gridSize);
   }
 
   private clearOwnerSpawnShield(address: string): void {
@@ -507,6 +511,7 @@ export class WorldEngine {
       tile,
       hasCrown: this.hasCrownOfShards(lordAddress, tile),
       domainLinks: this.countDomainLinks(tile),
+      gridSize: this.gridSize,
     });
   }
 
@@ -518,6 +523,7 @@ export class WorldEngine {
       domainLinks: this.countDomainLinks(tile),
       treatyBonus: this.getActiveTreatyPartnerBonus(lordAddress),
       hasCrown: this.hasCrownOfShards(lordAddress, tile),
+      gridSize: this.gridSize,
     });
   }
 
@@ -679,6 +685,7 @@ export class WorldEngine {
       treaties: this.treaties,
       bounties: this.bounties,
       pinnedIntel: this.pinnedIntel,
+      ...({ beacons: this.beacons.filter((b) => b.expiresAt > Date.now()) } as object),
       recentEvents: this.events,
       recentProofs: this.proofs,
       recentOnChainTxs: this.onChainTxs,
@@ -720,6 +727,13 @@ export class WorldEngine {
     this.warbands = Array.isArray(saved.warbands) ? clone(saved.warbands) : [];
     this.treaties = Array.isArray(saved.treaties) ? clone(saved.treaties) : [];
     this.bounties = Array.isArray(saved.bounties) ? clone(saved.bounties) : [];
+    const savedBeacons = (saved as PersistedRealmState & { beacons?: TacticalBeacon[] }).beacons;
+    const now = Date.now();
+    this.beacons = Array.isArray(savedBeacons)
+      ? clone(savedBeacons).filter(
+          (b) => b && typeof b.expiresAt === 'number' && b.expiresAt > now,
+        )
+      : [];
     this.pinnedIntel = Array.isArray(saved.pinnedIntel) ? clone(saved.pinnedIntel) : [];
     this.events = Array.isArray(saved.recentEvents) ? clone(saved.recentEvents) : [];
     this.proofs = Array.isArray(saved.recentProofs) ? clone(saved.recentProofs) : [];
@@ -828,6 +842,7 @@ export class WorldEngine {
     this.warbands = [];
     this.treaties = [];
     this.bounties = [];
+    this.beacons = [];
     this.pinnedIntel = [];
     this.proofs = [];
     this.collapseNotified.clear();
@@ -884,11 +899,19 @@ export class WorldEngine {
   }
 
   getSnapshot(): RealmSnapshot {
-    if (this.cachedBaseSnapshot && this.cachedSnapshotVersion === this.stateVersion) {
+    const now = Date.now();
+    const hasExpiredBeacon = this.beacons.some((b) => b.expiresAt <= now);
+    if (
+      this.cachedBaseSnapshot &&
+      this.cachedSnapshotVersion === this.stateVersion &&
+      !hasExpiredBeacon
+    ) {
       return this.cachedBaseSnapshot;
     }
+    if (hasExpiredBeacon) {
+      this.beacons = this.beacons.filter((b) => b.expiresAt > now);
+    }
 
-    const now = Date.now();
     const enrichedLords = computeEnrichedLords({
       lords: this.lords,
       tiles: this.tiles,
@@ -926,6 +949,7 @@ export class WorldEngine {
       recentEvents: this.events.slice(-40),
       recentProofs: this.proofs.slice(-25),
       pinnedIntel: this.pinnedIntel,
+      beacons: this.beacons.slice(),
       recentOnChainTxs: this.onChainTxs.slice(-30),
       deployedContracts: loadDeployedContracts('testnet'),
       futurenetContracts: loadDeployedContracts('futurenet'),
@@ -1393,6 +1417,10 @@ export class WorldEngine {
         (b) => b.status === 'open' || now - b.createdAt < PRUNE_RESOLVED_AGE_MS,
       );
       if (this.bounties.length !== prevBountyLen) mutated = true;
+
+      const prevBeaconLen = this.beacons.length;
+      this.beacons = this.beacons.filter((b) => b.expiresAt > now);
+      if (this.beacons.length !== prevBeaconLen) mutated = true;
 
       if (mutated) {
         this.notify(true);
@@ -4077,5 +4105,93 @@ export class WorldEngine {
     );
     this.notify();
     return { ok: true, bounty, refundedGold: refund, snapshot: this.getSnapshot() };
+  }
+
+  placeBeacon(params: {
+    address: string;
+    q: number;
+    r: number;
+    kind: BeaconKind;
+    note?: string;
+    fogView?: boolean;
+  }) {
+    const author = this.getLord(params.address);
+    const q = Number(params.q);
+    const r = Number(params.r);
+    if (!Number.isInteger(q) || !Number.isInteger(r)) {
+      throw new ActionError('Beacon coordinates (q, r) must be integers', 400);
+    }
+    const tile = this.getTile(q, r);
+
+    const validKinds: BeaconKind[] = ['rally', 'rift', 'danger'];
+    if (!validKinds.includes(params.kind)) {
+      throw new ActionError(`Invalid beacon kind: ${String(params.kind)}`, 400);
+    }
+
+    if (params.fogView === true) {
+      const warbandMembers = getWarbandMemberSet(
+        { lords: this.lords, warbands: this.warbands },
+        author.address,
+      );
+      const exploredSet = this.getExploredKeysWithWarband(author.address);
+      const activeVision = computeActiveVisionSet(this.tiles, author.address, warbandMembers);
+      const targetKey = coordKey(tile.q, tile.r);
+      if (!activeVision.has(targetKey) && !exploredSet.has(targetKey)) {
+        throw new ActionError('Explore that hex before placing a beacon', 400);
+      }
+    }
+
+    const now = Date.now();
+    this.beacons = this.beacons.filter((b) => b.expiresAt > now);
+
+    // Replace existing beacon by same author on the same hex
+    this.beacons = this.beacons.filter(
+      (b) => !(b.author === author.address && b.q === tile.q && b.r === tile.r),
+    );
+
+    // Cap at 3 active beacons per player (evict oldest by this author)
+    const authorBeacons = this.beacons
+      .filter((b) => b.author === author.address)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    while (authorBeacons.length >= 3) {
+      const oldest = authorBeacons.shift();
+      if (oldest) {
+        this.beacons = this.beacons.filter((b) => b.id !== oldest.id);
+      }
+    }
+
+    const sanitizedNote =
+      params.note !== undefined ? sanitizeDisplayText(params.note, 48, '') : '';
+
+    const beacon: TacticalBeacon = {
+      id: makeId('bcn'),
+      q: tile.q,
+      r: tile.r,
+      kind: params.kind,
+      author: author.address,
+      authorCallsign: author.callsign,
+      warbandId: author.warbandId ?? null,
+      ...(sanitizedNote ? { note: sanitizedNote } : {}),
+      createdAt: now,
+      expiresAt: now + 90_000,
+    };
+    this.beacons.push(beacon);
+
+    // Deliberately kept strictly in beacons[] (no global event emission) for zero fog leaks.
+    this.notify();
+
+    const viewerWarbandId = author.warbandId ?? null;
+    const visibleBeacons = this.beacons.filter(
+      (b) =>
+        b.author === author.address ||
+        (viewerWarbandId !== null && b.warbandId === viewerWarbandId),
+    );
+
+    return {
+      ok: true as const,
+      beacon,
+      beacons: visibleBeacons,
+      snapshot: params.fogView ? this.getSnapshotForViewer(author.address) : this.getSnapshot(),
+    };
   }
 }

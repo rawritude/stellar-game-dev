@@ -2,6 +2,8 @@ import React from 'react';
 import { Radar } from 'lucide-react';
 import {
   BIOME_META,
+  SPACE_ZONE_META,
+  getSpaceZone,
   hexDistance,
   hexNeighbors,
   totalSquadUnits,
@@ -154,18 +156,44 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
   const targetKind = targetingFrom
     ? classifyTargetTile(liveTile, liveRift, snapshot, myAddress)
     : null;
+  const spaceZone = getSpaceZone(liveTile.q, liveTile.r, snapshot.gridSize);
+  const spaceZoneMeta = SPACE_ZONE_META[spaceZone];
+  const spaceZoneLabel =
+    spaceZone === 'core'
+      ? `${spaceZoneMeta.name} · +${spaceZoneMeta.goldBonusPct}%g · +${spaceZoneMeta.essencePerMin}E/m`
+      : spaceZone === 'mid'
+        ? `${spaceZoneMeta.name} · +${spaceZoneMeta.goldBonusPct}%g`
+        : spaceZoneMeta.name;
+  const spaceZoneStyle: React.CSSProperties =
+    spaceZone === 'core'
+      ? {
+          color: '#fef08a',
+          background: 'linear-gradient(90deg, rgba(168, 85, 247, 0.34) 0%, rgba(250, 204, 21, 0.2) 100%)',
+          border: '1px solid rgba(216, 180, 254, 0.65)',
+        }
+      : spaceZone === 'mid'
+        ? {
+            color: '#7dd3fc',
+            background: 'rgba(56, 189, 248, 0.16)',
+            border: '1px solid rgba(56, 189, 248, 0.45)',
+          }
+        : {
+            color: '#6ee7b7',
+            background: 'rgba(16, 185, 129, 0.14)',
+            border: '1px solid rgba(52, 211, 153, 0.4)',
+          };
 
   return (
     <div
       className="game-panel"
       style={{
         position: 'fixed',
-        left: Math.min(window.innerWidth - 250, hoverInfo.x + 16),
-        top: Math.min(window.innerHeight - 130, hoverInfo.y + 16),
+        left: Math.min(window.innerWidth - 265, hoverInfo.x + 16),
+        top: Math.min(window.innerHeight - 148, hoverInfo.y + 16),
         zIndex: 40,
         padding: '8px 11px',
         pointerEvents: 'none',
-        minWidth: 205,
+        minWidth: 215,
         fontSize: 12,
         display: 'flex',
         alignItems: 'center',
@@ -192,6 +220,23 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
         </div>
         <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2 }}>
           {BIOME_META[liveTile.biome].bonus}
+        </div>
+        <div style={{ marginTop: 4 }}>
+          <span
+            style={{
+              ...spaceZoneStyle,
+              display: 'inline-block',
+              fontSize: 10,
+              fontWeight: 700,
+              lineHeight: '14px',
+              padding: '1px 6px',
+              borderRadius: 999,
+              letterSpacing: '0.01em',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {spaceZoneLabel}
+          </span>
         </div>
         {liveTile.owner ? (
           <div style={{ marginTop: 4, fontSize: 11.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>

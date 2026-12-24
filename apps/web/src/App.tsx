@@ -5,10 +5,13 @@ import {
   CROWN_DEEDS_TARGET,
   CROWN_ESSENCE_TARGET,
   getFrontierFogCoords,
+  getMaxMarchRange,
   hexDistance,
   pickBestSpawnHex,
   UNIT_SPECS,
+  type BeaconKind,
   type Bounty,
+  type CompassDirection,
   type RealmSnapshot,
   type RelicNFT,
   type ScoutQueryType,
@@ -16,6 +19,7 @@ import {
   type Squad,
   type StealthMarch,
   type StructureKind,
+  type TacticalBeacon,
   type TrapType,
   type UnitKey,
 } from '@hex-and-dagger/game-core';
@@ -31,6 +35,7 @@ import {
   connectRealmSocket,
   fetchRealmsList,
   fetchRealmSnapshot,
+  hydrateSparseSnapshot,
   isRealmSocketOpen,
   realmApi,
   spawnRealm,
@@ -51,6 +56,7 @@ import {
   createQuickPlayWallet,
   importSecretWallet,
   loadSavedWallet,
+  signActionPayload,
   signStellarXdr,
   type WalletIdentity,
 } from './lib/wallet';
@@ -63,7 +69,7 @@ import {
   saveGarrisonWitness,
   saveMarchWitness,
 } from './lib/zkClient';
-import { Crosshair, Crown, Radar, RotateCcw, Trophy, X } from 'lucide-react';
+import { AlertTriangle, Compass, Crosshair, Crown, Flag, Flame, Orbit, Radar, RotateCcw, Swords, Trophy, X } from 'lucide-react';
 
 async function computeLocalScanHash(q: number, r: number, realmId: number): Promise<string> {
   const input = `hex-scan:${realmId}:${q}:${r}:${Date.now()}`;
@@ -118,6 +124,41 @@ function saveChronicle(realmId: number, entries: ChronicleEntry[]): void {
   }
 }
 
+type ExploreMode = 'echo' | 'core' | 'spiral';
+
+const SQRT3_OVER_2 = 0.8660254037844386;
+
+const COMPASS_UNIT_VECTORS: Record<CompassDirection, readonly [number, number]> = {
+  E: [1, 0],
+  SE: [Math.SQRT1_2, Math.SQRT1_2],
+  S: [0, 1],
+  SW: [-Math.SQRT1_2, Math.SQRT1_2],
+  W: [-1, 0],
+  NW: [-Math.SQRT1_2, -Math.SQRT1_2],
+  N: [0, -1],
+  NE: [Math.SQRT1_2, -Math.SQRT1_2],
+};
+
+const EXPLORE_MODE_ORDER: ExploreMode[] = ['echo', 'core', 'spiral'];
+
+const EXPLORE_MODE_META: Record<ExploreMode, { label: string; desc: string; color: string }> = {
+  echo: {
+    label: 'Echo',
+    desc: 'Echo-Hunt: follow the latest Rift Seismic Echo bearing & distance (falls back to Spiral if none).',
+    color: '#f472b6',
+  },
+  core: {
+    label: 'Core',
+    desc: 'Core-Ward: drive straight toward the high-yield Abyssal Core at the center of the map.',
+    color: '#c084fc',
+  },
+  spiral: {
+    label: 'Spiral',
+    desc: 'Spiral: expand outward evenly in clean rings around your Stronghold Keep.',
+    color: '#5eead4',
+  },
+};
+
 export function App() {
   const [snapshot, setSnapshot] = useState<RealmSnapshot | null>(null);
   const [realms, setRealms] = useState<RealmSummary[]>([]);
@@ -168,6 +209,7 @@ export function App() {
 
   // Dark Forest Auto-Explorer & Manual Tile Scanning state
   const [autoExplore, setAutoExplore] = useState(false);
+  const [exploreMode, setExploreMode] = useState<ExploreMode>('echo');
   const [scanningCoord, setScanningCoord] = useState<{ q: number; r: number } | null>(null);
   const [isClaimingKeep, setIsClaimingKeep] = useState(false);
   const [bootRealmReady, setBootRealmReady] = useState(false);
@@ -857,10 +899,11 @@ export function App() {
     setPickedTarget({ q: targetQ, r: targetR });
     setTargetingFrom(null);
     setRightCollapsed(false);
-    if (bestDist > 4) {
+    const maxRange = getMaxMarchRange(snapshot.gridSize);
+    if (bestDist > maxRange) {
       pushToast(
         'info',
-        `Target (${targetQ},${targetR}) is ${bestDist} hexes away — conquer a closer hex first (max range 4)!`,
+        `Target (${targetQ},${targetR}) is ${bestDist} hexes away — conquer a closer hex first (max range ${maxRange})!`,
       );
     }
   };
@@ -1362,13 +1405,14 @@ export function App() {
     try {
       const activeWallet = await ensureWallet();
       setProvingLabel(`Concealing target (${targetQ},${targetR}) with stealth_march Groth16…`);
+      const maxRange = getMaxMarchRange(snapshotRef.current?.gridSize ?? 16);
       const proved = await proveStealthMarchBrowser({
         originQ: fromQ,
         originR: fromR,
         targetQ,
         targetR,
         squad,
-        maxRange: 4,
+        maxRange,
         maxSquadUnits: maxUnits,
       });
 
@@ -1868,6 +1912,64 @@ export function App() {
     }
   };
 
+  const handlePlaceBeacon = useCallback(
+    async (q: number, r: number, kind: BeaconKind, note?: string) => {
+      try {
+        const activeWallet = await ensureWallet();
+        const realmId = activeRealmIdRef.current;
+        const body: Record<string, unknown> = {
+          address: activeWallet.address,
+          q,
+          r,
+          kind,
+          ...(note ? { note } : {}),
+          fogView: true,
+        };
+        const auth = await signActionPayload(body);
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth) {
+          headers['x-stellar-address'] = auth.address;
+          headers['x-stellar-timestamp'] = auth.timestamp;
+          headers['x-stellar-signature'] = auth.signature;
+        }
+        const res = await fetch(`/api/realm/${realmId}/beacon`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          message?: string;
+          beacon?: TacticalBeacon;
+          snapshot?: RealmSnapshot;
+        };
+        if (!res.ok || data.error) {
+          throw new Error(data.error || data.message || `Beacon ping failed (${res.status})`);
+        }
+        if (data.snapshot) {
+          setSnapshot(hydrateSparseSnapshot(data.snapshot));
+        } else if (data.beacon) {
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const now = Date.now();
+            const existing = (prev.beacons ?? []).filter(
+              (b) => b.expiresAt > now && b.id !== data.beacon!.id,
+            );
+            return { ...prev, beacons: [...existing, data.beacon!] };
+          });
+        }
+        sound.play('click');
+        const label = kind === 'rally' ? 'Rally' : kind === 'rift' ? 'Rift' : 'Danger';
+        pushToast('info', `${label} beacon pinged at (${q},${r})!`);
+      } catch (err) {
+        sound.play('error');
+        pushToast('error', err instanceof Error ? err.message : 'Beacon ping failed');
+      }
+    },
+    [ensureWallet, pushToast],
+  );
+
   const selectedTile = useMemo(() => {
     if (!snapshot || !selectedCoord) return null;
     return snapshot.tiles.find((t) => t.q === selectedCoord.q && t.r === selectedCoord.r) ?? null;
@@ -1915,7 +2017,25 @@ export function App() {
     await handleClaimStronghold(target.q, target.r);
   }, [snapshot, busy, hasStronghold, suggestedSpawnCoord, pushToast]);
 
-  // Compute unexplored frontier fog hexes directly bordering explored/visible terrain
+  const maxMarchRange = getMaxMarchRange(snapshot?.gridSize ?? 16);
+
+  const activeBeacons = useMemo(() => {
+    const list = snapshot?.beacons;
+    if (!list || list.length === 0) return [];
+    return list.filter((b) => b.expiresAt > nowMs);
+  }, [snapshot?.beacons, nowMs]);
+
+  const myActiveMarches = useMemo(() => {
+    if (!snapshot || !wallet) return [];
+    return snapshot.marches.filter(
+      (m) =>
+        m.attacker === wallet.address &&
+        (m.status === 'marching' || m.status === 'awaiting_defender_reveal'),
+    );
+  }, [snapshot, wallet]);
+
+  // Compute unexplored frontier fog hexes directly bordering explored/visible terrain,
+  // prioritized by the active Smart Auto-Scan explorer mode ('echo' | 'core' | 'spiral').
   const frontierList = useMemo(() => {
     if (!snapshot || !snapshot.fogMode) return [];
     const activeVision = new Set<string>();
@@ -1930,14 +2050,65 @@ export function App() {
         exploredSet.add(key);
       }
     }
-    return getFrontierFogCoords(snapshot.tiles, snapshot.gridSize, activeVision, exploredSet);
-  }, [snapshot]);
+    const raw = getFrontierFogCoords(snapshot.tiles, snapshot.gridSize, activeVision, exploredSet);
+    if (raw.length <= 1) return raw;
+
+    const center = Math.floor(snapshot.gridSize / 2);
+    const homeTile = myTiles.find((t) => t.isStronghold) ?? myTiles[0] ?? null;
+    const homeQ = homeTile?.q ?? center;
+    const homeR = homeTile?.r ?? center;
+
+    const latestEcho = riftEchoLog[0] ?? null;
+    if (exploreMode === 'echo' && latestEcho) {
+      const [ux, uy] = COMPASS_UNIT_VECTORS[latestEcho.hint.direction];
+      const ox = latestEcho.q + ((latestEcho.r & 1) !== 0 ? 0.5 : 0);
+      const oy = latestEcho.r * SQRT3_OVER_2;
+      const tx = ox + ux * Math.max(1, latestEcho.hint.distance);
+      const ty = oy + uy * Math.max(1, latestEcho.hint.distance);
+      return [...raw].sort((a, b) => {
+        const ax = a.q + ((a.r & 1) !== 0 ? 0.5 : 0);
+        const ay = a.r * SQRT3_OVER_2;
+        const bx = b.q + ((b.r & 1) !== 0 ? 0.5 : 0);
+        const by = b.r * SQRT3_OVER_2;
+        const alen = Math.hypot(ax - ox, ay - oy) || 1;
+        const blen = Math.hypot(bx - ox, by - oy) || 1;
+        const aCos = ((ax - ox) * ux + (ay - oy) * uy) / alen;
+        const bCos = ((bx - ox) * ux + (by - oy) * uy) / blen;
+        const aScore = Math.hypot(ax - tx, ay - ty) + (1 - aCos) * 1.5;
+        const bScore = Math.hypot(bx - tx, by - ty) + (1 - bCos) * 1.5;
+        return aScore - bScore;
+      });
+    }
+
+    if (exploreMode === 'core') {
+      return [...raw].sort(
+        (a, b) =>
+          hexDistance(a.q, a.r, center, center) - hexDistance(b.q, b.r, center, center) ||
+          hexDistance(a.q, a.r, homeQ, homeR) - hexDistance(b.q, b.r, homeQ, homeR),
+      );
+    }
+
+    // 'spiral' (and fallback for 'echo' when no echo exists yet)
+    return [...raw].sort(
+      (a, b) => hexDistance(a.q, a.r, homeQ, homeR) - hexDistance(b.q, b.r, homeQ, homeR),
+    );
+  }, [snapshot, exploreMode, riftEchoLog, myTiles]);
 
   const frontierKeySet = useMemo(() => {
     const s = new Set<string>();
     for (const c of frontierList) s.add(coordKey(c.q, c.r));
     return s;
   }, [frontierList]);
+
+  const handleCycleExploreMode = useCallback(() => {
+    sound.play('click');
+    setExploreMode((prev) => {
+      const idx = EXPLORE_MODE_ORDER.indexOf(prev);
+      const next = EXPLORE_MODE_ORDER[(idx + 1) % EXPLORE_MODE_ORDER.length];
+      pushToast('info', `Auto-Scan mode: ${EXPLORE_MODE_META[next].label} — ${EXPLORE_MODE_META[next].desc}`);
+      return next;
+    });
+  }, [pushToast]);
 
   const handleToggleAutoExplore = useCallback(() => {
     sound.play('click');
@@ -1954,12 +2125,12 @@ export function App() {
       pushToast(
         'info',
         next
-          ? 'Auto-Scan ON: clearing nearby Fog of War every 1.6s!'
+          ? `Auto-Scan ON (${EXPLORE_MODE_META[exploreMode].label}): clearing Fog of War every 1.6s!`
           : 'Auto-Scan paused.',
       );
       return next;
     });
-  }, [hasStronghold, frontierList.length, pushToast]);
+  }, [hasStronghold, frontierList.length, exploreMode, pushToast]);
 
   // Sync scanEnergyRef whenever the snapshot delivers updated energy for the active wallet
   useEffect(() => {
@@ -2133,7 +2304,7 @@ export function App() {
     );
     if (!origin || origin.reserveUnits < 2) return;
     const dist = hexDistance(origin.q, origin.r, targetQ, targetR);
-    if (dist < 1 || dist > 4) return;
+    if (dist < 1 || dist > maxMarchRange) return;
     const count = Math.min(origin.reserveUnits, Math.max(2, Math.floor(origin.reserveUnits * 0.75)));
     const squad: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
     const cycle: UnitKey[] = ['vanguard', 'raider', 'ranger', 'arcanist'];
@@ -2150,7 +2321,7 @@ export function App() {
         selectedCoord={selectedCoord}
         onSelectTile={handleSelectTile}
         targetingFrom={targetingFrom}
-        targetingMaxRange={4}
+        targetingMaxRange={maxMarchRange}
         onPickTarget={(q, r) => {
           sound.play('click');
           setPickedTarget({ q, r });
@@ -2213,14 +2384,17 @@ export function App() {
         busy={busy}
       />
 
-      {/* Center Top Viewport Dock — Targeting banner or persistent Rift Seismic Echo trail */}
-      {(targetingFrom || riftEchoLog.length > 0) && (
-        <div className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}>
+      {/* Center Top Viewport Dock — Targeting banner, persistent Rift Seismic Echo trail, and Warband Beacon Jump Strip */}
+      {(targetingFrom || riftEchoLog.length > 0 || activeBeacons.length > 0) && (
+        <div
+          className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}
+          style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}
+        >
           {targetingFrom ? (
             <div className="targeting-banner">
               <Crosshair size={17} style={{ flexShrink: 0 }} />
               <span>
-                Range ≤ 4 from ({targetingFrom.q},{targetingFrom.r}):{' '}
+                Range ≤ {maxMarchRange} from ({targetingFrom.q},{targetingFrom.r}):{' '}
                 <b style={{ color: '#a7f3d0' }}>Emerald = Reinforce</b> ·{' '}
                 <b style={{ color: '#fbcfe8' }}>Magenta = Rift</b> ·{' '}
                 <b style={{ color: '#fef08a' }}>Amber/Red = Conquer</b>
@@ -2232,7 +2406,7 @@ export function App() {
                 <X size={13} /> Cancel
               </button>
             </div>
-          ) : (() => {
+          ) : riftEchoLog.length > 0 ? (() => {
             const latest = riftEchoLog[0];
             const prevEchoes = riftEchoLog.slice(1);
             return (
@@ -2282,6 +2456,206 @@ export function App() {
                       </span>
                     ))}
                   </div>
+                )}
+              </div>
+            );
+          })() : null}
+
+          {activeBeacons.length > 0 && (
+            <div
+              role="region"
+              aria-label="Active Tactical Beacons"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'center',
+                gap: 5,
+                pointerEvents: 'auto',
+              }}
+            >
+              {activeBeacons.slice(0, 5).map((b) => {
+                const secsLeft = Math.max(1, Math.ceil((b.expiresAt - nowMs) / 1000));
+                const isRally = b.kind === 'rally';
+                const isRift = b.kind === 'rift';
+                const color = isRally ? '#fde68a' : isRift ? '#f5d0fe' : '#fecdd3';
+                const border = isRally ? '#fbbf24' : isRift ? '#e879f9' : '#fb7185';
+                const bg = isRally
+                  ? 'rgba(120, 53, 15, 0.9)'
+                  : isRift
+                    ? 'rgba(112, 26, 117, 0.9)'
+                    : 'rgba(136, 19, 55, 0.9)';
+                const kindLabel = isRally ? 'RALLY' : isRift ? 'RIFT' : 'DANGER';
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      sound.play('click');
+                      handleFocusTile(b.q, b.r);
+                    }}
+                    title={`${kindLabel} ping by ${b.authorCallsign}${b.note ? `: ${b.note}` : ''} — click to jump`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '4px 9px',
+                      borderRadius: 999,
+                      border: `1.5px solid ${border}`,
+                      background: bg,
+                      color,
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      boxShadow: '0 2px 0 #0e0a20, 0 0 12px rgba(0,0,0,0.4)',
+                    }}
+                  >
+                    {isRally ? (
+                      <Flag size={11} color="#fbbf24" />
+                    ) : isRift ? (
+                      <Flame size={11} color="#e879f9" />
+                    ) : (
+                      <AlertTriangle size={11} color="#fb7185" />
+                    )}
+                    <span className="mono">
+                      {kindLabel} ({b.q},{b.r}) · {secsLeft}s
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Compact Floating Strip above bottom-left map bar: In-Flight March Pill + Explore Mode Cycle Pill */}
+      {(myActiveMarches.length > 0 || (Boolean(snapshot?.fogMode) && hasStronghold)) && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: 62,
+            left: leftCollapsed ? 16 : 364,
+            zIndex: 22,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexWrap: 'wrap',
+            pointerEvents: 'none',
+            transition: 'left 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+          {Boolean(snapshot?.fogMode) && hasStronghold && (() => {
+            const mMeta = EXPLORE_MODE_META[exploreMode];
+            return (
+              <button
+                type="button"
+                onClick={handleCycleExploreMode}
+                title={`${mMeta.desc} (Click to cycle Echo / Core / Spiral)`}
+                style={{
+                  pointerEvents: 'auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '4px 9px',
+                  borderRadius: 999,
+                  border: `1.5px solid ${mMeta.color}`,
+                  background: 'rgba(20, 15, 43, 0.94)',
+                  color: mMeta.color,
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  boxShadow: '0 2px 0 #0e0a20',
+                }}
+              >
+                {exploreMode === 'echo' ? (
+                  <Radar size={12} color={mMeta.color} />
+                ) : exploreMode === 'core' ? (
+                  <Compass size={12} color={mMeta.color} />
+                ) : (
+                  <Orbit size={12} color={mMeta.color} />
+                )}
+                <span>Scan: {mMeta.label}</span>
+              </button>
+            );
+          })()}
+
+          {myActiveMarches.length > 0 && (() => {
+            const primary = myActiveMarches[0];
+            const witness = wallet ? getMarchWitness(wallet.address, primary.id, primary.marchCommitment) : null;
+            const targetQ = primary.revealedTargetQ ?? witness?.targetQ;
+            const targetR = primary.revealedTargetR ?? witness?.targetR;
+            const hasTarget = typeof targetQ === 'number' && typeof targetR === 'number';
+            const secsToImpact = Math.max(0, Math.ceil((primary.etaAt - nowMs) / 1000));
+            const revealReady = primary.status === 'marching' && secsToImpact === 0;
+            const defSecs = primary.revealDeadlineAt
+              ? Math.max(0, Math.ceil((primary.revealDeadlineAt - nowMs) / 1000))
+              : 0;
+            const forceReady = primary.status === 'awaiting_defender_reveal' && defSecs === 0;
+            const countPrefix =
+              myActiveMarches.length === 1 ? '1 March' : `${myActiveMarches.length} Marches`;
+            const targetText = hasTarget ? ` → (${targetQ},${targetR})` : '';
+            const statusText = revealReady
+              ? 'Reveal Ready!'
+              : primary.status === 'awaiting_defender_reveal'
+                ? forceReady
+                  ? 'Resolve Ready!'
+                  : `Def ${defSecs}s`
+                : `${secsToImpact}s`;
+            return (
+              <div
+                style={{
+                  pointerEvents: 'auto',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '4px 6px 4px 10px',
+                  borderRadius: 999,
+                  border: `1.5px solid ${revealReady || forceReady ? '#fbbf24' : '#fdba74'}`,
+                  background: revealReady || forceReady
+                    ? 'rgba(120, 53, 15, 0.94)'
+                    : 'rgba(20, 15, 43, 0.94)',
+                  color: '#fef3c7',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  boxShadow: '0 2px 0 #0e0a20',
+                }}
+              >
+                <Swords size={12} color={revealReady || forceReady ? '#fde047' : '#fdba74'} />
+                <span className="mono">
+                  {countPrefix}
+                  {targetText} · {statusText}
+                </span>
+                {revealReady ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="btn-chunky btn-gold btn-sm"
+                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    onClick={() => void handleRevealMarch(primary)}
+                  >
+                    Reveal
+                  </button>
+                ) : forceReady ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="btn-chunky btn-pink btn-sm"
+                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    onClick={() => void handleResolveBattle(primary, false)}
+                  >
+                    Resolve
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-chunky btn-slate btn-sm"
+                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    onClick={() => {
+                      sound.play('click');
+                      handleFocusTile(hasTarget ? targetQ : primary.fromQ, hasTarget ? targetR : primary.fromR);
+                    }}
+                  >
+                    Jump
+                  </button>
                 )}
               </div>
             );
@@ -2363,6 +2737,7 @@ export function App() {
         onDelveRift={handleDelveRift}
         onEquipRelic={handleEquipRelic}
         onExploreTile={(q, r) => void handleExploreTile(q, r)}
+        onPlaceBeacon={handlePlaceBeacon}
         onDropKeepNearby={() => void handleDropBestKeep()}
         isFrontierSelected={Boolean(
           selectedCoord && frontierKeySet.has(coordKey(selectedCoord.q, selectedCoord.r)),

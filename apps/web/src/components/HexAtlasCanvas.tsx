@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BIOME_META,
+  getMaxMarchRange,
+  getSpaceZone,
   hexDistance,
   hexNeighbors,
   totalSquadUnits,
@@ -8,6 +10,7 @@ import {
   type RealmSnapshot,
   type RiftDungeon,
   type Squad,
+  type TacticalBeacon,
   type TileState,
   type UnitKey,
 } from '@hex-and-dagger/game-core';
@@ -365,7 +368,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   selectedCoord,
   onSelectTile,
   targetingFrom,
-  targetingMaxRange = 4,
+  targetingMaxRange,
   onPickTarget,
   focusRequest,
   onBattleReport,
@@ -1624,6 +1627,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         ctx.fill();
       }
 
+      const dynamicMaxRange = getMaxMarchRange(snap.gridSize);
+      const effectiveTargetMaxRange = maxRange ?? dynamicMaxRange;
+
       // 1) Draw all hex tiles + biome decorations + fog mist + reachable highlights (frustum-culled)
       for (const tile of sortedTiles) {
         const { x: cx, y: cy } = axialToPixel(tile.q, tile.r);
@@ -1641,7 +1647,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           // Cool teal mist shimmer on frontier fog hexes when an owned ready-to-march tile is selected
           if (selectedOwnedOrigin && isFrontier) {
             const dReach = hexDistance(selectedOwnedOrigin.q, selectedOwnedOrigin.r, tile.q, tile.r);
-            if (dReach >= 1 && dReach <= 4) {
+            if (dReach >= 1 && dReach <= dynamicMaxRange) {
               const shimmer = 0.5 + 0.5 * Math.sin(t * 3.6 + tile.q + tile.r);
               traceHex(ctx, cx, cy, HEX_SIZE - 4.2);
               ctx.lineWidth = 2.2;
@@ -1659,12 +1665,12 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         const inTargetRange =
           tFrom !== null &&
           hexDistance(tFrom.q, tFrom.r, tile.q, tile.r) >= 1 &&
-          hexDistance(tFrom.q, tFrom.r, tile.q, tile.r) <= maxRange;
+          hexDistance(tFrom.q, tFrom.r, tile.q, tile.r) <= effectiveTargetMaxRange;
 
         const inSelectedReach =
           selectedOwnedOrigin !== null &&
           hexDistance(selectedOwnedOrigin.q, selectedOwnedOrigin.r, tile.q, tile.r) >= 1 &&
-          hexDistance(selectedOwnedOrigin.q, selectedOwnedOrigin.r, tile.q, tile.r) <= 4;
+          hexDistance(selectedOwnedOrigin.q, selectedOwnedOrigin.r, tile.q, tile.r) <= dynamicMaxRange;
 
         // 3D chunky beveled cliff extrusion
         traceHex(ctx, cx, cy + 7, HEX_SIZE - 1.5);
@@ -1700,6 +1706,27 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.fill();
         }
 
+        // Subtle arcane amethyst-gold sheen for the high-reward Abyssal Core
+        if (getSpaceZone(tile.q, tile.r, snap.gridSize) === 'core') {
+          traceHex(ctx, cx, cy, HEX_SIZE - 2.2);
+          ctx.fillStyle = 'rgba(192, 132, 252, 0.14)';
+          ctx.fill();
+          if (activeLod !== 'world') {
+            ctx.save();
+            traceHex(ctx, cx, cy, HEX_SIZE - 5.4);
+            ctx.setLineDash([5, 4]);
+            ctx.lineWidth = 1.4;
+            ctx.strokeStyle = 'rgba(233, 213, 255, 0.44)';
+            ctx.stroke();
+            ctx.setLineDash([]);
+            traceHex(ctx, cx, cy, HEX_SIZE - 7.8);
+            ctx.lineWidth = 0.8;
+            ctx.strokeStyle = 'rgba(253, 224, 71, 0.24)';
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
         // Calm dusky translucent veil on 'explored' tiles outside active vision
         if (isExploredOnly) {
           drawExploredVeil(ctx, cx, cy, HEX_SIZE - 1.5);
@@ -1729,7 +1756,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Color-coded range-4 target reticle glow matching Circom stealth_march (hexDistance <= 4)
+        // Color-coded dynamic maxRange target reticle glow matching Circom stealth_march (hexDistance <= maxRange)
         if (inTargetRange) {
           const pulse = 0.65 + 0.35 * Math.sin(t * 5.2 + tile.q + tile.r);
           const riftHere = riftByCoord.get(key);
@@ -2951,6 +2978,155 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
+      // 3.3) Pulsing Warband Tactical Beacons (RALLY amber / RIFT fuchsia / DANGER rose)
+      const activeBeacons: TacticalBeacon[] = (snap.beacons ?? []).filter((b) => b.expiresAt > nowClient);
+      if (activeBeacons.length > 0) {
+        for (const beacon of activeBeacons) {
+          if (fogMode) {
+            const bTile = tileByCoord.get(`${beacon.q},${beacon.r}`);
+            if (bTile && getTileVisibility(bTile) === 'unexplored') continue;
+          }
+          const bPt = axialToPixel(beacon.q, beacon.r);
+          if (!inView(bPt.x, bPt.y)) continue;
+          const secsRem = Math.max(0, Math.ceil((beacon.expiresAt - nowClient) / 1000));
+          const bMeta =
+            beacon.kind === 'rally'
+              ? { label: 'RALLY', color: '#fbbf24', bg: 'rgba(69, 26, 3, 0.92)', text: '#fef3c7' }
+              : beacon.kind === 'rift'
+                ? { label: 'RIFT', color: '#e879f9', bg: 'rgba(74, 4, 78, 0.92)', text: '#fae8ff' }
+                : { label: 'DANGER', color: '#fb7185', bg: 'rgba(76, 5, 25, 0.92)', text: '#ffe4e6' };
+
+          // Double-wave expanding sonar rings
+          ctx.save();
+          for (let w = 0; w < 2; w++) {
+            const phase = (t * 0.72 + w * 0.5 + beacon.q * 0.13 + beacon.r * 0.21) % 1;
+            const rRing = 14 + phase * (activeLod === 'world' ? 38 : 34);
+            ctx.beginPath();
+            ctx.arc(bPt.x, bPt.y, rRing, 0, Math.PI * 2);
+            ctx.strokeStyle = bMeta.color;
+            ctx.globalAlpha = (1 - phase) * (activeLod === 'world' ? 0.9 : 0.78);
+            ctx.lineWidth = (activeLod === 'world' ? 3.2 : 2.6) * (1 - phase * 0.45);
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+          ctx.translate(bPt.x, bPt.y);
+          ctx.rotate(Math.PI / 4);
+          ctx.fillStyle = bMeta.color;
+          ctx.strokeStyle = '#0e0a20';
+          ctx.lineWidth = 1.6;
+          const dSz = activeLod === 'world' ? 9 : 7;
+          ctx.fillRect(-dSz / 2, -dSz / 2, dSz, dSz);
+          ctx.strokeRect(-dSz / 2, -dSz / 2, dSz, dSz);
+          ctx.restore();
+
+          // Crisp top pill badge with remaining seconds and author callsign at Close/Region zoom
+          if (activeLod !== 'world') {
+            const authorShort = beacon.authorCallsign ? beacon.authorCallsign.slice(0, 12) : '';
+            const badgeText = authorShort
+              ? `${bMeta.label} ${secsRem}s · ${authorShort}`
+              : `${bMeta.label} ${secsRem}s`;
+            ctx.save();
+            ctx.font = '700 9.5px Fredoka, sans-serif';
+            const tw = ctx.measureText(badgeText).width;
+            const pw = Math.max(58, tw + 14);
+            const py = bPt.y - 44 + Math.sin(t * 4.2 + beacon.q) * 1.5;
+            drawRoundedRect(ctx, bPt.x - pw / 2, py, pw, 16, 8);
+            ctx.fillStyle = bMeta.bg;
+            ctx.fill();
+            ctx.lineWidth = 1.6;
+            ctx.strokeStyle = bMeta.color;
+            ctx.stroke();
+            ctx.fillStyle = bMeta.text;
+            ctx.textAlign = 'center';
+            ctx.fillText(badgeText, bPt.x, py + 11);
+            ctx.restore();
+          }
+        }
+      }
+
+      // 3.4) Live Targeting Flight-Arc & Midpoint ETA Pill
+      if (tFrom && hoveredCoord && (tFrom.q !== hoveredCoord.q || tFrom.r !== hoveredCoord.r)) {
+        const hoveredTileObj = tileByCoord.get(`${hoveredCoord.q},${hoveredCoord.r}`);
+        const isHoveredFogged = Boolean(
+          fogMode && hoveredTileObj && getTileVisibility(hoveredTileObj) === 'unexplored',
+        );
+        if (hoveredTileObj) {
+          const fromPt = axialToPixel(tFrom.q, tFrom.r);
+          const toPt = axialToPixel(hoveredCoord.q, hoveredCoord.r);
+          const distHex = hexDistance(tFrom.q, tFrom.r, hoveredCoord.q, hoveredCoord.r);
+          const inRange = distHex >= 1 && distHex <= effectiveTargetMaxRange;
+          const originTileObj = tileByCoord.get(`${tFrom.q},${tFrom.r}`);
+          const riftHere = !isHoveredFogged ? riftByCoord.get(`${hoveredCoord.q},${hoveredCoord.r}`) : undefined;
+          const tKind = !isHoveredFogged ? classifyTargetTile(hoveredTileObj, riftHere, snap, myAddr) : null;
+          const isRivalHere = Boolean(!isHoveredFogged && hoveredTileObj.owner && hoveredTileObj.owner !== myAddr);
+
+          const arcMeta = !inRange
+            ? { color: '#fb7185', bg: 'rgba(76, 5, 25, 0.92)', text: '#ffe4e6', label: '' }
+            : isHoveredFogged
+              ? { color: '#c084fc', bg: 'rgba(46, 16, 101, 0.92)', text: '#f3e8ff', label: '' }
+              : tKind === 'reinforce'
+                ? { color: '#34d399', bg: 'rgba(6, 78, 59, 0.92)', text: '#d1fae5', label: 'Reinforce' }
+                : tKind === 'rift'
+                  ? { color: '#f472b6', bg: 'rgba(80, 7, 36, 0.92)', text: '#fce7f3', label: 'Raid' }
+                  : isRivalHere
+                    ? { color: '#fb923c', bg: 'rgba(67, 20, 7, 0.92)', text: '#ffedd5', label: 'Siege' }
+                    : { color: '#fde047', bg: 'rgba(66, 32, 6, 0.92)', text: '#fef9c3', label: 'Capture' };
+
+          const distPx = Math.hypot(toPt.x - fromPt.x, toPt.y - fromPt.y);
+          const arcHeight = Math.min(48, Math.max(20, distPx * 0.16));
+          const steps = Math.max(16, Math.min(36, Math.round(distPx / 12)));
+
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          for (let i = 0; i <= steps; i++) {
+            const pt = sampleMarchArc(fromPt, toPt, arcHeight, i / steps);
+            if (i === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+          }
+          ctx.setLineDash([7, 6]);
+          ctx.lineDashOffset = -t * (inRange ? 32 : 12);
+          ctx.strokeStyle = 'rgba(14, 10, 32, 0.72)';
+          ctx.lineWidth = inRange ? 5.2 : 4;
+          ctx.globalAlpha = inRange ? 0.95 : 0.55;
+          ctx.stroke();
+
+          ctx.strokeStyle = arcMeta.color;
+          ctx.lineWidth = inRange ? 2.8 : 2.2;
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.beginPath();
+          ctx.arc(toPt.x, toPt.y, inRange ? 11 + Math.sin(t * 7) * 2 : 9, 0, Math.PI * 2);
+          ctx.strokeStyle = arcMeta.color;
+          ctx.lineWidth = 2.2;
+          ctx.stroke();
+
+          // Exact engine Blitz ETA parity: travelMs = 6_000 + Math.min(4_000, squadSize * 200)
+          const estSquad = Math.max(1, Math.floor((originTileObj?.reserveUnits ?? 4) / 2));
+          const etaSec = Math.round((6_000 + Math.min(4_000, estSquad * 200)) / 1000);
+          const pillText = inRange
+            ? `${arcMeta.label ? `${arcMeta.label} · ` : ''}${distHex} hex · ~${etaSec}s`
+            : `Out of range (${distHex}/${effectiveTargetMaxRange})`;
+
+          const midPt = sampleMarchArc(fromPt, toPt, arcHeight, 0.5);
+          ctx.globalAlpha = 1;
+          ctx.font = '700 10.5px Fredoka, sans-serif';
+          const tw = ctx.measureText(pillText).width;
+          const pw = Math.max(92, tw + 18);
+          drawRoundedRect(ctx, midPt.x - pw / 2, midPt.y - 14, pw, 19, 9.5);
+          ctx.fillStyle = arcMeta.bg;
+          ctx.fill();
+          ctx.lineWidth = 1.8;
+          ctx.strokeStyle = arcMeta.color;
+          ctx.stroke();
+          ctx.fillStyle = arcMeta.text;
+          ctx.textAlign = 'center';
+          ctx.fillText(pillText, midPt.x, midPt.y - 1);
+          ctx.restore();
+        }
+      }
+
       // 3.5) Expanding emerald pulse rings for troops_reinforced arrivals!
       if (reinforceRingsRef.current.length > 0) {
         const nowPerf = performance.now();
@@ -3380,7 +3556,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const target = hitTestTile(e.clientX, e.clientY);
     if (!target) return;
     const dist = hexDistance(origin.q, origin.r, target.q, target.r);
-    if (dist < 1 || dist > 4) return;
+    if (dist < 1 || dist > getMaxMarchRange(snapshot.gridSize)) return;
     const riftHere = snapshot.rifts.find(
       (rf) => rf.q === target.q && rf.r === target.r && rf.status !== 'collapsed',
     );
@@ -3533,7 +3709,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       if (tile) {
         if (targetingFrom && onPickTarget) {
           const dist = hexDistance(targetingFrom.q, targetingFrom.r, tile.q, tile.r);
-          if (dist >= 1 && dist <= targetingMaxRange) {
+          const effectiveMaxRange =
+            targetingMaxRange ?? (snapshot ? getMaxMarchRange(snapshot.gridSize) : 4);
+          if (dist >= 1 && dist <= effectiveMaxRange) {
             onPickTarget(tile.q, tile.r);
             return;
           }
@@ -3647,6 +3825,12 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         return true;
       }).length
     : 0;
+  const exploredCount =
+    snapshot && fSnapUI?.fogMode
+      ? typeof fSnapUI.exploredCount === 'number'
+        ? fSnapUI.exploredCount
+        : (fSnapUI.tiles as FogTile[]).filter((t) => getTileVisibility(t) !== 'unexplored').length
+      : undefined;
 
   return (
     <>
@@ -3721,7 +3905,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           snapshot={snapshot}
           myAddress={myAddress}
           targetingFrom={targetingFrom}
-          targetingMaxRange={targetingMaxRange}
+          targetingMaxRange={targetingMaxRange ?? getMaxMarchRange(snapshot.gridSize)}
         />
       )}
 
@@ -3836,6 +4020,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           gridSize={snapshot.gridSize}
           activeRiftCount={activeRiftCount}
           hiddenRiftCount={fSnapUI?.hiddenRiftCount ?? 0}
+          fogMode={Boolean(fSnapUI?.fogMode)}
+          exploredCount={exploredCount}
           collapsed={minimapCollapsed}
           rightCollapsed={rightCollapsed}
           canvasRef={minimapCanvasRef}

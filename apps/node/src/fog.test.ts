@@ -13,6 +13,7 @@ import {
   type RiftDungeon,
   type ScoutRequest,
   type StakedTreaty,
+  type TacticalBeacon,
   type TileState,
 } from '@hex-and-dagger/game-core';
 import { filterEventsForViewer, projectSnapshotForViewer } from './fog.js';
@@ -637,6 +638,82 @@ async function main(): Promise<void> {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  await runTest('Warband tactical beacons zero-leak filtering (ally vs rival vs spectator)', () => {
+    const snap = makeBaseSnapshot(16);
+    snap.lords[ALICE] = makeLord(ALICE, { callsign: 'Alice', warbandId: 'wb_alpha' });
+    snap.lords[BOB] = makeLord(BOB, { callsign: 'Bob', warbandId: 'wb_alpha' });
+    snap.lords[EVE] = makeLord(EVE, { callsign: 'Eve', warbandId: 'wb_rival' });
+    snap.warbands = [
+      {
+        id: 'wb_alpha',
+        name: 'Alpha Squad',
+        leader: ALICE,
+        members: [ALICE, BOB],
+        warChestGold: 0,
+        createdAt: 1_700_000_000_000,
+      },
+      {
+        id: 'wb_rival',
+        name: 'Rival Squad',
+        leader: EVE,
+        members: [EVE],
+        warChestGold: 0,
+        createdAt: 1_700_000_000_000,
+      },
+    ];
+    const aliceBeacon: TacticalBeacon = {
+      id: 'bcn_alice_1',
+      q: 8,
+      r: 8,
+      kind: 'rally',
+      author: ALICE,
+      authorCallsign: 'Alice',
+      warbandId: 'wb_alpha',
+      note: 'Hit core rift together',
+      createdAt: 1_700_000_005_000,
+      expiresAt: 1_700_000_095_000,
+    };
+    const eveBeacon: TacticalBeacon = {
+      id: 'bcn_eve_1',
+      q: 12,
+      r: 12,
+      kind: 'danger',
+      author: EVE,
+      authorCallsign: 'Eve',
+      warbandId: 'wb_rival',
+      createdAt: 1_700_000_005_000,
+      expiresAt: 1_700_000_095_000,
+    };
+    snap.beacons = [aliceBeacon, eveBeacon];
+
+    const emptyExplored = new Map<string, Set<string>>();
+    const aliceView = projectSnapshotForViewer(snap, ALICE, emptyExplored);
+    const bobView = projectSnapshotForViewer(snap, BOB, emptyExplored);
+    const eveView = projectSnapshotForViewer(snap, EVE, emptyExplored);
+    const spectatorView = projectSnapshotForViewer(snap, null, emptyExplored);
+
+    assert.deepEqual(
+      aliceView.beacons?.map((b) => b.id),
+      ['bcn_alice_1'],
+      'Alice must see her own beacon and never rival beacons',
+    );
+    assert.deepEqual(
+      bobView.beacons?.map((b) => b.id),
+      ['bcn_alice_1'],
+      'Warband ally Bob must see Alice beacon and never rival beacons',
+    );
+    assert.deepEqual(
+      eveView.beacons?.map((b) => b.id),
+      ['bcn_eve_1'],
+      'Rival Eve must only see her own beacon and never Alice beacon',
+    );
+    assert.deepEqual(
+      spectatorView.beacons,
+      [],
+      'Unauthenticated spectators must see 0 beacons',
+    );
   });
 
   console.log(`\nALL NODE FOG & PERSISTENCE UNIT TESTS PASSED (${Date.now() - startedAt}ms)`);

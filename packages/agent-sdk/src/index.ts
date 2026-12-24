@@ -7,9 +7,11 @@ import {
   randomFieldSalt,
 } from '@hex-and-dagger/circuits/prover';
 import {
+  getMaxMarchRange,
   hexDistance,
   hexNeighbors,
   totalSquadUnits,
+  type BeaconKind,
   type Bounty,
   type GameEvent,
   type GrandLadderEntry,
@@ -28,6 +30,7 @@ import {
   type StakedTreaty,
   type StealthMarch,
   type StructureKind,
+  type TacticalBeacon,
   type TileState,
   type TrapType,
   type UnitKey,
@@ -652,13 +655,14 @@ export class HexDaggerAgent {
     snapshot: RealmSnapshot;
   }> {
     const dist = hexDistance(fromQ, fromR, targetQ, targetR);
-    const effectiveRange = Math.max(4, dist, maxRange ?? 4);
     const squadTotal = totalSquadUnits(squad);
     if (squadTotal < 1) {
       throw new Error('March squad must contain at least 1 unit');
     }
 
     const realm = await this.getRealm();
+    const defaultMaxRange = getMaxMarchRange(realm.gridSize);
+    const effectiveRange = Math.max(defaultMaxRange, dist, maxRange ?? defaultMaxRange);
     const originTile = realm.tiles.find((t) => t.q === fromQ && t.r === fromR);
     const maxSquadUnits = originTile ? Math.max(squadTotal, originTile.reserveUnits) : squadTotal;
 
@@ -860,6 +864,20 @@ export class HexDaggerAgent {
     bountyId: string,
   ): Promise<{ ok: true; bounty: Bounty; refundedGold?: number; snapshot: RealmSnapshot }> {
     return this.postAction('cancel-bounty', { bountyId });
+  }
+
+  async placeBeacon(
+    q: number,
+    r: number,
+    kind: BeaconKind,
+    note?: string,
+  ): Promise<{ ok: true; beacon: TacticalBeacon; beacons: TacticalBeacon[]; snapshot: RealmSnapshot }> {
+    return this.postAction('place-beacon', {
+      q,
+      r,
+      kind,
+      ...(note !== undefined ? { note } : {}),
+    });
   }
 
   async equipRelic(

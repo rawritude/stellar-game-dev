@@ -8,7 +8,7 @@ import {
   type TrapType,
   type UnitKey,
 } from '@hex-and-dagger/game-core';
-import { BookOpen, Coins, Crown, Keyboard, MapPin, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
+import { BookOpen, Coins, Compass, Crown, Flag, Keyboard, MapPin, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
 import { FX_ZK_SHIELD, TRAP_ICONS, UNIT_PORTRAITS } from '../lib/sprites';
 
 interface FieldGuideModalProps {
@@ -20,7 +20,7 @@ const TRAP_ORDER: TrapType[] = [1, 2, 3];
 
 const CONTROLS = [
   { keys: 'WASD / Arrows', desc: 'Pan across the continent (cancels camera glide instantly)' },
-  { keys: 'Right-Click', desc: 'Quick March / Reinforce from selected Keep (range <= 4)' },
+  { keys: 'Right-Click', desc: 'Quick March / Reinforce from selected Keep (4 hexes 16×16 / 5 hexes 24×24)' },
   { keys: 'H', desc: 'Glide camera home to your Stronghold Keep' },
   { keys: 'F', desc: 'Fit full continent shard inside the viewport' },
   { keys: 'Esc', desc: 'Cancel targeting or close open overlays' },
@@ -119,6 +119,43 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose }) => 
                 <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
                   Follow Seismic Echoes in the mist to capture &amp; delve Rifts for huge Essence bursts + Relics!
                 </div>
+              </div>
+            </div>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+                marginTop: 7,
+                paddingTop: 6,
+                borderTop: '1px solid rgba(253, 224, 71, 0.22)',
+                fontSize: 10.5,
+                color: '#e2e8f0',
+                lineHeight: 1.35,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Compass size={12} color="#c084fc" style={{ flexShrink: 0 }} />
+                <span>
+                  <b style={{ color: '#e9d5ff' }}>Space Zones:</b>{' '}
+                  <span style={{ color: '#6ee7b7' }}>Outer Rim</span> →{' '}
+                  <span style={{ color: '#7dd3fc' }}>Borderlands +15%g</span> →{' '}
+                  <span style={{ color: '#d8b4fe' }}>Abyssal Core +30%g +2E/m</span>
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Flag size={12} color="#fbbf24" style={{ flexShrink: 0 }} />
+                <span>
+                  <b style={{ color: '#fde68a' }}>Warband Beacons:</b> Use <b>Ping Rally</b> on explored hexes to coordinate{' '}
+                  <b style={{ color: '#86efac' }}>+20% Warband Rally</b> attacks with allies.
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Swords size={12} color="#fdba74" style={{ flexShrink: 0 }} />
+                <span>
+                  <b style={{ color: '#fdba74' }}>March Range:</b> Stealth marches &amp; Quick March reach{' '}
+                  <b>4 hexes (16×16)</b> or <b>5 hexes (24×24)</b>.
+                </span>
               </div>
             </div>
           </section>

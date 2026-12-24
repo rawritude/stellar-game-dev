@@ -1,6 +1,8 @@
 import {
   MAX_SCAN_ENERGY,
   SCAN_ENERGY_REGEN_MS,
+  SPACE_ZONE_META,
+  getSpaceZone,
   hexNeighbors,
   type CataclysmEvent,
   type LordProfile,
@@ -198,14 +200,17 @@ export function computeTileEssencePerMin(params: {
   tile: TileState;
   hasCrown: boolean;
   domainLinks?: number;
+  gridSize?: number;
 }): number {
-  const { tile, hasCrown, domainLinks = 0 } = params;
+  const { tile, hasCrown, domainLinks = 0, gridSize = 16 } = params;
   let epm = 1.0;
   if (tile.structures.keep >= 3) epm += 8.0;
   else if (tile.structures.keep >= 2) epm += 5.0;
   if (tile.structures.vault >= 3) epm += 8.0;
   else if (tile.structures.vault >= 2) epm += 5.0;
   if (domainLinks >= 3) epm += 1.5;
+  const zone = getSpaceZone(tile.q, tile.r, gridSize);
+  if (zone === 'core') epm += SPACE_ZONE_META.core.essencePerMin;
   if (tile.biome === 'marsh') epm *= 1.25;
   if (hasCrown) epm *= 1.2;
   return epm;
@@ -218,12 +223,24 @@ export function computeTileGrossYieldPerMin(params: {
   domainLinks: number;
   treatyBonus: number;
   hasCrown: boolean;
+  gridSize?: number;
 }): number {
-  const { tile, yieldMultiplier, activeCataclysm, domainLinks, treatyBonus, hasCrown } = params;
+  const {
+    tile,
+    yieldMultiplier,
+    activeCataclysm,
+    domainLinks,
+    treatyBonus,
+    hasCrown,
+    gridSize = 16,
+  } = params;
   const effectiveDomainLinks = Math.min(3, domainLinks);
+  const zone = getSpaceZone(tile.q, tile.r, gridSize);
+  const zoneGoldMult = 1 + SPACE_ZONE_META[zone].goldBonusPct / 100;
 
   let goldPerMin =
     (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * yieldMultiplier;
+  if (zoneGoldMult !== 1) goldPerMin *= zoneGoldMult;
   if (tile.biome === 'meadow') goldPerMin *= 1.25;
   if (activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
   if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
@@ -258,6 +275,7 @@ export function computeLordEconomy(params: {
       domainLinks: countDomainLinks(tile, tiles, gridSize),
       treatyBonus,
       hasCrown: hasCrownOfShards(address, relics, tile),
+      gridSize,
     });
   }
 
@@ -331,6 +349,7 @@ export function computeEnrichedLords(params: {
         domainLinks: countDomainLinks(tile, tiles, gridSize),
         treatyBonus,
         hasCrown,
+        gridSize,
       });
     }
 

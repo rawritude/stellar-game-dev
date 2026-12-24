@@ -654,6 +654,18 @@ function buildCompactOverview(snap: RealmSnapshot, me: HexDaggerAgent) {
       powerBonusBps: rl.powerBonusBps,
     }));
 
+  const beacons = (snap.beacons ?? [])
+    .filter((b) => b.expiresAt > now)
+    .map((b) => ({
+      id: b.id,
+      q: b.q,
+      r: b.r,
+      kind: b.kind,
+      author: b.author === me.address ? 'YOU' : b.authorCallsign,
+      note: b.note ?? null,
+      expiresInSec: secUntil(b.expiresAt, now),
+    }));
+
   return {
     ok: true,
     realm: {
@@ -717,6 +729,7 @@ function buildCompactOverview(snap: RealmSnapshot, me: HexDaggerAgent) {
     totalRivalTiles: allRivalTiles.length,
     openBounties,
     warbands,
+    beacons,
     activeTreaties,
     pendingScouts,
     inFlightMarches,
@@ -1315,7 +1328,7 @@ server.tool(
 // 12. diplomacy_and_bounties
 server.tool(
   'diplomacy_and_bounties',
-  'Execute diplomacy, bounties, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty; min 5g bond, +10% Trade Gold bonus per active partner), accept_treaty, decline_treaty, post_bounty, cancel_bounty (refunds open bounty escrow), or equip_relic. Note: ZK scouting costs 5g (0g unsealed) and grants +10% ATK & -50% Trap Intel Advantage.',
+  'Execute diplomacy, bounties, tactical beacons, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty; min 5g bond, +10% Trade Gold bonus per active partner), accept_treaty, decline_treaty, post_bounty, cancel_bounty (refunds open bounty escrow), place_beacon (zero-leak Warband tactical ping for +20% Rally siege coordination; 90s TTL, max 3/player), or equip_relic. Note: ZK scouting costs 5g (0g unsealed) and grants +10% ATK & -50% Trap Intel Advantage.',
   {
     action: z
       .enum([
@@ -1327,9 +1340,10 @@ server.tool(
         'decline_treaty',
         'post_bounty',
         'cancel_bounty',
+        'place_beacon',
         'equip_relic',
       ])
-      .describe('Diplomacy/bounty/relic action to execute.'),
+      .describe('Diplomacy/bounty/beacon/relic action to execute.'),
     name: z.string().min(1).max(32).optional().describe('For create_warband: warband name.'),
     warbandId: z.string().min(1).optional().describe('For join_warband: target warband ID.'),
     partnerAddress: z
@@ -1360,8 +1374,17 @@ server.tool(
       .min(1)
       .optional()
       .describe('For cancel_bounty: ID of your open bounty to cancel and refund escrowed Gold.'),
-    q: z.number().int().min(0).max(63).optional().describe('For equip_relic: owned hex q.'),
-    r: z.number().int().min(0).max(63).optional().describe('For equip_relic: owned hex r.'),
+    beaconKind: z
+      .enum(['rally', 'rift', 'danger'])
+      .optional()
+      .describe('For place_beacon: tactical beacon type (rally, rift, or danger).'),
+    note: z
+      .string()
+      .max(48)
+      .optional()
+      .describe('For place_beacon: optional short tactical note (max 48 chars).'),
+    q: z.number().int().min(0).max(63).optional().describe('For equip_relic or place_beacon: target hex q.'),
+    r: z.number().int().min(0).max(63).optional().describe('For equip_relic or place_beacon: target hex r.'),
     tokenId: z.number().int().nonnegative().optional().describe('For equip_relic: SEP-50 Relic tokenId.'),
   },
   async (params) => {
@@ -1417,6 +1440,18 @@ server.tool(
           if (!params.bountyId) throw new Error('bountyId is required for cancel_bounty');
           const res = await me.cancelBounty(params.bountyId);
           return okResult({ ok: true, action: params.action, bounty: res.bounty });
+        }
+        case 'place_beacon': {
+          if (params.q === undefined || params.r === undefined || !params.beaconKind) {
+            throw new Error('q, r, and beaconKind are required for place_beacon');
+          }
+          const res = await me.placeBeacon(params.q, params.r, params.beaconKind, params.note);
+          return okResult({
+            ok: true,
+            action: params.action,
+            beacon: res.beacon,
+            beacons: res.beacons,
+          });
         }
         case 'equip_relic': {
           if (params.q === undefined || params.r === undefined || params.tokenId === undefined) {

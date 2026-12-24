@@ -37,7 +37,10 @@ const {
   coordKey,
   generateBiome,
   getFrontierFogCoords,
+  getMaxMarchRange,
+  getSpaceZone,
   getTileVisionRadius,
+  SPACE_ZONE_META,
   hexDistance,
   hexNeighbors,
   oddRToAxial,
@@ -516,6 +519,41 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
   assert.equal(CROWN_DEEDS_ESSENCE_TARGET, 160);
   assert.equal(SCOUT_COST, 5);
   console.log('[PASS] wave 20 balance constants (crown=280E / 9D+160E, scout=5g)');
+}
+
+// ============================================================================
+// 5. Wave 21 Dynamic March Range & Dark Forest Space Zones
+// ============================================================================
+{
+  assert.equal(getMaxMarchRange(16), 4, '16x16 shards must have march range 4');
+  assert.equal(getMaxMarchRange(12), 4, 'smaller shards must have march range 4');
+  assert.equal(getMaxMarchRange(24), 5, '24x24 shards must have march range 5');
+  assert.equal(getMaxMarchRange(32), 5, 'larger shards must have march range 5');
+
+  // 16x16: center=(8,8), midThresh=max(2, round(2.88))=3, outerThresh=max(3, round(5.76))=6
+  assert.equal(getSpaceZone(8, 8, 16), 'core');
+  assert.equal(getSpaceZone(9, 8, 16), 'core'); // dist=1
+  assert.equal(getSpaceZone(10, 8, 16), 'core'); // dist=2
+  assert.equal(getSpaceZone(11, 8, 16), 'mid'); // dist=3
+  assert.equal(getSpaceZone(13, 8, 16), 'mid'); // dist=5
+  assert.equal(getSpaceZone(14, 8, 16), 'rim'); // dist=6
+  assert.equal(getSpaceZone(0, 0, 16), 'rim');
+
+  // 24x24: center=(12,12), midThresh=max(2, round(4.32))=4, outerThresh=max(3, round(8.64))=9
+  assert.equal(getSpaceZone(12, 12, 24), 'core');
+  assert.equal(getSpaceZone(15, 12, 24), 'core'); // dist=3
+  assert.equal(getSpaceZone(16, 12, 24), 'mid'); // dist=4
+  assert.equal(getSpaceZone(20, 12, 24), 'mid'); // dist=8
+  assert.equal(getSpaceZone(21, 12, 24), 'rim'); // dist=9
+  assert.equal(getSpaceZone(0, 0, 24), 'rim');
+
+  assert.equal(SPACE_ZONE_META.rim.goldBonusPct, 0);
+  assert.equal(SPACE_ZONE_META.rim.essencePerMin, 0);
+  assert.equal(SPACE_ZONE_META.mid.goldBonusPct, 15);
+  assert.equal(SPACE_ZONE_META.mid.essencePerMin, 0);
+  assert.equal(SPACE_ZONE_META.core.goldBonusPct, 30);
+  assert.equal(SPACE_ZONE_META.core.essencePerMin, 2);
+  console.log('[PASS] wave 21 getMaxMarchRange & Space Zones (16x16 & 24x24)');
 }
 
 const elapsedMs = (performance.now() - startMs).toFixed(1);

@@ -2,7 +2,7 @@
 // Shared across World Node, Web Atlas, and Open Agent SDK.
 
 import type { RiftEchoHint } from './fog.js';
-import type { CrownWinner, RealmSnapshot } from './index.js';
+import type { BeaconKind, CrownWinner, RealmSnapshot, TacticalBeacon } from './index.js';
 
 export interface RealmSummary {
   realmId: number;
@@ -106,4 +106,19 @@ export interface ExploreTileResponse {
   snapshot?: RealmSnapshot;
   error?: string;
   message?: string;
+}
+
+export interface PlaceBeaconRequest {
+  q: number;
+  r: number;
+  kind: BeaconKind;
+  note?: string;
+  fogView?: boolean;
+}
+
+export interface PlaceBeaconResponse {
+  ok: true;
+  beacon: TacticalBeacon;
+  beacons: TacticalBeacon[];
+  snapshot?: RealmSnapshot;
 }

@@ -911,11 +911,16 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
         )}
 
         {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name + clickable popover) */}
-        <div ref={drandPopRef} style={{ position: 'relative' }}>
+        <div ref={drandPopRef} style={{ position: 'relative', flexShrink: 1, minWidth: 0 }}>
           <button
             type="button"
             className={`stat-pill ${snapshot?.activeCataclysm ? 'cataclysm-pill' : ''}`}
-            style={{ cursor: 'pointer', border: showDrandPop ? '1.5px solid #38bdf8' : undefined }}
+            style={{
+              cursor: 'pointer',
+              border: showDrandPop ? '1.5px solid #38bdf8' : undefined,
+              maxWidth: 166,
+              overflow: 'hidden',
+            }}
             onClick={() => {
               setShowDrandPop((v) => !v);
               setShowShardPop(false);
@@ -942,7 +947,16 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   className="pixel-art"
                   style={{ width: 16, height: 16, flexShrink: 0, filter: 'drop-shadow(0 1px 0 #0e0a20)' }}
                 />
-                <span className="cataclysm-label" style={{ color: '#fbcfe8', fontSize: 11 }}>
+                <span
+                  className="cataclysm-label"
+                  style={{
+                    color: '#fbcfe8',
+                    fontSize: 11,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   {CATACLYSM_SHORT[snapshot.activeCataclysm.kind]}
                 </span>
               </>
@@ -956,7 +970,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               aria-label="drand Randomness Beacon"
               style={{
                 position: 'absolute',
-                right: 0,
+                right: 48,
                 top: 'calc(100% + 8px)',
                 width: 268,
                 padding: 11,
