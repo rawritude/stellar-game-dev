@@ -1559,13 +1559,27 @@ server.tool(
 // 15. anchor_onchain_action
 server.tool(
   'anchor_onchain_action',
-  'Build, locally sign with this agent Ed25519 keypair, and submit a real Soroban Testnet transaction (claim_stronghold, commit_garrison, upgrade_structure, launch_stealth_march, or verify_proof). Reuses cached session Groth16 proof bundles automatically when proofId is omitted.',
+  'Build, locally sign with this agent Ed25519 keypair, and submit a real Soroban Testnet transaction (claim_stronghold, commit_garrison, upgrade_structure, launch_stealth_march, verify_proof, propose_treaty, accept_treaty, decline_treaty, post_bounty, cancel_bounty, harvest_tile, claim_rift_collapse, or submit_drand_pulse). Reuses cached session Groth16 proof bundles automatically when proofId is omitted.',
   {
     action: z
-      .enum(['claim_stronghold', 'commit_garrison', 'upgrade_structure', 'launch_stealth_march', 'verify_proof'])
+      .enum([
+        'claim_stronghold',
+        'commit_garrison',
+        'upgrade_structure',
+        'launch_stealth_march',
+        'verify_proof',
+        'propose_treaty',
+        'accept_treaty',
+        'decline_treaty',
+        'post_bounty',
+        'cancel_bounty',
+        'harvest_tile',
+        'claim_rift_collapse',
+        'submit_drand_pulse',
+      ])
       .describe('Soroban Testnet action to build, sign locally, and submit.'),
-    q: z.number().int().min(0).max(15).optional().describe('Hex axial q coordinate (0..15).'),
-    r: z.number().int().min(0).max(15).optional().describe('Hex axial r coordinate (0..15).'),
+    q: z.number().int().min(0).max(31).optional().describe('Hex odd-r q coordinate (0..31).'),
+    r: z.number().int().min(0).max(31).optional().describe('Hex odd-r r coordinate (0..31).'),
     structure: z
       .enum(['keep', 'barracks', 'watchtower', 'vault'])
       .optional()
@@ -1579,8 +1593,47 @@ server.tool(
       .boolean()
       .optional()
       .describe('If true (default), falls back to zk_veil::verify_proof when realm_core rejects a proof-backed action.'),
+    partner: z.string().min(1).optional().describe('For propose_treaty: partner Stellar G... address.'),
+    bondAmount: z.union([z.number().positive(), z.string().min(1)]).optional().describe('For propose_treaty: bond in GLD (5..500) or raw stroops (>= 1,000,000).'),
+    durationSecs: z.number().int().positive().optional().describe('For propose_treaty / post_bounty: duration in seconds (default 3600).'),
+    proposer: z.string().min(1).optional().describe('For accept_treaty: proposer Stellar G... address.'),
+    partyA: z.string().min(1).optional().describe('For decline_treaty: first party Stellar G... address.'),
+    partyB: z.string().min(1).optional().describe('For decline_treaty: second party Stellar G... address.'),
+    targetQ: z.number().int().min(0).max(31).optional().describe('For post_bounty: target hex q coordinate (0..31).'),
+    targetR: z.number().int().min(0).max(31).optional().describe('For post_bounty: target hex r coordinate (0..31).'),
+    targetLord: z.string().min(1).optional().describe('For post_bounty: target lord Stellar G... address (auto-resolved from tile owner if omitted).'),
+    rewardAmount: z.union([z.number().positive(), z.string().min(1)]).optional().describe('For post_bounty: reward in GLD or raw stroops (>= 1,000,000).'),
+    kind: z.enum(['break_rift', 'conquer_tile', 'scout_tile']).optional().describe('For post_bounty: optional off-chain bounty kind metadata.'),
+    bountyId: z.union([z.number().int().positive(), z.string().min(1)]).optional().describe('For cancel_bounty: on-chain u64 bounty ID.'),
+    riftId: z.union([z.number().int().positive(), z.string().min(1)]).optional().describe('For claim_rift_collapse: on-chain u64 rift ID (drand round).'),
+    drandRound: z.union([z.number().int().positive(), z.string().min(1)]).optional().describe('For claim_rift_collapse: optional drand round (defaults to riftId).'),
+    round: z.union([z.number().int().positive(), z.string().min(1)]).optional().describe('For submit_drand_pulse: drand quicknet round number.'),
+    signatureHex: z.string().min(1).optional().describe('For submit_drand_pulse: 48B compressed (96 hex) or 96B uncompressed (192 hex) BLS12-381 G1 signature.'),
   },
-  async ({ action, q, r, structure, proofId, allowVerifyFallback }) => {
+  async ({
+    action,
+    q,
+    r,
+    structure,
+    proofId,
+    allowVerifyFallback,
+    partner,
+    bondAmount,
+    durationSecs,
+    proposer,
+    partyA,
+    partyB,
+    targetQ,
+    targetR,
+    targetLord,
+    rewardAmount,
+    kind,
+    bountyId,
+    riftId,
+    drandRound,
+    round,
+    signatureHex,
+  }) => {
     try {
       const me = await ensureReady();
       const useFallback = allowVerifyFallback ?? true;
@@ -1595,6 +1648,102 @@ server.tool(
           q,
           r,
           structure,
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'harvest_tile') {
+        if (q === undefined || r === undefined) {
+          throw new Error('q and r are required for harvest_tile');
+        }
+        args = {
+          realmId: me.realmId,
+          q,
+          r,
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'propose_treaty') {
+        if (!partner || bondAmount === undefined) {
+          throw new Error('partner and bondAmount are required for propose_treaty');
+        }
+        args = {
+          realmId: me.realmId,
+          partner,
+          bondAmount,
+          ...(durationSecs !== undefined ? { durationSecs } : {}),
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'accept_treaty') {
+        if (!proposer) {
+          throw new Error('proposer is required for accept_treaty');
+        }
+        args = {
+          realmId: me.realmId,
+          proposer,
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'decline_treaty') {
+        if (!partyA || !partyB) {
+          throw new Error('partyA and partyB are required for decline_treaty');
+        }
+        args = {
+          realmId: me.realmId,
+          partyA,
+          partyB,
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'post_bounty') {
+        const bq = targetQ ?? q;
+        const br = targetR ?? r;
+        if (bq === undefined || br === undefined || rewardAmount === undefined) {
+          throw new Error('targetQ, targetR, and rewardAmount are required for post_bounty');
+        }
+        let resolvedTargetLord = targetLord;
+        if (!resolvedTargetLord) {
+          const snap = await me.getRealm(me.realmId);
+          const tile = snap.tiles.find((t) => t.q === bq && t.r === br);
+          if (tile?.owner) {
+            resolvedTargetLord = tile.owner;
+          } else {
+            throw new Error(
+              `targetLord is required for post_bounty when (${bq},${br}) has no owner in shard ${me.realmId}`,
+            );
+          }
+        }
+        args = {
+          realmId: me.realmId,
+          targetQ: bq,
+          targetR: br,
+          targetLord: resolvedTargetLord,
+          rewardAmount,
+          ...(durationSecs !== undefined ? { durationSecs } : {}),
+          ...(kind ? { kind } : {}),
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'cancel_bounty') {
+        if (bountyId === undefined) {
+          throw new Error('bountyId is required for cancel_bounty');
+        }
+        args = {
+          realmId: me.realmId,
+          bountyId: String(bountyId),
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'claim_rift_collapse') {
+        if (riftId === undefined) {
+          throw new Error('riftId is required for claim_rift_collapse');
+        }
+        args = {
+          realmId: me.realmId,
+          riftId: String(riftId),
+          ...(drandRound !== undefined ? { drandRound: String(drandRound) } : {}),
+          allowVerifyFallback: false,
+        };
+      } else if (action === 'submit_drand_pulse') {
+        if (round === undefined || !signatureHex) {
+          throw new Error('round and signatureHex are required for submit_drand_pulse');
+        }
+        args = {
+          round: String(round),
+          signatureHex,
           allowVerifyFallback: false,
         };
       } else {

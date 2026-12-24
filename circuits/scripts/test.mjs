@@ -240,14 +240,15 @@ async function runStealthMarchTests() {
 
   const marchCases = [
     { label: "short positive move (2,2)->(4,3), dist=3 <= 3", originQ: 2, originR: 2, targetQ: 4, targetR: 3, maxRange: 3, vanguard: 5, ranger: 3, arcanist: 2, raider: 0, maxSquadUnits: 20 },
-    { label: "opposite-sign diagonal (5,5)->(7,3), dist=2 <= 2", originQ: 5, originR: 5, targetQ: 7, targetR: 3, maxRange: 2, vanguard: 1, ranger: 0, arcanist: 0, raider: 4, maxSquadUnits: 10 },
-    { label: "negative direction (6,7)->(4,5), dist=4 <= 4", originQ: 6, originR: 7, targetQ: 4, targetR: 5, maxRange: 4, vanguard: 10, ranger: 10, arcanist: 5, raider: 5, maxSquadUnits: 30 },
-    { label: "max 16x16 board span (0,0)->(15,15), dist=30 <= 30", originQ: 0, originR: 0, targetQ: 15, targetR: 15, maxRange: 30, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
-    { label: "max 16x16 negative span (15,15)->(0,0), dist=30 <= 30", originQ: 15, originR: 15, targetQ: 0, targetR: 0, maxRange: 30, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
-    { label: "extended coord (9,12)->(10,15), dist=4 <= 4", originQ: 9, originR: 12, targetQ: 10, targetR: 15, maxRange: 4, vanguard: 2, ranger: 1, arcanist: 0, raider: 1, maxSquadUnits: 10 },
-    { label: "24x24 frontier march (20,18)->(23,19), dist=4 <= 4", originQ: 20, originR: 18, targetQ: 23, targetR: 19, maxRange: 4, vanguard: 3, ranger: 2, arcanist: 1, raider: 1, maxSquadUnits: 10 },
-    { label: "max 32x32 board span (0,0)->(31,31), dist=62 <= 62", originQ: 0, originR: 0, targetQ: 31, targetR: 31, maxRange: 62, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
-    { label: "max 32x32 negative span (31,31)->(0,0), dist=62 <= 62", originQ: 31, originR: 31, targetQ: 0, targetR: 0, maxRange: 62, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "odd-r visual edge neighbor (2,10)->(1,9), dist=1 <= 1", originQ: 2, originR: 10, targetQ: 1, targetR: 9, maxRange: 1, vanguard: 3, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 10 },
+    { label: "opposite-sign diagonal (5,5)->(6,3), dist=2 <= 2", originQ: 5, originR: 5, targetQ: 6, targetR: 3, maxRange: 2, vanguard: 1, ranger: 0, arcanist: 0, raider: 4, maxSquadUnits: 10 },
+    { label: "negative direction (6,7)->(4,5), dist=3 <= 3", originQ: 6, originR: 7, targetQ: 4, targetR: 5, maxRange: 3, vanguard: 10, ranger: 10, arcanist: 5, raider: 5, maxSquadUnits: 30 },
+    { label: "max 16x16 board span (0,0)->(15,15), dist=23 <= 23", originQ: 0, originR: 0, targetQ: 15, targetR: 15, maxRange: 23, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "max 16x16 negative span (15,15)->(0,0), dist=23 <= 23", originQ: 15, originR: 15, targetQ: 0, targetR: 0, maxRange: 23, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "extended coord (9,12)->(10,15), dist=3 <= 3", originQ: 9, originR: 12, targetQ: 10, targetR: 15, maxRange: 3, vanguard: 2, ranger: 1, arcanist: 0, raider: 1, maxSquadUnits: 10 },
+    { label: "24x24 frontier march (20,18)->(23,19), dist=4 <= 4", originQ: 20, originR: 18, targetQ: 23, targetR: 19, maxRange: 4, vanguard: 3, ranger: 2, arcanist: 0, raider: 1, maxSquadUnits: 10 },
+    { label: "max 32x32 board span (0,0)->(31,31), dist=47 <= 47", originQ: 0, originR: 0, targetQ: 31, targetR: 31, maxRange: 47, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "max 32x32 negative span (31,31)->(0,0), dist=47 <= 47", originQ: 31, originR: 31, targetQ: 0, targetR: 0, maxRange: 47, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
     { label: "zero distance stay-in-place (3,4)->(3,4), dist=0 <= 1", originQ: 3, originR: 4, targetQ: 3, targetR: 4, maxRange: 1, vanguard: 2, ranger: 2, arcanist: 0, raider: 0, maxSquadUnits: 4 },
   ];
 
@@ -291,12 +292,12 @@ async function runStealthMarchTests() {
     });
   }
 
-  await expectConstraintFailure("rejects hex distance > maxRange (positive dq, dr: dist=3 > 2)", async () => {
+  await expectConstraintFailure("rejects hex distance > maxRange (positive odd-r: (5,5)->(8,6) dist=3 > 2)", async () => {
     await proveStealthMarch({
       originQ: 5,
       originR: 5,
-      targetQ: 7,
-      targetR: 6, // dq=2, dr=1, ds=3 => dist=3
+      targetQ: 8,
+      targetR: 6, // odd-r axial: (3,5)->(5,6) => dq=2, dr=1, ds=3 => dist=3
       maxRange: 2,
       vanguard: 3,
       ranger: 0,

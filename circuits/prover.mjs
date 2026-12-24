@@ -65,7 +65,9 @@ export function computeThreatTier(totalUnits, trap) {
 }
 
 export function computeHexDistance(originQ, originR, targetQ, targetR) {
-  const dq = targetQ - originQ;
+  const ax1 = originQ - (originR >> 1);
+  const ax2 = targetQ - (targetR >> 1);
+  const dq = ax2 - ax1;
   const dr = targetR - originR;
   return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
 }

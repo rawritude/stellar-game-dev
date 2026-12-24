@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   BIOME_META,
   hexDistance,
+  hexNeighbors,
   totalSquadUnits,
   type GameEvent,
   type RealmSnapshot,
@@ -12,7 +13,6 @@ import {
 } from '@hex-and-dagger/game-core';
 import { JuiceEngine, idleBounce } from '@hex-and-dagger/game-juice';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
-import { shortAddress } from '../lib/wallet';
 import { sound } from '../lib/sound';
 import {
   ALL_SPRITE_URLS,
@@ -34,7 +34,6 @@ import {
   MOB_SPRITES,
   RELIC_ICONS,
   TRAP_ICONS,
-  UNIT_PORTRAITS,
   UNIT_SPRITES,
 } from '../lib/sprites';
 import type {
@@ -54,11 +53,34 @@ import {
   type FogTileVisibility,
 } from '../lib/fogRenderer';
 import {
+  HEX_SIZE,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  SQRT3,
+  ZOOM_PRESET_CLOSE,
+  ZOOM_PRESET_REGION,
+  ZOOM_PRESET_REGION_CLEARING,
+  ZOOM_PRESET_WORLD,
+  axialToPixel,
+  clampPan,
+  computeFitZoom,
+  computeMinimapTransform,
+  drawRoundedRect,
+  getBoardCenter,
+  getViewportLayout as computeViewportLayout,
+  getZoomLod,
+  hexCorners,
+  oddREdgeNeighbor,
+  pixelToHex,
+  traceHex,
+  type ZoomLod,
+} from '../lib/hexCamera';
+import { AtlasMinimap, renderAtlasMinimap } from './AtlasMinimap';
+import { TileHoverTooltip, classifyTargetTile } from './TileHoverTooltip';
+import {
   ChevronRight,
-  ChevronUp,
   Compass,
   Crosshair,
-  Minus,
   Radar,
 } from 'lucide-react';
 
@@ -75,8 +97,6 @@ interface CachedSnapshotIndices {
   frontierSet: Set<string>;
   sortedTiles: FogTile[];
 }
-
-type ZoomLod = 'close' | 'region' | 'world';
 
 interface ActiveClashAnim {
   x: number;
@@ -136,170 +156,7 @@ interface HexAtlasCanvasProps {
   showMinimap?: boolean;
 }
 
-const HEX_SIZE = 48;
-const SQRT3 = Math.sqrt(3);
-const MIN_ZOOM = 0.36;
-const MAX_ZOOM = 2.0;
-
-const LOD_CLOSE_MIN = 1.15;
-const LOD_REGION_MIN = 0.72;
-const ZOOM_PRESET_CLOSE = 1.32;
-const ZOOM_PRESET_REGION = 0.96;
-const ZOOM_PRESET_REGION_CLEARING = 1.08;
-const ZOOM_PRESET_WORLD = 0.62;
 const FOG_REVEAL_DURATION_MS = 450;
-
-function getZoomLod(z: number): ZoomLod {
-  if (z >= LOD_CLOSE_MIN) return 'close';
-  if (z >= LOD_REGION_MIN) return 'region';
-  return 'world';
-}
-
-/**
- * Balanced odd-r offset projection so any N×N logical grid (10×10, 16×16, etc.)
- * renders as a crisp, centered rectangular hex continent archipelago.
- */
-function axialToPixel(q: number, r: number): { x: number; y: number } {
-  return {
-    x: HEX_SIZE * SQRT3 * (q + (r % 2 === 1 ? 0.5 : 0)),
-    y: HEX_SIZE * 1.5 * r,
-  };
-}
-
-/**
- * Visual odd-r hex neighbor offsets ordered strictly to match pointy-top
- * hexCorners edges i=0..5 (edge i connects pts[i] -> pts[(i+1)%6]):
- * 0: East (0°), 1: SE (60°), 2: SW (120°), 3: West (180°), 4: NW (240°), 5: NE (300°).
- */
-const ODD_R_EDGE_DIRS_EVEN: ReadonlyArray<[number, number]> = [
-  [1, 0],
-  [0, 1],
-  [-1, 1],
-  [-1, 0],
-  [-1, -1],
-  [0, -1],
-];
-const ODD_R_EDGE_DIRS_ODD: ReadonlyArray<[number, number]> = [
-  [1, 0],
-  [1, 1],
-  [0, 1],
-  [-1, 0],
-  [0, -1],
-  [1, -1],
-];
-
-function oddREdgeNeighbor(q: number, r: number, edgeIdx: number): { q: number; r: number } {
-  const dirs = r % 2 === 1 ? ODD_R_EDGE_DIRS_ODD : ODD_R_EDGE_DIRS_EVEN;
-  const [dq, dr] = dirs[edgeIdx];
-  return { q: q + dq, r: r + dr };
-}
-
-/** Visual odd-r hex neighbors (used for connected domain road links & frontier checks). */
-function oddRNeighbors(q: number, r: number, gridSize = 16): Array<{ q: number; r: number }> {
-  const dirs = r % 2 === 1 ? ODD_R_EDGE_DIRS_ODD : ODD_R_EDGE_DIRS_EVEN;
-  return dirs
-    .map(([dq, dr]) => ({ q: q + dq, r: r + dr }))
-    .filter((c) => c.q >= 0 && c.q < gridSize && c.r >= 0 && c.r < gridSize);
-}
-
-function hexCorners(cx: number, cy: number, size: number): Array<{ x: number; y: number }> {
-  const pts: Array<{ x: number; y: number }> = [];
-  for (let i = 0; i < 6; i++) {
-    const angle = (Math.PI / 180) * (60 * i - 30);
-    pts.push({
-      x: cx + size * Math.cos(angle),
-      y: cy + size * Math.sin(angle),
-    });
-  }
-  return pts;
-}
-
-function traceHex(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number) {
-  const pts = hexCorners(cx, cy, size);
-  ctx.beginPath();
-  ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < 6; i++) {
-    ctx.lineTo(pts[i].x, pts[i].y);
-  }
-  ctx.closePath();
-}
-
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
-  ctx.closePath();
-}
-
-// Compute exact world-space bounding box of any N×N odd-r rectangular hex continent
-function getBoardBounds(gridSize = 16) {
-  const minX = -HEX_SIZE * SQRT3 * 0.5 - 16;
-  const maxX = HEX_SIZE * SQRT3 * gridSize + 16;
-  const minY = -HEX_SIZE - 16;
-  const maxY = HEX_SIZE * (1.5 * (gridSize - 1) + 1) + 22;
-  return {
-    minX,
-    maxX,
-    minY,
-    maxY,
-    width: Math.max(100, maxX - minX),
-    height: Math.max(100, maxY - minY),
-  };
-}
-
-// Compute exact geometric center of any N×N odd-r offset rectangular grid
-function getBoardCenter(gridSize = 16) {
-  const maxX = HEX_SIZE * SQRT3 * (gridSize - 0.5);
-  const maxY = HEX_SIZE * 1.5 * (gridSize - 1);
-  return { x: maxX / 2, y: maxY / 2 };
-}
-
-// Shared minimap projection used by both rendering and click/drag panning so
-// coordinates stay aligned across 16×16, 24×24, and 32×32 shards without drift.
-function computeMinimapTransform(mmW: number, mmH: number, gridSize: number) {
-  const bounds = getBoardBounds(gridSize);
-  const pad = gridSize >= 24 ? 5 : 6;
-  const innerW = Math.max(1, mmW - pad * 2);
-  const innerH = Math.max(1, mmH - pad * 2);
-  const scale = Math.min(innerW / bounds.width, innerH / bounds.height);
-  const offX = (mmW - bounds.width * scale) / 2;
-  const offY = (mmH - bounds.height * scale) / 2;
-  return { bounds, scale, offX, offY };
-}
-
-type TargetKind = 'reinforce' | 'rift' | 'conquer';
-
-function classifyTargetTile(
-  tile: TileState,
-  rift: RiftDungeon | undefined,
-  snap: RealmSnapshot,
-  myAddr: string | null,
-): TargetKind {
-  const myLord = myAddr ? snap.lords[myAddr] : null;
-  const tileOwnerLord = tile.owner ? snap.lords[tile.owner] : null;
-  const isMyTile = Boolean(myAddr && tile.owner === myAddr);
-  const isWarbandAlly = Boolean(
-    myLord?.warbandId && tileOwnerLord?.warbandId && myLord.warbandId === tileOwnerLord.warbandId,
-  );
-  const isMyClaimedRift = Boolean(myAddr && rift && rift.status === 'claimed' && rift.claimer === myAddr);
-  if (isMyTile || isWarbandAlly || isMyClaimedRift) return 'reinforce';
-  if (rift && rift.status !== 'collapsed') return 'rift';
-  return 'conquer';
-}
 
 const MARCH_UNIT_ORDER: ReadonlyArray<UnitKey> = ['vanguard', 'ranger', 'arcanist', 'raider'];
 
@@ -524,7 +381,6 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const minimapDragRef = useRef(false);
   const lastBoardKeyRef = useRef<string | null>(null);
   const reinforceRingsRef = useRef<Array<{ x: number; y: number; bornAt: number; color?: string }>>([]);
   const revealRipplesRef = useRef<Array<{ x: number; y: number; bornAt: number }>>([]);
@@ -1044,39 +900,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     autoExplore,
   };
 
-  const getViewportLayout = (rectW: number, rectH: number, mode: 'fit' | 'focus') => {
-    const leftReserve = stateRef.current.leftCollapsed
-      ? rectW >= 900
-        ? 64
-        : 16
-      : rectW >= 1180
-        ? 352
-        : rectW >= 900
-          ? 312
-          : 16;
-    const rightReserve = stateRef.current.rightCollapsed
-      ? 24
-      : rectW >= 1180
-        ? 387
-        : rectW >= 900
-          ? 342
-          : 16;
-    const topReserve = mode === 'fit' ? 84 : 74;
-    // Bottom reserve keeps bottom-row hexes & YOU badges cleanly above the bottom zoom bar.
-    const bottomReserve =
-      mode === 'fit' ? 82 : Math.min(148, Math.max(82, rectH * 0.18));
-    const centerScreenX =
-      rectW >= 900 ? leftReserve + (rectW - leftReserve - rightReserve) / 2 : rectW / 2;
-    const centerScreenY = topReserve + Math.max(100, rectH - topReserve - bottomReserve) / 2;
-    return {
-      leftReserve,
-      rightReserve,
-      topReserve,
-      bottomReserve,
-      centerScreenX,
-      centerScreenY,
-    };
-  };
+  const getViewportLayout = (rectW: number, rectH: number, mode: 'fit' | 'focus') =>
+    computeViewportLayout(
+      rectW,
+      rectH,
+      mode,
+      Boolean(stateRef.current.leftCollapsed),
+      Boolean(stateRef.current.rightCollapsed),
+    );
 
   const clampCamera = (
     x: number,
@@ -1085,19 +916,17 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     rectW: number,
     rectH: number,
     gridSize: number,
-  ) => {
-    const bounds = getBoardBounds(gridSize);
-    const { centerScreenX, centerScreenY } = getViewportLayout(rectW, rectH, 'focus');
-    const slack = 64;
-    const minX = centerScreenX - bounds.maxX * zoom - slack;
-    const maxX = centerScreenX - bounds.minX * zoom + slack;
-    const minY = centerScreenY - bounds.maxY * zoom - slack;
-    const maxY = centerScreenY - bounds.minY * zoom + slack;
-    return {
-      x: Math.max(minX, Math.min(maxX, x)),
-      y: Math.max(minY, Math.min(maxY, y)),
-    };
-  };
+  ) =>
+    clampPan(
+      x,
+      y,
+      zoom,
+      rectW,
+      rectH,
+      gridSize,
+      Boolean(stateRef.current.leftCollapsed),
+      Boolean(stateRef.current.rightCollapsed),
+    );
 
   const findMyPrimaryKeep = (snap: FogSnapshot | null, addr: string | null): FogTile | null => {
     if (!snap || !addr) return null;
@@ -1127,14 +956,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     return { x: sumX / pool.length, y: sumY / pool.length };
   };
 
-  const computeFitZoom = (rectW: number, rectH: number, gridSize: number): number => {
-    const bounds = getBoardBounds(gridSize);
-    const { leftReserve, rightReserve, topReserve, bottomReserve } =
-      getViewportLayout(rectW, rectH, 'fit');
-    const availW = Math.max(300, rectW - leftReserve - rightReserve - 16);
-    const availH = Math.max(260, rectH - topReserve - bottomReserve);
-    return Math.min(1.06, Math.max(MIN_ZOOM, Math.min(availW / bounds.width, availH / bounds.height)));
-  };
+  const fitZoomForViewport = (rectW: number, rectH: number, gridSize: number): number =>
+    computeFitZoom(
+      rectW,
+      rectH,
+      gridSize,
+      Boolean(stateRef.current.leftCollapsed),
+      Boolean(stateRef.current.rightCollapsed),
+    );
 
   const resetCamera = (immediate = false) => {
     const canvas = canvasRef.current;
@@ -1144,7 +973,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const gridSize = snap?.gridSize ?? 16;
     const center = getBoardCenter(gridSize);
     const { centerScreenX, centerScreenY } = getViewportLayout(rect.width, rect.height, 'fit');
-    const fitZoom = computeFitZoom(rect.width, rect.height, gridSize);
+    const fitZoom = fitZoomForViewport(rect.width, rect.height, gridSize);
     const next = {
       x: centerScreenX - center.x * fitZoom,
       y: centerScreenY - center.y * fitZoom,
@@ -1202,7 +1031,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     if (preset === 'world') {
       const targetZoom = Math.min(
         ZOOM_PRESET_WORLD,
-        computeFitZoom(rect.width, rect.height, gridSize),
+        fitZoomForViewport(rect.width, rect.height, gridSize),
       );
       const center = getBoardCenter(gridSize);
       const { centerScreenX, centerScreenY } = getViewportLayout(rect.width, rect.height, 'fit');
@@ -1372,7 +1201,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     };
   }, []);
 
-  // Convert screen coordinates to tile coordinate
+  // Convert screen coordinates to tile coordinate (O(1) odd-r inverse projection)
   const hitTestTile = (clientX: number, clientY: number): FogTile | null => {
     const canvas = canvasRef.current;
     const snap = stateRef.current.snapshot;
@@ -1382,18 +1211,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     const sy = clientY - rect.top;
     const wx = (sx - camRef.current.x) / camRef.current.zoom;
     const wy = (sy - camRef.current.y) / camRef.current.zoom;
-
-    let best: TileState | null = null;
-    let bestDist = HEX_SIZE * 0.96;
-    for (const tile of snap.tiles) {
-      const p = axialToPixel(tile.q, tile.r);
-      const d = Math.hypot(wx - p.x, wy - p.y);
-      if (d < bestDist) {
-        bestDist = d;
-        best = tile;
-      }
+    const coord = pixelToHex(wx, wy, snap.gridSize);
+    if (!coord) return null;
+    const cached = snapCacheRef.current;
+    if (cached && cached.snapshot === snap) {
+      return cached.tileByCoord.get(`${coord.q},${coord.r}`) ?? null;
     }
-    return best;
+    return snap.tiles.find((t) => t.q === coord.q && t.r === coord.r) ?? null;
   };
 
   useEffect(() => {
@@ -1696,7 +1520,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         if (fogMode) {
           for (const tile of snap.tiles as FogTile[]) {
             if (getTileVisibility(tile) !== 'unexplored') continue;
-            const touchesKnown = oddRNeighbors(tile.q, tile.r, snap.gridSize).some((n) => {
+            const touchesKnown = hexNeighbors(tile.q, tile.r, snap.gridSize).some((n) => {
               const nb = tileMap.get(`${n.q},${n.r}`);
               return nb ? getTileVisibility(nb) !== 'unexplored' : false;
             });
@@ -1734,13 +1558,13 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       const targetedCoordSet = new Set<string>();
       if (hoveredCoord) {
         coordFocusSet.add(`${hoveredCoord.q},${hoveredCoord.r}`);
-        for (const nb of oddRNeighbors(hoveredCoord.q, hoveredCoord.r, snap.gridSize)) {
+        for (const nb of hexNeighbors(hoveredCoord.q, hoveredCoord.r, snap.gridSize)) {
           coordFocusSet.add(`${nb.q},${nb.r}`);
         }
       }
       if (sel) {
         coordFocusSet.add(`${sel.q},${sel.r}`);
-        for (const nb of oddRNeighbors(sel.q, sel.r, snap.gridSize)) {
+        for (const nb of hexNeighbors(sel.q, sel.r, snap.gridSize)) {
           coordFocusSet.add(`${nb.q},${nb.r}`);
         }
       }
@@ -2144,7 +1968,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           if (!owner) continue;
           const p1 = axialToPixel(tile.q, tile.r);
           if (!inView(p1.x, p1.y)) continue;
-          for (const n of oddRNeighbors(tile.q, tile.r, snap.gridSize)) {
+          for (const n of hexNeighbors(tile.q, tile.r, snap.gridSize)) {
             const neighbor = tileByCoord.get(`${n.q},${n.r}`);
             if (!neighbor || neighbor.owner !== tile.owner) continue;
             if (fogMode && getTileVisibility(neighbor) === 'unexplored') continue;
@@ -2547,7 +2371,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           totalSquadUnits(tile.neutralGuards) > 0
         ) {
           // CLOSE LOD & VISIBLE ONLY: hide tiny wilderness neutral mob sprites in Region/World views so the map breathes!
-          const isFrontier = oddRNeighbors(tile.q, tile.r, snap.gridSize).some((n) => {
+          const isFrontier = hexNeighbors(tile.q, tile.r, snap.gridSize).some((n) => {
             const nb = tileByCoord.get(`${n.q},${n.r}`);
             return Boolean((nb && nb.owner) || riftByCoord.has(`${n.q},${n.r}`));
           });
@@ -3421,255 +3245,21 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       const myHomeKeep = findMyPrimaryKeep(fSnap, myAddr);
       const mmCanvas = minimapCanvasRef.current;
       if (mmCanvas) {
-        const mmRect = mmCanvas.getBoundingClientRect();
-        const mmW = mmCanvas.clientWidth || Math.max(100, Math.round(mmRect.width));
-        const mmH = mmCanvas.clientHeight || Math.max(100, Math.round(mmRect.height));
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        if (mmCanvas.width !== Math.round(mmW * dpr) || mmCanvas.height !== Math.round(mmH * dpr)) {
-          mmCanvas.width = Math.round(mmW * dpr);
-          mmCanvas.height = Math.round(mmH * dpr);
-        }
-        const mctx = mmCanvas.getContext('2d');
-        if (mctx) {
-          mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          // Deep twilight sea backdrop
-          mctx.fillStyle = '#090b1d';
-          mctx.fillRect(0, 0, mmW, mmH);
-
-          const { bounds, scale, offX, offY } = computeMinimapTransform(mmW, mmH, snap.gridSize);
-
-          const toMm = (wx: number, wy: number) => ({
-            x: (wx - bounds.minX) * scale + offX,
-            y: (wy - bounds.minY) * scale + offY,
-          });
-
-          const isDenseGrid = snap.gridSize >= 24;
-          const dotSize = Math.max(2.2, Math.min(8.5, HEX_SIZE * 1.45 * scale));
-          const ownerSize = dotSize * (isDenseGrid ? 1.06 : 1.12);
-          const biomeSize = dotSize * (isDenseGrid ? 0.94 : 0.96);
-          const mineStrokeW = Math.max(0.7, Math.min(1, dotSize * 0.22));
-
-          mctx.save();
-          mctx.beginPath();
-          mctx.rect(0, 0, mmW, mmH);
-          mctx.clip();
-
-          // Every hex dot colored by fog visibility + biome/owner faction color!
-          for (const tile of snap.tiles as FogTile[]) {
-            const vis = fogMode ? getTileVisibility(tile) : 'visible';
-            const wp = axialToPixel(tile.q, tile.r);
-            const mp = toMm(wp.x, wp.y);
-
-            if (fogMode && vis === 'unexplored') {
-              mctx.fillStyle = '#0b081a';
-              mctx.fillRect(
-                mp.x - dotSize * 0.5,
-                mp.y - dotSize * 0.5,
-                dotSize,
-                dotSize,
-              );
-              continue;
-            }
-
-            const biomeFill = BIOME_META[tile.biome].fill;
-            const owner = tile.owner ? snap.lords[tile.owner] : null;
-            const isMine = Boolean(myAddr && tile.owner === myAddr);
-
-            if (owner) {
-              // Crisp faction-claimed pixel block
-              mctx.fillStyle = owner.color;
-              mctx.fillRect(
-                mp.x - ownerSize * 0.5,
-                mp.y - ownerSize * 0.5,
-                ownerSize,
-                ownerSize,
-              );
-              if (fogMode && vis === 'explored') {
-                mctx.fillStyle = 'rgba(11, 9, 28, 0.45)';
-                mctx.fillRect(
-                  mp.x - ownerSize * 0.5,
-                  mp.y - ownerSize * 0.5,
-                  ownerSize,
-                  ownerSize,
-                );
-              }
-              if (isMine) {
-                mctx.strokeStyle = '#ffffff';
-                mctx.lineWidth = mineStrokeW;
-                mctx.strokeRect(
-                  mp.x - ownerSize * 0.5 + mineStrokeW * 0.5,
-                  mp.y - ownerSize * 0.5 + mineStrokeW * 0.5,
-                  Math.max(1, ownerSize - mineStrokeW),
-                  Math.max(1, ownerSize - mineStrokeW),
-                );
-              }
-            } else {
-              mctx.fillStyle = biomeFill;
-              mctx.fillRect(
-                mp.x - biomeSize * 0.5,
-                mp.y - biomeSize * 0.5,
-                biomeSize,
-                biomeSize,
-              );
-              if (fogMode && vis === 'explored') {
-                mctx.fillStyle = 'rgba(11, 9, 28, 0.54)';
-                mctx.fillRect(
-                  mp.x - biomeSize * 0.5,
-                  mp.y - biomeSize * 0.5,
-                  biomeSize,
-                  biomeSize,
-                );
-              }
-            }
-          }
-
-          // Pulsing Home dot on the player's primary Keep!
-          if (myHomeKeep) {
-            const hwp = axialToPixel(myHomeKeep.q, myHomeKeep.r);
-            const hmp = toMm(hwp.x, hwp.y);
-            const hPulse = 0.5 + 0.5 * Math.sin(t * 5.2);
-            const hCore = Math.max(2.1, Math.min(2.9, dotSize * 0.58));
-            mctx.save();
-            mctx.beginPath();
-            mctx.arc(hmp.x, hmp.y, hCore + 1.2 + hPulse * (isDenseGrid ? 2.2 : 3), 0, Math.PI * 2);
-            mctx.strokeStyle = `rgba(253, 224, 71, ${0.45 + hPulse * 0.5})`;
-            mctx.lineWidth = isDenseGrid ? 1.2 : 1.4;
-            mctx.stroke();
-            mctx.beginPath();
-            mctx.arc(hmp.x, hmp.y, hCore, 0, Math.PI * 2);
-            mctx.fillStyle = '#fde047';
-            mctx.fill();
-            mctx.restore();
-          }
-
-          // Pulsing magenta-gold dots for discovered active Rift Dungeons
-          for (const rf of snap.rifts) {
-            if (rf.status === 'collapsed') continue;
-            if (fogMode) {
-              const rfTile = tileByCoord.get(`${rf.q},${rf.r}`);
-              if (rfTile && getTileVisibility(rfTile) === 'unexplored') continue;
-            }
-            const wp = axialToPixel(rf.q, rf.r);
-            const mp = toMm(wp.x, wp.y);
-            const rPulse = 0.6 + 0.4 * Math.sin(t * 6.5 + rf.q + rf.r);
-            const rBase = Math.max(1.9, Math.min(2.7, dotSize * 0.5));
-            const rad = rBase + rPulse * (isDenseGrid ? 1.5 : 2.1);
-            mctx.save();
-            mctx.beginPath();
-            mctx.arc(mp.x, mp.y, rad, 0, Math.PI * 2);
-            mctx.fillStyle =
-              rf.status === 'claimed'
-                ? '#2dd4bf'
-                : rf.status === 'telegraph'
-                  ? '#fbbf24'
-                  : '#f472b6';
-            mctx.fill();
-            mctx.lineWidth = isDenseGrid ? 1 : 1.2;
-            mctx.strokeStyle = '#fef08a';
-            mctx.stroke();
-            mctx.restore();
-          }
-
-          // Animated dashed lines + moving squad dot for visible active marches on minimap
-          mctx.save();
-          mctx.setLineDash([2.5, 2]);
-          mctx.lineDashOffset = -t * 10;
-          const nowMm = Date.now();
-          for (const march of snap.marches) {
-            if (march.status === 'resolved' || march.status === 'expired') continue;
-            const lordMm = snap.lords[march.attacker];
-            const isMineMm = Boolean(myAddr && march.attacker === myAddr);
-            const isAllyMm = Boolean(!isMineMm && myWarbandId !== null && lordMm?.warbandId === myWarbandId);
-            if (fogMode && !isMineMm && !isAllyMm) {
-              const originTile = tileByCoord.get(`${march.fromQ},${march.fromR}`);
-              if (originTile && getTileVisibility(originTile) === 'unexplored') continue;
-            }
-            const fromW = axialToPixel(march.fromQ, march.fromR);
-            const fromM = toMm(fromW.x, fromW.y);
-            let tq = march.revealedTargetQ;
-            let tr = march.revealedTargetR;
-            if (tq === undefined && myAddr && march.attacker === myAddr) {
-              const w = getMarchWitness(myAddr, march.id, march.marchCommitment);
-              if (w) {
-                tq = w.targetQ;
-                tr = w.targetR;
-              }
-            }
-            if (tq !== undefined && tr !== undefined) {
-              const toW = axialToPixel(tq, tr);
-              const toM = toMm(toW.x, toW.y);
-              const isKnownMm = Boolean(isMineMm || isAllyMm || march.revealedSquad);
-              const mColor = isKnownMm ? '#ffffff' : '#c084fc';
-              const totMm = Math.max(1500, march.etaAt - march.launchedAt);
-              const progMm = Math.max(0, Math.min(1, (nowMm - march.launchedAt) / totMm));
-              mctx.strokeStyle = mColor;
-              mctx.lineWidth = 1.5;
-              mctx.beginPath();
-              mctx.moveTo(fromM.x, fromM.y);
-              mctx.lineTo(toM.x, toM.y);
-              mctx.stroke();
-
-              mctx.fillStyle = isKnownMm ? (lordMm?.color || '#fde047') : '#c084fc';
-              mctx.beginPath();
-              mctx.arc(
-                fromM.x + (toM.x - fromM.x) * progMm,
-                fromM.y + (toM.y - fromM.y) * progMm,
-                isDenseGrid ? 1.8 : 2.2,
-                0,
-                Math.PI * 2,
-              );
-              mctx.fill();
-            } else {
-              // Hidden rival march origin ping (stealth violet!)
-              const ping = 0.6 + 0.4 * Math.sin(t * 7 + march.fromQ);
-              mctx.fillStyle = `rgba(192, 132, 252, ${ping})`;
-              mctx.beginPath();
-              mctx.arc(fromM.x, fromM.y, isDenseGrid ? 2.0 : 2.5, 0, Math.PI * 2);
-              mctx.fill();
-            }
-          }
-          mctx.restore();
-          mctx.restore(); // end minimap content clip
-
-          // Bright camera viewport rectangle showing visible map window
-          const leftInset = stateRef.current.leftCollapsed
-            ? rect.width >= 900
-              ? 64
-              : 0
-            : rect.width >= 1180
-              ? 352
-              : rect.width >= 900
-                ? 312
-                : 0;
-          const rightInset = stateRef.current.rightCollapsed
-            ? 0
-            : rect.width >= 1180
-              ? 387
-              : rect.width >= 900
-                ? 342
-                : 0;
-          const visLeftW = (leftInset - cam.x) / cam.zoom;
-          const visRightW = (rect.width - rightInset - cam.x) / cam.zoom;
-          const visTopW = (68 - cam.y) / cam.zoom;
-          const visBotW = (rect.height - 64 - cam.y) / cam.zoom;
-
-          const pTL = toMm(visLeftW, visTopW);
-          const pBR = toMm(visRightW, visBotW);
-          const vx0 = Math.max(1, Math.min(mmW - 5, pTL.x));
-          const vy0 = Math.max(1, Math.min(mmH - 5, pTL.y));
-          const vx1 = Math.max(vx0 + 4, Math.min(mmW - 1, pBR.x));
-          const vy1 = Math.max(vy0 + 4, Math.min(mmH - 1, pBR.y));
-          const vw = vx1 - vx0;
-          const vh = vy1 - vy0;
-
-          mctx.save();
-          mctx.strokeStyle = '#fef08a';
-          mctx.lineWidth = 1.6;
-          mctx.strokeRect(vx0, vy0, vw, vh);
-          mctx.fillStyle = 'rgba(254, 240, 138, 0.09)';
-          mctx.fillRect(vx0, vy0, vw, vh);
-          mctx.restore();
-        }
+        renderAtlasMinimap({
+          mmCanvas,
+          snap,
+          tileByCoord,
+          myAddr,
+          myWarbandId,
+          myHomeKeep,
+          fogMode,
+          t,
+          cam,
+          viewportWidth: rect.width,
+          viewportHeight: rect.height,
+          leftCollapsed: Boolean(stateRef.current.leftCollapsed),
+          rightCollapsed: Boolean(stateRef.current.rightCollapsed),
+        });
       }
 
       // 8) Off-screen Home Compass Pill (updated directly in DOM at 60fps — zero React re-renders!)
@@ -3883,7 +3473,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       let isFrontier = false;
       if (isFogged) {
         const tiles = fSnap.tiles as FogTile[];
-        isFrontier = oddRNeighbors(tile.q, tile.r, fSnap.gridSize).some((n) => {
+        isFrontier = hexNeighbors(tile.q, tile.r, fSnap.gridSize).some((n) => {
           const nb = tiles.find((cand) => cand.q === n.q && cand.r === n.r);
           return nb ? getTileVisibility(nb) !== 'unexplored' : false;
         });
@@ -3952,7 +3542,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         const fSnap = snapshot as FogSnapshot | null;
         if (fSnap?.fogMode && onExploreTile && getTileVisibility(tile) === 'unexplored') {
           const tiles = fSnap.tiles as FogTile[];
-          const isFrontier = oddRNeighbors(tile.q, tile.r, fSnap.gridSize).some((n) => {
+          const isFrontier = hexNeighbors(tile.q, tile.r, fSnap.gridSize).some((n) => {
             const nb = tiles.find((cand) => cand.q === n.q && cand.r === n.r);
             return nb ? getTileVisibility(nb) !== 'unexplored' : false;
           });
@@ -4125,170 +3715,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       </button>
 
       {/* Crisp Floating Hover Tooltip (spoiler-free on unexplored fog!) */}
-      {hoverInfo && snapshot && (() => {
-        const liveTile =
-          snapshot.tiles.find((t) => t.q === hoverInfo.tile.q && t.r === hoverInfo.tile.r) ??
-          hoverInfo.tile;
-        const liveRift = snapshot.rifts.find(
-          (r) => r.q === liveTile.q && r.r === liveTile.r && r.status !== 'collapsed',
-        );
-        const isFoggedHover =
-          Boolean((snapshot as FogSnapshot).fogMode) &&
-          getTileVisibility(liveTile) === 'unexplored';
-        const liveIsFrontier = isFoggedHover
-          ? oddRNeighbors(liveTile.q, liveTile.r, snapshot.gridSize).some((n) => {
-              const nb = snapshot.tiles.find((t) => t.q === n.q && t.r === n.r);
-              return nb ? getTileVisibility(nb) !== 'unexplored' : false;
-            })
-          : false;
-
-        if (isFoggedHover) {
-          return (
-            <div
-              className="game-panel"
-              style={{
-                position: 'fixed',
-                left: Math.min(window.innerWidth - 235, hoverInfo.x + 16),
-                top: Math.min(window.innerHeight - 96, hoverInfo.y + 16),
-                zIndex: 40,
-                padding: '8px 11px',
-                pointerEvents: 'none',
-                minWidth: 190,
-                fontSize: 12,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 9,
-                borderColor: liveIsFrontier ? '#2dd4bf' : 'rgba(139, 92, 246, 0.45)',
-              }}
-            >
-              <div
-                style={{
-                  width: 30,
-                  height: 30,
-                  borderRadius: 9,
-                  background: liveIsFrontier ? 'rgba(45, 212, 191, 0.16)' : 'rgba(91, 33, 182, 0.24)',
-                  border: `1.5px solid ${liveIsFrontier ? '#2dd4bf' : '#7c3aed'}`,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexShrink: 0,
-                }}
-              >
-                <Radar size={16} color={liveIsFrontier ? '#5eead4' : '#a78bfa'} />
-              </div>
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                  <span className="font-display" style={{ fontWeight: 700, color: liveIsFrontier ? '#99f6e4' : '#c4b5fd' }}>
-                    Uncharted Mist
-                  </span>
-                  <span className="mono" style={{ fontSize: 11, color: '#94a3b8' }}>
-                    ({liveTile.q}, {liveTile.r})
-                  </span>
-                </div>
-                <div style={{ fontSize: 11, color: liveIsFrontier ? '#5eead4' : '#94a3b8', marginTop: 2 }}>
-                  {liveIsFrontier ? 'Click to scan & reveal' : 'Explore an adjacent tile first'}
-                </div>
-              </div>
-            </div>
-          );
-        }
-
-        const hoverUnit = liveRift
-          ? getDominantUnit(liveRift.guardians, 'arcanist')
-          : liveTile.owner
-            ? hashToUnitKey(`${liveTile.owner}:${liveTile.q},${liveTile.r}`)
-            : getDominantUnit(liveTile.neutralGuards, 'vanguard');
-        const hoverIcon = liveRift
-          ? getRiftSprite(liveRift.tier)
-          : liveTile.owner
-            ? getKeepSprite(liveTile.structures.keep)
-            : BIOME_PROPS[liveTile.biome];
-        const targetDist = targetingFrom
-          ? hexDistance(targetingFrom.q, targetingFrom.r, liveTile.q, liveTile.r)
-          : 0;
-        const targetInRange = Boolean(targetingFrom && targetDist >= 1 && targetDist <= targetingMaxRange);
-        const targetKind = targetingFrom
-          ? classifyTargetTile(liveTile, liveRift, snapshot, myAddress)
-          : null;
-
-        return (
-          <div
-            className="game-panel"
-            style={{
-              position: 'fixed',
-              left: Math.min(window.innerWidth - 250, hoverInfo.x + 16),
-              top: Math.min(window.innerHeight - 130, hoverInfo.y + 16),
-              zIndex: 40,
-              padding: '8px 11px',
-              pointerEvents: 'none',
-              minWidth: 205,
-              fontSize: 12,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 9,
-            }}
-          >
-            <img
-              src={hoverIcon}
-              alt="Tile icon"
-              className="pixel-art"
-              style={{ width: 34, height: 34, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
-            />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                <span className="font-display" style={{ fontWeight: 700, color: BIOME_META[liveTile.biome].accent }}>
-                  {BIOME_META[liveTile.biome].name}
-                </span>
-                <span className="mono" style={{ fontSize: 11, color: '#b8b0d8' }}>
-                  ({liveTile.q}, {liveTile.r})
-                </span>
-              </div>
-              <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2 }}>
-                {BIOME_META[liveTile.biome].bonus}
-              </div>
-              {liveTile.owner ? (
-                <div style={{ marginTop: 4, fontSize: 11.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <img src={UNIT_PORTRAITS[hoverUnit]} alt={hoverUnit} className="monster-avatar-sm" style={{ width: 16, height: 16 }} />
-                  <span style={{ color: snapshot.lords[liveTile.owner]?.color || '#fff' }}>
-                    {snapshot.lords[liveTile.owner]?.callsign || shortAddress(liveTile.owner)}
-                  </span>
-                  <span>• Lv{liveTile.structures.keep} • T{liveTile.threatTier}</span>
-                </div>
-              ) : (
-                <div style={{ marginTop: 4, fontSize: 11, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 4 }}>
-                  <img src={UNIT_PORTRAITS[hoverUnit]} alt={hoverUnit} className="monster-avatar-sm" style={{ width: 16, height: 16 }} />
-                  <span>Unclaimed • {totalSquadUnits(liveTile.neutralGuards)} critters</span>
-                </div>
-              )}
-              {liveRift && (
-                <div style={{ marginTop: 4, fontSize: 11.5, color: '#f472b6', fontWeight: 700 }}>
-                  {liveRift.name} ({liveRift.status.toUpperCase()})
-                </div>
-              )}
-              {targetingFrom && (
-                <div
-                  style={{
-                    marginTop: 4,
-                    fontSize: 11,
-                    fontWeight: 700,
-                    color: !targetInRange
-                      ? '#94a3b8'
-                      : targetKind === 'reinforce'
-                        ? '#34d399'
-                        : targetKind === 'rift'
-                          ? '#f472b6'
-                          : '#fb923c',
-                  }}
-                >
-                  {targetInRange
-                    ? `${targetKind === 'reinforce' ? 'REINFORCE' : targetKind === 'rift' ? 'RAID RIFT' : 'CONQUER'} • ${targetDist} hex${targetDist === 1 ? '' : 'es'}`
-                    : `Out of range (${targetDist} / max ${targetingMaxRange})`}
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })()}
+      {hoverInfo && snapshot && (
+        <TileHoverTooltip
+          hoverInfo={hoverInfo}
+          snapshot={snapshot}
+          myAddress={myAddress}
+          targetingFrom={targetingFrom}
+          targetingMaxRange={targetingMaxRange}
+        />
+      )}
 
       {/* Sleek Bottom Map Bar: Close · Region · World | My Keep | Auto-Scan */}
       <div
@@ -4397,67 +3832,18 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
       {/* Collapsible Interactive Fog-Aware Pixel Minimap Overlay */}
       {snapshot && (
-        minimapCollapsed ? (
-          <button
-            type="button"
-            className={`minimap-pill ${rightCollapsed ? 'right-collapsed' : ''}`}
-            aria-label="Expand Continent Minimap"
-            title={`Expand ${snapshot.gridSize}×${snapshot.gridSize} interactive minimap`}
-            onClick={() => {
-              userToggledMinimapRef.current = true;
-              setMinimapCollapsed(false);
-            }}
-          >
-            <span>{snapshot.gridSize}×{snapshot.gridSize} Map</span>
-            <span style={{ color: 'rgba(184, 176, 216, 0.55)' }}>·</span>
-            <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
-            <ChevronUp size={13} color="#fde047" />
-          </button>
-        ) : (
-          <div className={`minimap-dock ${rightCollapsed ? 'right-collapsed' : ''}`} aria-label="Continent Minimap">
-            <div className="minimap-header">
-              <span>{snapshot.gridSize}×{snapshot.gridSize} Atlas</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
-                <button
-                  type="button"
-                  className="minimap-collapse-btn"
-                  aria-label="Collapse Continent Minimap"
-                  title="Collapse minimap"
-                  onClick={() => {
-                    userToggledMinimapRef.current = true;
-                    setMinimapCollapsed(true);
-                  }}
-                >
-                  <Minus size={11} strokeWidth={3} />
-                </button>
-              </span>
-            </div>
-            <canvas
-              ref={minimapCanvasRef}
-              className="minimap-canvas"
-              title="Click or drag to pan across the continent"
-              onPointerDown={(e) => {
-                minimapDragRef.current = true;
-                e.currentTarget.setPointerCapture(e.pointerId);
-                panFromMinimap(e.clientX, e.clientY, true);
-              }}
-              onPointerMove={(e) => {
-                if (!minimapDragRef.current) return;
-                panFromMinimap(e.clientX, e.clientY, false);
-              }}
-              onPointerUp={(e) => {
-                minimapDragRef.current = false;
-                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                  e.currentTarget.releasePointerCapture(e.pointerId);
-                }
-              }}
-              onPointerCancel={() => {
-                minimapDragRef.current = false;
-              }}
-            />
-          </div>
-        )
+        <AtlasMinimap
+          gridSize={snapshot.gridSize}
+          activeRiftCount={activeRiftCount}
+          collapsed={minimapCollapsed}
+          rightCollapsed={rightCollapsed}
+          canvasRef={minimapCanvasRef}
+          onToggleCollapse={(nextCollapsed) => {
+            userToggledMinimapRef.current = true;
+            setMinimapCollapsed(nextCollapsed);
+          }}
+          onPanToClientPoint={panFromMinimap}
+        />
       )}
     </>
   );

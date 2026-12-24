@@ -23,8 +23,28 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const DEFAULT_PERSISTENCE_PATH = path.resolve(__dirname, '../data/realms-state.json');
+export const DEFAULT_DATA_DIR = path.resolve(__dirname, '../data');
+export const DEFAULT_PERSISTENCE_PATH = path.resolve(DEFAULT_DATA_DIR, 'realms-state.json');
 const DEFAULT_SAVE_DEBOUNCE_MS = 15_000;
+
+export interface PersistedRealmsIndex {
+  version: 1;
+  savedAt: number;
+  nextRealmId: number;
+  realmIds: number[];
+}
+
+export function getRealmsIndexPath(dataDir: string = DEFAULT_DATA_DIR): string {
+  return path.join(dataDir, 'realms-index.json');
+}
+
+export function getShardsDir(dataDir: string = DEFAULT_DATA_DIR): string {
+  return path.join(dataDir, 'shards');
+}
+
+export function getShardStatePath(dataDir: string, realmId: number): string {
+  return path.join(getShardsDir(dataDir), `realm-${realmId}.json`);
+}
 
 export interface PersistedRealmState {
   version: 1;
@@ -74,16 +94,34 @@ export interface PersistedWorldFile {
   realms: PersistedRealmState[];
 }
 
+function writeAtomicSync(filePath: string, serialized: string): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.sync.tmp`;
+  fs.writeFileSync(tmpPath, serialized, 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
 export function saveRealmsStateAtomic(
   data: PersistedWorldFile,
   filePath: string = DEFAULT_PERSISTENCE_PATH,
 ): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.tmp`;
-  const payload = JSON.stringify(data);
-  fs.writeFileSync(tmpPath, payload, 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  writeAtomicSync(filePath, JSON.stringify(data));
+}
+
+export function saveShardStateAtomic(
+  dataDir: string,
+  realmId: number,
+  realmState: PersistedRealmState,
+): void {
+  writeAtomicSync(getShardStatePath(dataDir, realmId), JSON.stringify(realmState));
+}
+
+export function saveRealmsIndexAtomic(
+  dataDir: string,
+  index: PersistedRealmsIndex,
+): void {
+  writeAtomicSync(getRealmsIndexPath(dataDir), JSON.stringify(index));
 }
 
 interface AsyncWriteWaiter {
@@ -112,16 +150,7 @@ async function writeAtomicAsync(filePath: string, serialized: string): Promise<v
   }
 }
 
-/**
- * Non-blocking atomic persistence with single-flight coalescing per `filePath`.
- * If a write is already in flight, intermediate payloads are replaced by the latest
- * payload and flushed once right after the active write completes.
- */
-export function saveRealmsStateAsync(
-  filePath: string,
-  payload: PersistedWorldFile | string,
-): Promise<void> {
-  const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+function writeStringAtomicCoalescedAsync(filePath: string, serialized: string): Promise<void> {
   let state = asyncWriteStates.get(filePath);
 
   if (state && state.running) {
@@ -174,6 +203,44 @@ export function saveRealmsStateAsync(
   });
 }
 
+/**
+ * Non-blocking atomic persistence with single-flight coalescing per `filePath`.
+ * If a write is already in flight, intermediate payloads are replaced by the latest
+ * payload and flushed once right after the active write completes.
+ */
+export function saveRealmsStateAsync(
+  filePath: string,
+  payload: PersistedWorldFile | string,
+): Promise<void> {
+  const serialized = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  return writeStringAtomicCoalescedAsync(filePath, serialized);
+}
+
+/**
+ * Persists a single shard's state atomically to `<dataDir>/shards/realm-<realmId>.json`
+ * with per-file single-flight coalescing so idle shards incur zero serialization or disk I/O.
+ */
+export function saveShardStateAsync(
+  dataDir: string,
+  realmId: number,
+  realmState: PersistedRealmState,
+): Promise<void> {
+  return writeStringAtomicCoalescedAsync(
+    getShardStatePath(dataDir, realmId),
+    JSON.stringify(realmState),
+  );
+}
+
+/**
+ * Persists the sharded realms index atomically to `<dataDir>/realms-index.json`.
+ */
+export function saveRealmsIndexAsync(
+  dataDir: string,
+  index: PersistedRealmsIndex,
+): Promise<void> {
+  return writeStringAtomicCoalescedAsync(getRealmsIndexPath(dataDir), JSON.stringify(index));
+}
+
 export function loadPersistedRealms(
   filePath: string = DEFAULT_PERSISTENCE_PATH,
 ): PersistedWorldFile | null {
@@ -207,6 +274,108 @@ export function loadPersistedRealms(
     );
     return null;
   }
+}
+
+export const loadRealmsState = loadPersistedRealms;
+
+/**
+ * Loads persisted shards from `<dataDir>/realms-index.json` + `<dataDir>/shards/realm-<id>.json`.
+ * If no sharded index exists yet, seamlessly auto-migrates from `legacyFilePath` (zero data loss;
+ * legacy file is preserved untouched as a backup).
+ */
+export function loadShardedRealmsState(
+  dataDir: string = DEFAULT_DATA_DIR,
+  legacyFilePath: string = path.join(dataDir, 'realms-state.json'),
+): PersistedWorldFile | null {
+  if (process.env.RESET_PERSISTENCE === '1') {
+    return null;
+  }
+
+  const indexPath = getRealmsIndexPath(dataDir);
+  if (fs.existsSync(indexPath)) {
+    try {
+      const rawIndex = fs.readFileSync(indexPath, 'utf8');
+      const parsedIndex = JSON.parse(rawIndex) as Partial<PersistedRealmsIndex>;
+      if (parsedIndex.version === 1 && Array.isArray(parsedIndex.realmIds)) {
+        const realms: PersistedRealmState[] = [];
+        let maxRealmId = 0;
+        for (const id of parsedIndex.realmIds) {
+          if (!Number.isInteger(id) || id <= 0) continue;
+          const shardPath = getShardStatePath(dataDir, id);
+          if (!fs.existsSync(shardPath)) {
+            console.warn(`[persistence] Missing shard file ${shardPath} referenced by index`);
+            continue;
+          }
+          try {
+            const rawShard = fs.readFileSync(shardPath, 'utf8');
+            const parsedShard = JSON.parse(rawShard) as Partial<PersistedRealmState>;
+            if (parsedShard.version !== 1 || typeof parsedShard.realmId !== 'number') {
+              console.warn(`[persistence] Ignoring invalid shard file at ${shardPath}`);
+              continue;
+            }
+            realms.push(parsedShard as PersistedRealmState);
+            if (parsedShard.realmId > maxRealmId) maxRealmId = parsedShard.realmId;
+          } catch (err) {
+            console.warn(
+              `[persistence] Failed to load shard ${shardPath}:`,
+              err instanceof Error ? err.message : err,
+            );
+          }
+        }
+        if (realms.length > 0) {
+          realms.sort((a, b) => a.realmId - b.realmId);
+          return {
+            version: 1,
+            savedAt: typeof parsedIndex.savedAt === 'number' ? parsedIndex.savedAt : Date.now(),
+            nextRealmId: Math.max(
+              typeof parsedIndex.nextRealmId === 'number' ? parsedIndex.nextRealmId : maxRealmId + 1,
+              maxRealmId + 1,
+            ),
+            realms,
+          };
+        }
+        console.warn(`[persistence] Index at ${indexPath} yielded 0 valid shards; checking legacy state`);
+      } else {
+        console.warn(`[persistence] Ignoring invalid index file at ${indexPath}`);
+      }
+    } catch (err) {
+      console.warn(
+        `[persistence] Failed to load index from ${indexPath}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  // Auto-migrate seamlessly from legacy single-file realms-state.json (zero data loss)
+  const legacy = loadPersistedRealms(legacyFilePath);
+  if (!legacy || legacy.realms.length === 0) {
+    return null;
+  }
+
+  try {
+    const realmIds: number[] = [];
+    for (const realm of legacy.realms) {
+      saveShardStateAtomic(dataDir, realm.realmId, realm);
+      realmIds.push(realm.realmId);
+    }
+    realmIds.sort((a, b) => a - b);
+    saveRealmsIndexAtomic(dataDir, {
+      version: 1,
+      savedAt: legacy.savedAt,
+      nextRealmId: legacy.nextRealmId,
+      realmIds,
+    });
+    console.log(
+      `[persistence] Auto-migrated ${realmIds.length} shard(s) from ${legacyFilePath} to ${getShardsDir(dataDir)}`,
+    );
+  } catch (err) {
+    console.warn(
+      `[persistence] Auto-migration write warning (continuing with in-memory legacy state):`,
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  return legacy;
 }
 
 /**

@@ -12,6 +12,7 @@
     "test:circuits": "pnpm --filter @hex-and-dagger/circuits test",
     "build:contracts": "scripts/build-contracts.sh",
     "test:contracts": "cargo test --workspace",
+    "test:unit": "pnpm --filter @hex-and-dagger/game-core test && pnpm --filter @hex-and-dagger/node exec tsx src/fog.test.ts",
     "test:dark-forest": "pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-dark-forest.mjs",
     "playtest:agents": "pnpm --filter @hex-and-dagger/agent-sdk playtest"
   },

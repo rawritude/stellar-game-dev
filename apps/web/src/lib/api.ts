@@ -1,9 +1,18 @@
 import type {
   Bounty,
+  ExploreTileDiscovery,
+  ExploreTileResponse,
   GameEvent,
+  GrandLadderEntry,
+  GrandLadderResponse,
   LordProfile,
+  PaginatedLordsResponse,
   RealmSnapshot,
+  RealmSummary,
+  RealmsListResponse,
+  RiftEchoHint,
   ScoutQueryType,
+  ShardLordEntry,
   Squad,
   StructureKind,
   TileState,
@@ -11,6 +20,18 @@ import type {
   UnitKey,
 } from '@hex-and-dagger/game-core';
 import { signActionPayload, type ActionAuthHeaders } from './wallet';
+
+export type {
+  ExploreTileDiscovery,
+  ExploreTileResponse,
+  GrandLadderEntry,
+  GrandLadderResponse,
+  PaginatedLordsResponse,
+  RealmSummary,
+  RealmsListResponse,
+  RiftEchoHint,
+  ShardLordEntry,
+};
 
 const AUTH_EXEMPT_ACTIONS = new Set([
   'testnet-balance',
@@ -20,119 +41,14 @@ const AUTH_EXEMPT_ACTIONS = new Set([
   'register-session',
 ]);
 
-export interface RiftEchoHint {
-  distance: number;
-  direction: 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
-  intensity: 'strong' | 'faint';
-}
-
-export type ScaledTileState = TileState & {
-  spawnShieldUntil?: number;
-};
-
-export type ScaledLordProfile = LordProfile & {
-  scanEnergy?: number;
-  maxScanEnergy?: number;
-  scanEnergyUpdatedAt?: number;
-};
-
-export type ScaledRealmSnapshot = RealmSnapshot & {
-  sparseMode?: boolean;
-  totalLordCount?: number;
-};
-
-export interface RealmSummary {
-  realmId: number;
-  name: string;
-  gridSize: number;
-  speedMultiplier: number;
-  stakesLabel: string;
-  lordCount: number;
-  softCap?: number;
-  isCrowded?: boolean;
-  ownedTileCount: number;
-  totalTiles: number;
-  activeRiftCount: number;
-  isCrowned?: boolean;
-  crownWinner?: CrownWinnerInfo | null;
-}
-
-export interface RealmsListResponse {
-  realms: RealmSummary[];
-  recommendedRealmId?: number;
-}
-
-export interface GrandLadderEntry {
-  rank?: number;
-  address: string;
-  callsign: string;
-  color?: string;
-  isAgent?: boolean;
-  essence: number;
-  deeds?: number;
-  tiles?: number;
-  relics: number;
-  victories: number;
-  crownWins?: number;
-  realmId?: number;
-  shardName?: string;
-  realmName?: string;
-  warbandId?: string | null;
-  oathbreaker?: boolean;
-}
-
-export interface GrandLadderResponse {
-  entries: GrandLadderEntry[];
-  total: number;
-  limit: number;
-  offset: number;
-}
-
-export interface ShardLordEntry {
-  address: string;
-  callsign: string;
-  color?: string;
-  isAgent?: boolean;
-  essence?: number;
-  deeds?: number;
-  victories?: number;
-  warbandId?: string | null;
-  oathbreaker?: boolean;
-}
-
-export interface PaginatedLordsResponse {
-  lords: ShardLordEntry[];
-  total: number;
-  limit: number;
-  offset: number;
-}
+// Compatibility aliases pointing directly to canonical @hex-and-dagger/game-core types.
+export type ScaledTileState = TileState;
+export type ScaledLordProfile = LordProfile;
+export type ScaledRealmSnapshot = RealmSnapshot;
 
 export interface EventsResponse {
   events: GameEvent[];
   latestEventId?: number;
-}
-
-export interface ExploreTileResponse {
-  ok?: boolean;
-  newlyExplored?: boolean;
-  alreadyExplored?: boolean;
-  q: number;
-  r: number;
-  discovered?: {
-    biome: string;
-    hasRift: boolean;
-    riftName?: string | null;
-    hasRivalKeep: boolean;
-    rivalCallsign?: string | null;
-    neutralUnits: number;
-  };
-  bonusGold?: number;
-  scanEnergy?: number;
-  maxScanEnergy?: number;
-  riftEcho?: RiftEchoHint | null;
-  snapshot?: RealmSnapshot;
-  error?: string;
-  message?: string;
 }
 
 export interface SpawnRealmResponse {

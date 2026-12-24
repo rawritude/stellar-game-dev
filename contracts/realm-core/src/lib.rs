@@ -5,7 +5,7 @@ pub mod combat;
 pub mod types;
 
 use clients::{RealmAssetsClient, RealmGoldClient, RiftOracleClient, ZkVeilClient};
-use combat::{hex_distance, resolve_combat};
+use combat::resolve_combat;
 #[cfg(test)]
 use combat::simulate_combat;
 use soroban_sdk::{
@@ -266,6 +266,16 @@ fn scale_squad_to_limit(squad: &Squad, limit: u32) -> Squad {
     }
 }
 
+/// Computes exact odd-r offset → axial hex distance (`(|dq| + |dr| + |dq + dr|) / 2`),
+/// matching the visual Hex Atlas layout and `@hex-and-dagger/game-core`.
+fn hex_distance(q1: u32, r1: u32, q2: u32, r2: u32) -> u32 {
+    let ax1 = (q1 as i32) - ((r1 / 2) as i32);
+    let ax2 = (q2 as i32) - ((r2 / 2) as i32);
+    let dq = ax1 - ax2;
+    let dr = (r1 as i32) - (r2 as i32);
+    ((dq.abs() + dr.abs() + (dq + dr).abs()) / 2) as u32
+}
+
 /// Returns true if `attacker` belongs to a Warband and an allied Warband member
 /// owns a tile within `hex_distance <= 1` of `(target_q, target_r)`.
 fn has_warband_rally(
@@ -280,28 +290,28 @@ fn has_warband_rally(
     let Some(wb_id) = atk_profile.warband_id else {
         return false;
     };
-    let offsets: [(i32, i32); 7] = [
-        (0, 0),
-        (1, 0),
-        (-1, 0),
-        (0, 1),
-        (0, -1),
-        (1, -1),
-        (-1, 1),
-    ];
-    for (dq, dr) in offsets {
-        let nq = (target_q as i32) + dq;
-        let nr = (target_r as i32) + dr;
-        if nq < 0 || nr < 0 || nq >= (grid_size as i32) || nr >= (grid_size as i32) {
-            continue;
-        }
-        if let Some(adj_tile) = env.storage().persistent().get::<_, TileState>(&DataKey::Tile(
-            realm_id, nq as u32, nr as u32,
-        )) {
-            if adj_tile.owner != *attacker {
-                let adj_profile = read_or_create_lord(env, &adj_tile.owner);
-                if adj_profile.warband_id == Some(wb_id) {
-                    return true;
+    for dr in -1i32..=1i32 {
+        for dq in -1i32..=1i32 {
+            let nq = (target_q as i32) + dq;
+            let nr = (target_r as i32) + dr;
+            if nq < 0 || nr < 0 || nq >= (grid_size as i32) || nr >= (grid_size as i32) {
+                continue;
+            }
+            let nqu = nq as u32;
+            let nru = nr as u32;
+            if hex_distance(target_q, target_r, nqu, nru) > 1 {
+                continue;
+            }
+            if let Some(adj_tile) = env
+                .storage()
+                .persistent()
+                .get::<_, TileState>(&DataKey::Tile(realm_id, nqu, nru))
+            {
+                if adj_tile.owner != *attacker {
+                    let adj_profile = read_or_create_lord(env, &adj_tile.owner);
+                    if adj_profile.warband_id == Some(wb_id) {
+                        return true;
+                    }
                 }
             }
         }
@@ -3577,5 +3587,43 @@ mod test {
         let extra = Address::generate(&env);
         w.gold.mint(&w.admin, &extra, &(100 * ONE_GOLD));
         w.core.sign_treaty(&alice, &extra, &bond, &3600);
+    }
+
+    #[test]
+    fn test_odd_r_hex_distance_and_neighbors() {
+        // Key regression check: even row (2,10) <-> odd row (1,9) is visually adjacent in odd-r!
+        assert_eq!(hex_distance(2, 10, 1, 9), 1);
+        assert_eq!(hex_distance(1, 9, 2, 10), 1);
+
+        // Even row (2,10) has exactly 6 odd-r neighbors at distance 1
+        let even_neighbors = [(3, 10), (1, 10), (2, 9), (1, 9), (2, 11), (1, 11)];
+        for (nq, nr) in even_neighbors {
+            assert_eq!(hex_distance(2, 10, nq, nr), 1);
+        }
+        assert_eq!(hex_distance(2, 10, 3, 9), 2);
+        assert_eq!(hex_distance(2, 10, 3, 11), 2);
+
+        // Odd row (2,9) has exactly 6 odd-r neighbors at distance 1
+        let odd_neighbors = [(3, 9), (1, 9), (3, 8), (2, 8), (3, 10), (2, 10)];
+        for (nq, nr) in odd_neighbors {
+            assert_eq!(hex_distance(2, 9, nq, nr), 1);
+        }
+        assert_eq!(hex_distance(2, 9, 1, 8), 2);
+        assert_eq!(hex_distance(2, 9, 1, 10), 2);
+
+        // Verify has_warband_rally matches odd-r adjacency (2,10) <-> (1,9)
+        let env = Env::default();
+        let w = setup_world(&env);
+        let alice = Address::generate(&env);
+        let ally = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(500 * ONE_GOLD));
+        w.gold.mint(&w.admin, &ally, &(500 * ONE_GOLD));
+        let wb_id = w.core.create_warband(&alice, &symbol_short!("ODDR"));
+        w.core.join_warband(&ally, &wb_id);
+        claim_helper(&w, &ally, 1, 9, (5, 5, 0, 0), 0, 9101);
+        env.as_contract(&w.core.address, || {
+            assert!(has_warband_rally(&env, 1, 16, &alice, 2, 10));
+            assert!(!has_warband_rally(&env, 1, 16, &alice, 3, 9));
+        });
     }
 }

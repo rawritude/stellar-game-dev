@@ -2,24 +2,29 @@
   "network": "futurenet",
   "rpcUrl": "https://rpc-futurenet.stellar.org",
   "explorerBase": "https://stellar.expert/explorer/futurenet",
-  "deployedAt": "2026-12-23T21:01:25Z",
+  "deployedAt": "2026-12-24T00:40:42Z",
   "deployer": "GAGTSTZV22WW7L2AKLWGAW2ZQX26WHKFHUFUCRWVM5VJNZVVZJNU67OI",
   "contracts": {
     "realm_gold": "CB6EY457ADDANOR3KINZA7D7QZ5CAEPVTOQI3SINEZO2CRSVUHASN7LC",
     "realm_assets": "CC53QUH6PYEGWGN5AXE242WX25SJKNA42FN3PP6AQ7CKD4UC6GTE3SAA",
     "rift_oracle": "CCCI27Q6XRWNPWIAAVH2NAKE37IULPT7HP653GZAJG4FNCOBBF5SKYR7",
     "zk_veil": "CCESNBEACIKAHKR676N6A37QKBS6A3EDTY4GVZIXB5RPCC4CA7OBD2AC",
-    "realm_core": "CD5OCZ5GACBAIYTMG55V5TBDFBMKQS64KMHTHPHPCLKULYQQ4FDDATNU"
+    "realm_core": "CBHJR3QN7DR5HPMKRAYHAC6WEXU5LNNK2KWWPZDYC4RPVCFFHLZ2FFFX"
   },
   "verifications": {
     "vkeysUploaded": ["garrison_commit", "scout_response", "stealth_march"],
+    "stealthMarchVkTxHash": "5bb4bedaedd7223708f51c8ee387e75cd93adf77ec13fa9b71ba40a36aaee452",
     "drandRound": 35065237,
     "drandTxHash": "253293f57fd071b93e186c2d53cbc4a55edc82ffce80054820d3910e3627e3ba",
     "groth16VerifiedOnChain": true,
     "groth16TxHash": "bfed34bad429d7bf6759b0745f506ccf17cb286918c649c08c3a765360ef0588",
-    "realmCoreWasmHash": "065491986a0f2dfd6ebab51e920beb66b5478b4ce256978ddb60908acb38197f",
-    "realmCoreDeployTxHash": "cd1ffb93aff04488ba9e0db2296c4a9248d9c29cfdf95aaffa2413547410b9f6",
-    "realmInitTxHash": "b59a3493de693d06bb30238b1dea2183a082e251509bb135d63695b5c81b9e0a",
-    "realm2InitTxHash": "f9a5feb56ae5156cfcce7bccd4e9c7e6b7cdcb12f0affeb2ef9e504f0a895f86"
+    "realmCoreWasmHash": "b02073d04ace880a1c8550b54167fd4902fcc77f8dbe522e502fe6bee7a21d9d",
+    "realmCoreDeployTxHash": "80ef799d0d458b17490bd94184e301136a1634c7527526a936de87297b3c072b",
+    "realmGoldSetMinterTxHash": "0bdfba2c365a49ccdb1eb192c122fe84d75976b42f8e93466b20b3ea3e821321",
+    "realmAssetsSetMinterTxHash": "ecc1c7eae200e0d2a3b9a86e4368a06576bc7f27b3c77dd3d3383c355e3e8598",
+    "realmInitTxHash": "b70163adc6a2a8eccc7efe53671e56037be025cb4eaafa036b977122e4f64546",
+    "realm2InitTxHash": "439bf11112c1565b20f985f54d8a189964659221acd0be854fe6845dd0653dda",
+    "realm3InitTxHash": "03377918953b56f00ede4ad5e579d51c1bacc5930b10c4b50dc3d6646664b63e",
+    "realm3GridSize": 24
   }
 }

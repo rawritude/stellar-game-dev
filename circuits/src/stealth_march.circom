@@ -107,11 +107,19 @@ template StealthMarch() {
     squadWithinCap.in[1] <== maxSquadUnits;
     squadWithinCap.out === 1;
 
-    // 4. Axial hex distance: (|dq| + |dr| + |dq + dr|) / 2 <= maxRange
-    // Since target, origin in [0, 31]:
-    //   dq in [-31, 31], dr in [-31, 31], dq + dr in [-62, 62]
-    // Using OFFSET = 64, N_BITS = 7 -> shifted values lie in [2, 126] subset of [0, 127]
-    signal dq <== targetQ - originQ;
+    // 4. Odd-r offset -> axial hex distance: (|dq| + |dr| + |dq + dr|) / 2 <= maxRange
+    // Visually, the board is a rectangular odd-r hex grid: axialQ = q - floor(r / 2).
+    // Since targetR, originR are already decomposed by Num2Bits(5), floor(r / 2) is exact:
+    //   halfR = bit1 + 2*bit2 + 4*bit3 + 8*bit4  (in [0, 15])
+    // For coords in [0, 31]:
+    //   dq in [-46, 46], dr in [-31, 31], dq + dr in [-47, 47]
+    // Using OFFSET = 64, N_BITS = 7 -> shifted values lie in [17, 111] subset of [0, 127]
+    signal targetHalfR <== targetRBits.out[1] + 2 * targetRBits.out[2] + 4 * targetRBits.out[3] + 8 * targetRBits.out[4];
+    signal originHalfR <== originRBits.out[1] + 2 * originRBits.out[2] + 4 * originRBits.out[3] + 8 * originRBits.out[4];
+    signal targetAxQ <== targetQ - targetHalfR;
+    signal originAxQ <== originQ - originHalfR;
+
+    signal dq <== targetAxQ - originAxQ;
     signal dr <== targetR - originR;
     signal ds <== dq + dr;
 

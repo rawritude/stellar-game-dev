@@ -34,11 +34,16 @@ import {
   type WorldEngineOptions,
 } from './engine.js';
 import {
+  DEFAULT_DATA_DIR,
   PersistenceManager,
-  loadPersistedRealms,
-  saveRealmsStateAsync,
+  getRealmsIndexPath,
+  getShardsDir,
+  loadShardedRealmsState,
+  saveRealmsIndexAsync,
+  saveRealmsIndexAtomic,
+  saveShardStateAsync,
+  saveShardStateAtomic,
   type PersistedRealmState,
-  type PersistedWorldFile,
 } from './persistence.js';
 import {
   createRateLimiter,
@@ -315,36 +320,134 @@ function scheduleBroadcast(realmId: number): void {
 }
 
 const persistence = new PersistenceManager();
+const persistenceDataDir = DEFAULT_DATA_DIR;
+const dirtyRealmIds = new Set<number>();
+const inFlightRealmIds = new Set<number>();
+let indexDirty = false;
+let inFlightIndex = false;
 let asyncSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-function buildPersistedWorldFile(): PersistedWorldFile {
+function buildRealmsIndex() {
   return {
-    version: 1,
+    version: 1 as const,
     savedAt: Date.now(),
     nextRealmId,
-    realms: Array.from(realms.values())
-      .sort((a, b) => a.realmId - b.realmId)
-      .map((r) => r.exportState()),
+    realmIds: Array.from(realms.keys()).sort((a, b) => a - b),
   };
+}
+
+function markRealmDirty(realmId: number, markIndex = false): void {
+  dirtyRealmIds.add(realmId);
+  if (markIndex) {
+    indexDirty = true;
+  }
+  scheduleAsyncSave();
+}
+
+async function flushDirtyShardsAsync(): Promise<void> {
+  if (dirtyRealmIds.size === 0 && !indexDirty) return;
+
+  const toSave = Array.from(dirtyRealmIds);
+  const shouldSaveIndex = indexDirty;
+  dirtyRealmIds.clear();
+  indexDirty = false;
+
+  const tasks: Promise<void>[] = [];
+
+  for (const id of toSave) {
+    const engine = realms.get(id);
+    if (!engine) continue;
+    inFlightRealmIds.add(id);
+    const task = saveShardStateAsync(persistenceDataDir, id, engine.exportState())
+      .catch((err) => {
+        dirtyRealmIds.add(id);
+        console.error(
+          `[persistence] Async shard save failed for realm #${id}:`,
+          err instanceof Error ? err.message : err,
+        );
+      })
+      .finally(() => {
+        inFlightRealmIds.delete(id);
+      });
+    tasks.push(task);
+  }
+
+  if (shouldSaveIndex) {
+    inFlightIndex = true;
+    const task = saveRealmsIndexAsync(persistenceDataDir, buildRealmsIndex())
+      .catch((err) => {
+        indexDirty = true;
+        console.error(
+          `[persistence] Async index save failed for ${getRealmsIndexPath(persistenceDataDir)}:`,
+          err instanceof Error ? err.message : err,
+        );
+      })
+      .finally(() => {
+        inFlightIndex = false;
+      });
+    tasks.push(task);
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+}
+
+function flushDirtyShardsSync(forceAll = false): number {
+  if (asyncSaveTimer) {
+    clearTimeout(asyncSaveTimer);
+    asyncSaveTimer = null;
+  }
+  const toSave = new Set<number>(forceAll ? realms.keys() : [...dirtyRealmIds, ...inFlightRealmIds]);
+  const shouldSaveIndex = forceAll || indexDirty || inFlightIndex;
+  if (toSave.size === 0 && !shouldSaveIndex) return 0;
+
+  dirtyRealmIds.clear();
+  indexDirty = false;
+
+  let written = 0;
+  for (const id of toSave) {
+    const engine = realms.get(id);
+    if (!engine) continue;
+    try {
+      saveShardStateAtomic(persistenceDataDir, id, engine.exportState());
+      written += 1;
+    } catch (err) {
+      dirtyRealmIds.add(id);
+      console.error(
+        `[persistence] Sync shutdown save failed for realm #${id}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  if (shouldSaveIndex) {
+    try {
+      saveRealmsIndexAtomic(persistenceDataDir, buildRealmsIndex());
+    } catch (err) {
+      indexDirty = true;
+      console.error(
+        `[persistence] Sync shutdown index save failed for ${getRealmsIndexPath(persistenceDataDir)}:`,
+        err instanceof Error ? err.message : err,
+      );
+    }
+  }
+
+  return written;
 }
 
 function scheduleAsyncSave(): void {
   if (asyncSaveTimer) return;
   asyncSaveTimer = setTimeout(() => {
     asyncSaveTimer = null;
-    void saveRealmsStateAsync(persistence.filePath, buildPersistedWorldFile()).catch((err) => {
-      console.error(
-        `[persistence] Async save failed for ${persistence.filePath}:`,
-        err instanceof Error ? err.message : err,
-      );
-    });
+    void flushDirtyShardsAsync();
   }, persistence.debounceMs);
   asyncSaveTimer.unref?.();
 }
 
 function handleRealmStateChange(id: number): void {
   scheduleBroadcast(id);
-  scheduleAsyncSave();
+  markRealmDirty(id, false);
 }
 
 function restoreRealmFromState(saved: PersistedRealmState): WorldEngine {
@@ -383,7 +486,7 @@ async function createAndBootRealm(opts: Omit<WorldEngineOptions, 'onStateChange'
   await engine.init();
   realms.set(realmId, engine);
   broadcastRealmsNow(true);
-  scheduleAsyncSave();
+  markRealmDirty(realmId, true);
   return engine;
 }
 
@@ -397,6 +500,14 @@ const ALLOWED_TESTNET_TX_ACTIONS = new Set<TestnetBuildTxParams['action']>([
   'commit_garrison',
   'launch_stealth_march',
   'upgrade_structure',
+  'propose_treaty',
+  'accept_treaty',
+  'decline_treaty',
+  'post_bounty',
+  'cancel_bounty',
+  'harvest_tile',
+  'claim_rift_collapse',
+  'submit_drand_pulse',
 ]);
 
 interface ActionAuthMeta {
@@ -796,19 +907,55 @@ const ALLOWED_CIRCUIT_ARTIFACTS = new Set([
   'stealth_march_final.zkey',
   'stealth_march_vk.json',
 ]);
-const circuitArtifactBase64Cache = new Map<string, { mtimeMs: number; base64: string }>();
+const CIRCUIT_CACHE_STAT_TTL_MS = 30_000;
+const circuitArtifactBase64Cache = new Map<
+  string,
+  { mtimeMs: number; checkedAt: number; base64: string }
+>();
+const circuitArtifactInFlight = new Map<string, Promise<string | null>>();
 const webCircuitsDir = path.resolve(__dirname, '../../web/public/circuits');
 
-function getCircuitArtifactBase64(filename: string): string | null {
+async function getCircuitArtifactBase64(filename: string): Promise<string | null> {
   if (!ALLOWED_CIRCUIT_ARTIFACTS.has(filename)) return null;
-  const fullPath = path.join(webCircuitsDir, filename);
-  if (!fs.existsSync(fullPath)) return null;
-  const stat = fs.statSync(fullPath);
   const cached = circuitArtifactBase64Cache.get(filename);
-  if (cached && cached.mtimeMs === stat.mtimeMs) return cached.base64;
-  const b64 = fs.readFileSync(fullPath).toString('base64');
-  circuitArtifactBase64Cache.set(filename, { mtimeMs: stat.mtimeMs, base64: b64 });
-  return b64;
+  const now = Date.now();
+  if (cached && now - cached.checkedAt < CIRCUIT_CACHE_STAT_TTL_MS) {
+    return cached.base64;
+  }
+
+  const existing = circuitArtifactInFlight.get(filename);
+  if (existing) return existing;
+
+  const fullPath = path.join(webCircuitsDir, filename);
+  const loadPromise = (async (): Promise<string | null> => {
+    try {
+      const stat = await fs.promises.stat(fullPath);
+      const prev = circuitArtifactBase64Cache.get(filename);
+      if (prev && prev.mtimeMs === stat.mtimeMs) {
+        prev.checkedAt = Date.now();
+        return prev.base64;
+      }
+      const buf = await fs.promises.readFile(fullPath);
+      const b64 = buf.toString('base64');
+      circuitArtifactBase64Cache.set(filename, {
+        mtimeMs: stat.mtimeMs,
+        checkedAt: Date.now(),
+        base64: b64,
+      });
+      return b64;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        circuitArtifactBase64Cache.delete(filename);
+        return null;
+      }
+      throw err;
+    } finally {
+      circuitArtifactInFlight.delete(filename);
+    }
+  })();
+
+  circuitArtifactInFlight.set(filename, loadPromise);
+  return loadPromise;
 }
 
 // ============================================================================
@@ -916,21 +1063,30 @@ wss.on('connection', (ws, req) => {
     if (msg?.type === 'circuit_artifact') {
       const requestId = typeof msg.requestId === 'string' ? msg.requestId : '';
       const filename = typeof msg.filename === 'string' ? msg.filename : '';
-      const base64 = getCircuitArtifactBase64(filename);
-      if (base64) {
-        sendReply({
-          type: 'circuit_artifact_result',
-          requestId,
-          ok: true,
-          filename,
-          base64,
-        });
-      } else {
+      try {
+        const base64 = await getCircuitArtifactBase64(filename);
+        if (base64) {
+          sendReply({
+            type: 'circuit_artifact_result',
+            requestId,
+            ok: true,
+            filename,
+            base64,
+          });
+        } else {
+          sendReply({
+            type: 'circuit_artifact_result',
+            requestId,
+            ok: false,
+            error: `Circuit artifact not found: ${filename}`,
+          });
+        }
+      } catch (err) {
         sendReply({
           type: 'circuit_artifact_result',
           requestId,
           ok: false,
-          error: `Circuit artifact not found: ${filename}`,
+          error: err instanceof Error ? err.message : `Failed to load circuit artifact: ${filename}`,
         });
       }
       return;
@@ -1208,6 +1364,9 @@ app.get(
     const ranked = filtered.slice(offset, offset + limit).map((item, idx) => ({
       rank: offset + idx + 1,
       ...item,
+      deeds: item.tiles,
+      shardId: item.realmId,
+      shardName: item.realmName,
     }));
 
     return {
@@ -1456,9 +1615,7 @@ if (fs.existsSync(webIndexHtml)) {
 }
 
 async function main(): Promise<void> {
-  persistence.setProvider(buildPersistedWorldFile);
-
-  const saved = loadPersistedRealms();
+  const saved = loadShardedRealmsState(persistenceDataDir, persistence.filePath);
   if (saved && saved.realms.length > 0) {
     for (const savedRealm of saved.realms) {
       restoreRealmFromState(savedRealm);
@@ -1468,7 +1625,7 @@ async function main(): Promise<void> {
     }
     broadcastRealmsNow(true);
     console.log(
-      `[HEX & DAGGER Node] Restored ${realms.size} persisted shard(s) from ${persistence.filePath} (savedAt=${new Date(saved.savedAt).toISOString()})`,
+      `[HEX & DAGGER Node] Restored ${realms.size} persisted shard(s) from ${getShardsDir(persistenceDataDir)} (savedAt=${new Date(saved.savedAt).toISOString()})`,
     );
     if (realms.size > 0 && Array.from(realms.values()).every((r) => r.hasCrownWinner())) {
       const id = nextRealmId++;
@@ -1483,7 +1640,7 @@ async function main(): Promise<void> {
         stakesLabel: 'Blitz (60g Bond)',
         maxActiveRifts: 6,
       });
-      persistence.flushNow();
+      flushDirtyShardsSync(false);
       console.log(
         `[HEX & DAGGER Node] All restored shards were crowned — auto-spawned fresh uncrowned shard "${fresh.name}" (#${fresh.realmId})`,
       );
@@ -1513,7 +1670,7 @@ async function main(): Promise<void> {
       stakesLabel: 'High-Stakes (90g Bond)',
       maxActiveRifts: 6,
     });
-    persistence.flushNow();
+    flushDirtyShardsSync(false);
   }
 
   server.listen(PORT, () => {
@@ -1523,19 +1680,15 @@ async function main(): Promise<void> {
       `[HEX & DAGGER Node] Authoritative Multi-Shard World Node listening on http://localhost:${PORT} (WS /ws)`,
     );
     console.log(
-      `[HEX & DAGGER Node] ${realms.size} Shard(s) live (softCap=${SHARD_SOFT_CAP}, maxRealms=${MAX_REALMS}) | drand=${drand?.source ?? 'unknown'} round=#${drand?.round ?? 0} | Groth16 BN254 vkeys preloaded | persistence=${persistence.filePath}`,
+      `[HEX & DAGGER Node] ${realms.size} Shard(s) live (softCap=${SHARD_SOFT_CAP}, maxRealms=${MAX_REALMS}) | drand=${drand?.source ?? 'unknown'} round=#${drand?.round ?? 0} | Groth16 BN254 vkeys preloaded | shards=${getShardsDir(persistenceDataDir)}`,
     );
   });
 }
 
 function shutdown(): void {
-  if (asyncSaveTimer) {
-    clearTimeout(asyncSaveTimer);
-    asyncSaveTimer = null;
-  }
-  const saved = persistence.flushNow();
-  if (saved) {
-    console.log(`[HEX & DAGGER Node] Flushed ${realms.size} shard(s) to ${persistence.filePath}`);
+  const flushed = flushDirtyShardsSync(false);
+  if (flushed > 0) {
+    console.log(`[HEX & DAGGER Node] Flushed ${flushed} dirty shard(s) to ${getShardsDir(persistenceDataDir)}`);
   }
   for (const r of realms.values()) {
     r.stop();

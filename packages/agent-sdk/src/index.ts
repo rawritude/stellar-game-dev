@@ -8,9 +8,12 @@ import {
 } from '@hex-and-dagger/circuits/prover';
 import {
   hexDistance,
+  hexNeighbors,
   totalSquadUnits,
   type Bounty,
   type GameEvent,
+  type GrandLadderEntry,
+  type GrandLadderResponse,
   type LordProfile,
   type ProofReceipt,
   type RealmSnapshot,
@@ -18,6 +21,7 @@ import {
   type RecruitOrder,
   type RelicNFT,
   type RiftDungeon,
+  type RiftEchoHint,
   type ScoutQueryType,
   type ScoutRequest,
   type Squad,
@@ -52,54 +56,19 @@ export interface MarchWitness {
   etaAt: number;
 }
 
-export interface RiftEchoInfo {
-  distance: number;
-  direction: string;
-  intensity: string;
-}
+/** @deprecated Use canonical `RiftEchoHint` from `@hex-and-dagger/game-core`. */
+export type RiftEchoInfo = RiftEchoHint;
 
-export interface ShardSummaryWithCapacity extends RealmSummary {
-  softCap?: number;
-  isCrowded?: boolean;
-  crowned?: boolean;
-}
+/** @deprecated Use canonical `RealmSummary` from `@hex-and-dagger/game-core`. */
+export type ShardSummaryWithCapacity = RealmSummary;
 
 export interface RecommendedShardResult {
   recommendedRealmId: number;
-  shard: ShardSummaryWithCapacity | null;
-  realms: ShardSummaryWithCapacity[];
+  shard: RealmSummary | null;
+  realms: RealmSummary[];
 }
 
-export interface GrandLadderEntry {
-  rank?: number;
-  address: string;
-  callsign: string;
-  color?: string;
-  isAgent?: boolean;
-  essence: number;
-  deeds?: number;
-  tiles?: number;
-  relics?: number;
-  victories: number;
-  riftsClaimed?: number;
-  crownWins?: number;
-  shardId?: number;
-  realmId?: number;
-  shardName?: string;
-  realmName?: string;
-  oathbreaker?: boolean;
-  [key: string]: unknown;
-}
-
-export interface GrandLadderResponse {
-  ok?: boolean;
-  entries?: GrandLadderEntry[];
-  ladder?: GrandLadderEntry[];
-  total: number;
-  limit: number;
-  offset: number;
-  [key: string]: unknown;
-}
+export { hexNeighbors, type GrandLadderEntry, type GrandLadderResponse, type RiftEchoHint };
 
 export interface HexDaggerAgentOptions {
   nodeUrl?: string;

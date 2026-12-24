@@ -148,12 +148,8 @@ export const SHARD_SOFT_CAP = 24;
 const PRUNE_RESOLVED_AGE_MS = 5 * 60_000;
 const HEARTBEAT_BROADCAST_MS = 2_000;
 
-export type HexTile = TileState & { spawnShieldUntil?: number };
-type EngineLordProfile = LordProfile & {
-  scanEnergy?: number;
-  maxScanEnergy?: number;
-  scanEnergyUpdatedAt?: number;
-};
+export type HexTile = TileState;
+type EngineLordProfile = LordProfile;
 
 export interface LadderEntry {
   address: string;

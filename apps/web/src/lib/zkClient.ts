@@ -2,7 +2,10 @@ import type { ScoutQueryType, Squad, TrapType } from '@hex-and-dagger/game-core'
 import { fetchCircuitArtifactViaWs, isRealmSocketOpen } from './api';
 
 // Browser BN254 Groth16 Prover + Local Secret Witness Vault
-// Uses /snarkjs.min.js loaded on window.snarkjs and compiled artifacts in /circuits/
+// Executes proving off the main thread in /zk-worker.js when available so the
+// 60fps hex atlas animation stays smooth, with seamless fallback to window.snarkjs.
+
+export type ZkCircuitName = 'garrison_commit' | 'scout_response' | 'stealth_march';
 
 interface SnarkJsBrowser {
   groth16: {
@@ -46,6 +49,21 @@ export interface MarchWitness {
 interface WitnessVault {
   garrisons: Record<string, GarrisonWitness>;
   marches: Record<string, MarchWitness>; // keyed by marchCommitment AND/OR marchId
+}
+
+interface WorkerProveResponse {
+  proof: Record<string, unknown>;
+  publicSignals: string[];
+  provingMs: number;
+}
+
+interface WorkerPendingProve {
+  resolve: (value: WorkerProveResponse) => void;
+  reject: (err: Error) => void;
+}
+
+interface WorkerPendingPrewarm {
+  resolve: () => void;
 }
 
 function getSnarkJs(): SnarkJsBrowser {
@@ -165,7 +183,7 @@ async function loadCircuitBytes(filename: string): Promise<Uint8Array> {
   return bytes;
 }
 
-async function loadCircuitPair(circuitName: 'garrison_commit' | 'scout_response' | 'stealth_march') {
+async function loadCircuitPair(circuitName: ZkCircuitName) {
   const [wasm, zkey] = await Promise.all([
     loadCircuitBytes(`${circuitName}.wasm`),
     loadCircuitBytes(`${circuitName}_final.zkey`),
@@ -173,11 +191,208 @@ async function loadCircuitPair(circuitName: 'garrison_commit' | 'scout_response'
   return { wasm, zkey };
 }
 
+// ============================================================================
+// Off-Main-Thread Dedicated ZK Proving Worker (with main-thread fallback)
+// ============================================================================
+
+let zkWorker: Worker | null = null;
+let zkWorkerDisabled = false;
+let nextWorkerReqId = 1;
+const pendingProves = new Map<number, WorkerPendingProve>();
+const pendingPrewarms = new Map<number, WorkerPendingPrewarm>();
+const workerWarmCircuits = new Set<ZkCircuitName>();
+
+function rejectAllPendingWorkerRequests(reason: Error): void {
+  for (const [, pending] of pendingProves) {
+    pending.reject(reason);
+  }
+  pendingProves.clear();
+  for (const [, pending] of pendingPrewarms) {
+    pending.resolve();
+  }
+  pendingPrewarms.clear();
+}
+
+function getOrCreateZkWorker(): Worker | null {
+  if (zkWorkerDisabled || typeof window === 'undefined' || typeof Worker === 'undefined') {
+    return null;
+  }
+  if (zkWorker) return zkWorker;
+
+  try {
+    const worker = new Worker('/zk-worker.js');
+    worker.onmessage = (event: MessageEvent) => {
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object') return;
+
+      if (data.type === 'prove-result' && typeof data.id === 'number') {
+        const pending = pendingProves.get(data.id);
+        if (!pending) return;
+        pendingProves.delete(data.id);
+        if (data.ok) {
+          pending.resolve({
+            proof: data.proof as Record<string, unknown>,
+            publicSignals: data.publicSignals as string[],
+            provingMs: Number(data.provingMs) || 1,
+          });
+        } else {
+          pending.reject(new Error(String(data.error ?? 'ZK worker proving failed')));
+        }
+        return;
+      }
+
+      if (data.type === 'prewarm-result' && typeof data.id === 'number') {
+        const results = Array.isArray(data.results) ? data.results : [];
+        for (const r of results) {
+          if (r && typeof r === 'object' && (r as { ok?: boolean }).ok) {
+            const c = (r as { circuit?: string }).circuit as ZkCircuitName | undefined;
+            if (c) workerWarmCircuits.add(c);
+          }
+        }
+        const pending = pendingPrewarms.get(data.id);
+        if (pending) {
+          pendingPrewarms.delete(data.id);
+          pending.resolve();
+        }
+      }
+    };
+    worker.onerror = () => {
+      zkWorkerDisabled = true;
+      zkWorker = null;
+      workerWarmCircuits.clear();
+      rejectAllPendingWorkerRequests(new Error('ZK worker encountered a runtime error'));
+    };
+    zkWorker = worker;
+    return worker;
+  } catch {
+    zkWorkerDisabled = true;
+    return null;
+  }
+}
+
+async function runFullProve(
+  circuit: ZkCircuitName,
+  signals: Record<string, string>,
+): Promise<WorkerProveResponse> {
+  const worker = getOrCreateZkWorker();
+  if (worker) {
+    try {
+      let wasmTransfer: ArrayBuffer | undefined;
+      let zkeyTransfer: ArrayBuffer | undefined;
+      const transferables: Transferable[] = [];
+
+      // If WS tunnel is open and this circuit isn't warm in the worker yet,
+      // fetch via WS on main thread (avoids HTTP proxy 403 noise) and transfer copies.
+      if (!workerWarmCircuits.has(circuit) && isRealmSocketOpen()) {
+        try {
+          const { wasm, zkey } = await loadCircuitPair(circuit);
+          wasmTransfer = wasm.slice().buffer;
+          zkeyTransfer = zkey.slice().buffer;
+          transferables.push(wasmTransfer, zkeyTransfer);
+        } catch {
+          // Worker will fall back to HTTP fetch internally
+        }
+      }
+
+      const id = nextWorkerReqId++;
+      const res = await new Promise<WorkerProveResponse>((resolve, reject) => {
+        pendingProves.set(id, { resolve, reject });
+        const payload: Record<string, unknown> = {
+          type: 'prove',
+          id,
+          circuit,
+          input: signals,
+        };
+        if (wasmTransfer && zkeyTransfer) {
+          payload.wasm = wasmTransfer;
+          payload.zkey = zkeyTransfer;
+        }
+        worker.postMessage(payload, transferables);
+      });
+      workerWarmCircuits.add(circuit);
+      return res;
+    } catch {
+      // Seamless fallback to main-thread snarkjs if worker fails or cannot fetch
+    }
+  }
+
+  const snarkjs = getSnarkJs();
+  const { wasm, zkey } = await loadCircuitPair(circuit);
+  const t0 = performance.now();
+  const { proof, publicSignals } = await snarkjs.groth16.fullProve(
+    signals,
+    wasm as unknown as string,
+    zkey as unknown as string,
+  );
+  const provingMs = Math.max(1, Math.round(performance.now() - t0));
+  return { proof, publicSignals, provingMs };
+}
+
+let prewarmPromise: Promise<void> | null = null;
+
+/**
+ * Lazily pre-warms circuit `.wasm` & `.zkey` buffers inside the ZK Web Worker
+ * (or main-thread cache fallback) so the first Keep drop or Stealth March starts
+ * proving instantaneously without blocking the 60fps canvas animation.
+ */
+export function prewarmZkCircuits(
+  circuits: ZkCircuitName[] = ['garrison_commit', 'stealth_march'],
+): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  if (prewarmPromise) return prewarmPromise;
+
+  prewarmPromise = (async () => {
+    const worker = getOrCreateZkWorker();
+    if (worker) {
+      const missing = circuits.filter((c) => !workerWarmCircuits.has(c));
+      if (missing.length === 0) return;
+      const id = nextWorkerReqId++;
+      await new Promise<void>((resolve) => {
+        pendingPrewarms.set(id, { resolve });
+        worker.postMessage({ type: 'prewarm', id, circuits: missing });
+      });
+      return;
+    }
+
+    await Promise.allSettled(circuits.map((c) => loadCircuitPair(c)));
+  })().finally(() => {
+    // Allow subsequent calls to warm any newly requested circuits if needed
+    prewarmPromise = null;
+  });
+
+  return prewarmPromise;
+}
+
+// Schedule automatic idle-time pre-warming once in browser environments
+if (typeof window !== 'undefined') {
+  const schedulePrewarm = () => {
+    const w = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof w.requestIdleCallback === 'function') {
+      w.requestIdleCallback(
+        () => {
+          void prewarmZkCircuits(['garrison_commit', 'stealth_march']);
+        },
+        { timeout: 4000 },
+      );
+    } else {
+      window.setTimeout(() => {
+        void prewarmZkCircuits(['garrison_commit', 'stealth_march']);
+      }, 2500);
+    }
+  };
+
+  if (document.readyState === 'complete') {
+    schedulePrewarm();
+  } else {
+    window.addEventListener('load', schedulePrewarm, { once: true });
+  }
+}
+
 const vkeyCache = new Map<string, Record<string, unknown>>();
 
-async function loadVkeyJson(
-  circuitName: 'garrison_commit' | 'scout_response' | 'stealth_march',
-): Promise<Record<string, unknown>> {
+async function loadVkeyJson(circuitName: ZkCircuitName): Promise<Record<string, unknown>> {
   const cached = vkeyCache.get(circuitName);
   if (cached) return cached;
 
@@ -207,7 +422,7 @@ async function loadVkeyJson(
 }
 
 export async function verifyProofLiveBrowser(
-  circuitName: 'garrison_commit' | 'scout_response' | 'stealth_march',
+  circuitName: ZkCircuitName,
   publicSignals: string[],
   proof: Record<string, unknown>,
 ): Promise<{ valid: boolean; verifyMs: number }> {
@@ -225,7 +440,6 @@ export async function proveGarrisonCommitBrowser(params: {
   maxTotalUnits: number;
   salt?: string;
 }) {
-  const snarkjs = getSnarkJs();
   const salt = params.salt ?? randomFieldSalt();
   const signals = {
     vanguard: String(Math.max(0, Math.floor(params.squad.vanguard))),
@@ -237,14 +451,7 @@ export async function proveGarrisonCommitBrowser(params: {
     maxTotalUnits: String(Math.max(0, Math.floor(params.maxTotalUnits))),
   };
 
-  const { wasm, zkey } = await loadCircuitPair('garrison_commit');
-  const t0 = performance.now();
-  const { proof, publicSignals } = await snarkjs.groth16.fullProve(
-    signals,
-    wasm as unknown as string,
-    zkey as unknown as string,
-  );
-  const provingMs = Math.max(1, Math.round(performance.now() - t0));
+  const { proof, publicSignals, provingMs } = await runFullProve('garrison_commit', signals);
 
   return {
     proof,
@@ -262,7 +469,6 @@ export async function proveScoutResponseBrowser(params: {
   queryType: ScoutQueryType;
   threshold: number;
 }) {
-  const snarkjs = getSnarkJs();
   const signals = {
     vanguard: String(params.witness.squad.vanguard),
     ranger: String(params.witness.squad.ranger),
@@ -275,14 +481,7 @@ export async function proveScoutResponseBrowser(params: {
     threshold: String(Math.max(0, Math.floor(params.threshold))),
   };
 
-  const { wasm, zkey } = await loadCircuitPair('scout_response');
-  const t0 = performance.now();
-  const { proof, publicSignals } = await snarkjs.groth16.fullProve(
-    signals,
-    wasm as unknown as string,
-    zkey as unknown as string,
-  );
-  const provingMs = Math.max(1, Math.round(performance.now() - t0));
+  const { proof, publicSignals, provingMs } = await runFullProve('scout_response', signals);
 
   return {
     proof,
@@ -305,7 +504,6 @@ export async function proveStealthMarchBrowser(params: {
   maxSquadUnits: number;
   salt?: string;
 }) {
-  const snarkjs = getSnarkJs();
   const salt = params.salt ?? randomFieldSalt();
   const signals = {
     targetQ: String(params.targetQ),
@@ -321,14 +519,7 @@ export async function proveStealthMarchBrowser(params: {
     maxSquadUnits: String(Math.max(1, Math.floor(params.maxSquadUnits))),
   };
 
-  const { wasm, zkey } = await loadCircuitPair('stealth_march');
-  const t0 = performance.now();
-  const { proof, publicSignals } = await snarkjs.groth16.fullProve(
-    signals,
-    wasm as unknown as string,
-    zkey as unknown as string,
-  );
-  const provingMs = Math.max(1, Math.round(performance.now() - t0));
+  const { proof, publicSignals, provingMs } = await runFullProve('stealth_march', signals);
 
   return {
     proof,

@@ -1,0 +1,355 @@
+import React from 'react';
+import { ChevronUp, Minus } from 'lucide-react';
+import { BIOME_META, type RealmSnapshot } from '@hex-and-dagger/game-core';
+import { getTileVisibility, type FogAwareTileLike } from '../lib/fogRenderer';
+import { HEX_SIZE, axialToPixel, computeMinimapTransform } from '../lib/hexCamera';
+import { getMarchWitness } from '../lib/zkClient';
+import type { ScaledTileState } from '../lib/api';
+
+type MinimapTile = ScaledTileState & FogAwareTileLike;
+
+export interface RenderAtlasMinimapParams {
+  mmCanvas: HTMLCanvasElement;
+  snap: RealmSnapshot;
+  tileByCoord: Map<string, MinimapTile>;
+  myAddr: string | null;
+  myWarbandId: string | null;
+  myHomeKeep: MinimapTile | null;
+  fogMode: boolean;
+  t: number;
+  cam: { x: number; y: number; zoom: number };
+  viewportWidth: number;
+  viewportHeight: number;
+  leftCollapsed: boolean;
+  rightCollapsed: boolean;
+}
+
+/**
+ * Renders the crisp fog-aware interactive minimap directly inside the main 60fps
+ * requestAnimationFrame loop with zero React re-renders.
+ */
+export function renderAtlasMinimap({
+  mmCanvas,
+  snap,
+  tileByCoord,
+  myAddr,
+  myWarbandId,
+  myHomeKeep,
+  fogMode,
+  t,
+  cam,
+  viewportWidth,
+  viewportHeight,
+  leftCollapsed,
+  rightCollapsed,
+}: RenderAtlasMinimapParams): void {
+  const mmRect = mmCanvas.getBoundingClientRect();
+  const mmW = mmCanvas.clientWidth || Math.max(100, Math.round(mmRect.width));
+  const mmH = mmCanvas.clientHeight || Math.max(100, Math.round(mmRect.height));
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (mmCanvas.width !== Math.round(mmW * dpr) || mmCanvas.height !== Math.round(mmH * dpr)) {
+    mmCanvas.width = Math.round(mmW * dpr);
+    mmCanvas.height = Math.round(mmH * dpr);
+  }
+  const mctx = mmCanvas.getContext('2d');
+  if (!mctx) return;
+
+  mctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Deep twilight sea backdrop
+  mctx.fillStyle = '#090b1d';
+  mctx.fillRect(0, 0, mmW, mmH);
+
+  const { bounds, scale, offX, offY } = computeMinimapTransform(mmW, mmH, snap.gridSize);
+
+  const toMm = (wx: number, wy: number) => ({
+    x: (wx - bounds.minX) * scale + offX,
+    y: (wy - bounds.minY) * scale + offY,
+  });
+
+  const isDenseGrid = snap.gridSize >= 24;
+  const dotSize = Math.max(2.2, Math.min(8.5, HEX_SIZE * 1.45 * scale));
+  const ownerSize = dotSize * (isDenseGrid ? 1.06 : 1.12);
+  const biomeSize = dotSize * (isDenseGrid ? 0.94 : 0.96);
+  const mineStrokeW = Math.max(0.7, Math.min(1, dotSize * 0.22));
+
+  mctx.save();
+  mctx.beginPath();
+  mctx.rect(0, 0, mmW, mmH);
+  mctx.clip();
+
+  // Every hex dot colored by fog visibility + biome/owner faction color!
+  for (const tile of snap.tiles as MinimapTile[]) {
+    const vis = fogMode ? getTileVisibility(tile) : 'visible';
+    const wp = axialToPixel(tile.q, tile.r);
+    const mp = toMm(wp.x, wp.y);
+
+    if (fogMode && vis === 'unexplored') {
+      mctx.fillStyle = '#0b081a';
+      mctx.fillRect(mp.x - dotSize * 0.5, mp.y - dotSize * 0.5, dotSize, dotSize);
+      continue;
+    }
+
+    const biomeFill = BIOME_META[tile.biome].fill;
+    const owner = tile.owner ? snap.lords[tile.owner] : null;
+    const isMine = Boolean(myAddr && tile.owner === myAddr);
+
+    if (owner) {
+      // Crisp faction-claimed pixel block
+      mctx.fillStyle = owner.color;
+      mctx.fillRect(mp.x - ownerSize * 0.5, mp.y - ownerSize * 0.5, ownerSize, ownerSize);
+      if (fogMode && vis === 'explored') {
+        mctx.fillStyle = 'rgba(11, 9, 28, 0.45)';
+        mctx.fillRect(mp.x - ownerSize * 0.5, mp.y - ownerSize * 0.5, ownerSize, ownerSize);
+      }
+      if (isMine) {
+        mctx.strokeStyle = '#ffffff';
+        mctx.lineWidth = mineStrokeW;
+        mctx.strokeRect(
+          mp.x - ownerSize * 0.5 + mineStrokeW * 0.5,
+          mp.y - ownerSize * 0.5 + mineStrokeW * 0.5,
+          Math.max(1, ownerSize - mineStrokeW),
+          Math.max(1, ownerSize - mineStrokeW),
+        );
+      }
+    } else {
+      mctx.fillStyle = biomeFill;
+      mctx.fillRect(mp.x - biomeSize * 0.5, mp.y - biomeSize * 0.5, biomeSize, biomeSize);
+      if (fogMode && vis === 'explored') {
+        mctx.fillStyle = 'rgba(11, 9, 28, 0.54)';
+        mctx.fillRect(mp.x - biomeSize * 0.5, mp.y - biomeSize * 0.5, biomeSize, biomeSize);
+      }
+    }
+  }
+
+  // Pulsing Home dot on the player's primary Keep!
+  if (myHomeKeep) {
+    const hwp = axialToPixel(myHomeKeep.q, myHomeKeep.r);
+    const hmp = toMm(hwp.x, hwp.y);
+    const hPulse = 0.5 + 0.5 * Math.sin(t * 5.2);
+    const hCore = Math.max(2.1, Math.min(2.9, dotSize * 0.58));
+    mctx.save();
+    mctx.beginPath();
+    mctx.arc(hmp.x, hmp.y, hCore + 1.2 + hPulse * (isDenseGrid ? 2.2 : 3), 0, Math.PI * 2);
+    mctx.strokeStyle = `rgba(253, 224, 71, ${0.45 + hPulse * 0.5})`;
+    mctx.lineWidth = isDenseGrid ? 1.2 : 1.4;
+    mctx.stroke();
+    mctx.beginPath();
+    mctx.arc(hmp.x, hmp.y, hCore, 0, Math.PI * 2);
+    mctx.fillStyle = '#fde047';
+    mctx.fill();
+    mctx.restore();
+  }
+
+  // Pulsing magenta-gold dots for discovered active Rift Dungeons
+  for (const rf of snap.rifts) {
+    if (rf.status === 'collapsed') continue;
+    if (fogMode) {
+      const rfTile = tileByCoord.get(`${rf.q},${rf.r}`);
+      if (rfTile && getTileVisibility(rfTile) === 'unexplored') continue;
+    }
+    const wp = axialToPixel(rf.q, rf.r);
+    const mp = toMm(wp.x, wp.y);
+    const rPulse = 0.6 + 0.4 * Math.sin(t * 6.5 + rf.q + rf.r);
+    const rBase = Math.max(1.9, Math.min(2.7, dotSize * 0.5));
+    const rad = rBase + rPulse * (isDenseGrid ? 1.5 : 2.1);
+    mctx.save();
+    mctx.beginPath();
+    mctx.arc(mp.x, mp.y, rad, 0, Math.PI * 2);
+    mctx.fillStyle =
+      rf.status === 'claimed'
+        ? '#2dd4bf'
+        : rf.status === 'telegraph'
+          ? '#fbbf24'
+          : '#f472b6';
+    mctx.fill();
+    mctx.lineWidth = isDenseGrid ? 1 : 1.2;
+    mctx.strokeStyle = '#fef08a';
+    mctx.stroke();
+    mctx.restore();
+  }
+
+  // Animated dashed lines + moving squad dot for visible active marches on minimap
+  mctx.save();
+  mctx.setLineDash([2.5, 2]);
+  mctx.lineDashOffset = -t * 10;
+  const nowMm = Date.now();
+  for (const march of snap.marches) {
+    if (march.status === 'resolved' || march.status === 'expired') continue;
+    const lordMm = snap.lords[march.attacker];
+    const isMineMm = Boolean(myAddr && march.attacker === myAddr);
+    const isAllyMm = Boolean(
+      !isMineMm && myWarbandId !== null && lordMm?.warbandId === myWarbandId,
+    );
+    if (fogMode && !isMineMm && !isAllyMm) {
+      const originTile = tileByCoord.get(`${march.fromQ},${march.fromR}`);
+      if (originTile && getTileVisibility(originTile) === 'unexplored') continue;
+    }
+    const fromW = axialToPixel(march.fromQ, march.fromR);
+    const fromM = toMm(fromW.x, fromW.y);
+    let tq = march.revealedTargetQ;
+    let tr = march.revealedTargetR;
+    if (tq === undefined && myAddr && march.attacker === myAddr) {
+      const w = getMarchWitness(myAddr, march.id, march.marchCommitment);
+      if (w) {
+        tq = w.targetQ;
+        tr = w.targetR;
+      }
+    }
+    if (tq !== undefined && tr !== undefined) {
+      const toW = axialToPixel(tq, tr);
+      const toM = toMm(toW.x, toW.y);
+      const isKnownMm = Boolean(isMineMm || isAllyMm || march.revealedSquad);
+      const mColor = isKnownMm ? '#ffffff' : '#c084fc';
+      const totMm = Math.max(1500, march.etaAt - march.launchedAt);
+      const progMm = Math.max(0, Math.min(1, (nowMm - march.launchedAt) / totMm));
+      mctx.strokeStyle = mColor;
+      mctx.lineWidth = 1.5;
+      mctx.beginPath();
+      mctx.moveTo(fromM.x, fromM.y);
+      mctx.lineTo(toM.x, toM.y);
+      mctx.stroke();
+
+      mctx.fillStyle = isKnownMm ? lordMm?.color || '#fde047' : '#c084fc';
+      mctx.beginPath();
+      mctx.arc(
+        fromM.x + (toM.x - fromM.x) * progMm,
+        fromM.y + (toM.y - fromM.y) * progMm,
+        isDenseGrid ? 1.8 : 2.2,
+        0,
+        Math.PI * 2,
+      );
+      mctx.fill();
+    } else {
+      // Hidden rival march origin ping (stealth violet!)
+      const ping = 0.6 + 0.4 * Math.sin(t * 7 + march.fromQ);
+      mctx.fillStyle = `rgba(192, 132, 252, ${ping})`;
+      mctx.beginPath();
+      mctx.arc(fromM.x, fromM.y, isDenseGrid ? 2.0 : 2.5, 0, Math.PI * 2);
+      mctx.fill();
+    }
+  }
+  mctx.restore();
+  mctx.restore(); // end minimap content clip
+
+  // Bright camera viewport rectangle showing visible map window
+  const leftInset = leftCollapsed
+    ? viewportWidth >= 900
+      ? 64
+      : 0
+    : viewportWidth >= 1180
+      ? 352
+      : viewportWidth >= 900
+        ? 312
+        : 0;
+  const rightInset = rightCollapsed
+    ? 0
+    : viewportWidth >= 1180
+      ? 387
+      : viewportWidth >= 900
+        ? 342
+        : 0;
+  const visLeftW = (leftInset - cam.x) / cam.zoom;
+  const visRightW = (viewportWidth - rightInset - cam.x) / cam.zoom;
+  const visTopW = (68 - cam.y) / cam.zoom;
+  const visBotW = (viewportHeight - 64 - cam.y) / cam.zoom;
+
+  const pTL = toMm(visLeftW, visTopW);
+  const pBR = toMm(visRightW, visBotW);
+  const vx0 = Math.max(1, Math.min(mmW - 5, pTL.x));
+  const vy0 = Math.max(1, Math.min(mmH - 5, pTL.y));
+  const vx1 = Math.max(vx0 + 4, Math.min(mmW - 1, pBR.x));
+  const vy1 = Math.max(vy0 + 4, Math.min(mmH - 1, pBR.y));
+
+  mctx.save();
+  mctx.strokeStyle = '#fef08a';
+  mctx.lineWidth = 1.6;
+  mctx.strokeRect(vx0, vy0, vx1 - vx0, vy1 - vy0);
+  mctx.fillStyle = 'rgba(254, 240, 138, 0.09)';
+  mctx.fillRect(vx0, vy0, vx1 - vx0, vy1 - vy0);
+  mctx.restore();
+}
+
+export interface AtlasMinimapProps {
+  gridSize: number;
+  activeRiftCount: number;
+  collapsed: boolean;
+  rightCollapsed: boolean;
+  canvasRef: React.MutableRefObject<HTMLCanvasElement | null>;
+  onToggleCollapse: (nextCollapsed: boolean) => void;
+  onPanToClientPoint: (clientX: number, clientY: number, smooth: boolean) => void;
+}
+
+export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
+  gridSize,
+  activeRiftCount,
+  collapsed,
+  rightCollapsed,
+  canvasRef,
+  onToggleCollapse,
+  onPanToClientPoint,
+}) => {
+  const dragRef = React.useRef(false);
+
+  if (collapsed) {
+    return (
+      <button
+        type="button"
+        className={`minimap-pill ${rightCollapsed ? 'right-collapsed' : ''}`}
+        aria-label="Expand Continent Minimap"
+        title={`Expand ${gridSize}×${gridSize} interactive minimap`}
+        onClick={() => onToggleCollapse(false)}
+      >
+        <span>{gridSize}×{gridSize} Map</span>
+        <span style={{ color: 'rgba(184, 176, 216, 0.55)' }}>·</span>
+        <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
+        <ChevronUp size={13} color="#fde047" />
+      </button>
+    );
+  }
+
+  return (
+    <div
+      className={`minimap-dock ${rightCollapsed ? 'right-collapsed' : ''}`}
+      aria-label="Continent Minimap"
+    >
+      <div className="minimap-header">
+        <span>{gridSize}×{gridSize} Atlas</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <span style={{ color: '#f472b6' }}>{activeRiftCount} Rifts</span>
+          <button
+            type="button"
+            className="minimap-collapse-btn"
+            aria-label="Collapse Continent Minimap"
+            title="Collapse minimap"
+            onClick={() => onToggleCollapse(true)}
+          >
+            <Minus size={11} strokeWidth={3} />
+          </button>
+        </span>
+      </div>
+      <canvas
+        ref={canvasRef}
+        className="minimap-canvas"
+        title="Click or drag to pan across the continent"
+        onPointerDown={(e) => {
+          dragRef.current = true;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          onPanToClientPoint(e.clientX, e.clientY, true);
+        }}
+        onPointerMove={(e) => {
+          if (!dragRef.current) return;
+          onPanToClientPoint(e.clientX, e.clientY, false);
+        }}
+        onPointerUp={(e) => {
+          dragRef.current = false;
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          }
+        }}
+        onPointerCancel={() => {
+          dragRef.current = false;
+        }}
+      />
+    </div>
+  );
+};

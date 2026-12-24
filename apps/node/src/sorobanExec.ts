@@ -1,8 +1,9 @@
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
   Account,
   Address,
@@ -17,6 +18,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk';
 import {
+  decompressBls12381G1,
   encodeGroth16ProofForSoroban,
   type NumericString,
   type SnarkjsProof,
@@ -96,13 +98,23 @@ export interface EnsureRealmResult {
   explorerUrl?: string;
 }
 
+export type TestnetActionType =
+  | 'verify_proof'
+  | 'claim_stronghold'
+  | 'commit_garrison'
+  | 'launch_stealth_march'
+  | 'upgrade_structure'
+  | 'propose_treaty'
+  | 'accept_treaty'
+  | 'decline_treaty'
+  | 'post_bounty'
+  | 'cancel_bounty'
+  | 'harvest_tile'
+  | 'claim_rift_collapse'
+  | 'submit_drand_pulse';
+
 export interface TestnetBuildTxParams {
-  action:
-    | 'verify_proof'
-    | 'claim_stronghold'
-    | 'commit_garrison'
-    | 'launch_stealth_march'
-    | 'upgrade_structure';
+  action: TestnetActionType;
   address: string;
   args: Record<string, unknown>;
 }
@@ -168,10 +180,19 @@ const DEFAULT_RELIC_STATS: Record<number, { powerBonus: number; rarity: number }
 
 const MAX_DEED_BALANCE_CHECKS = 12;
 const DEFAULT_REALM_SPEED_BPS = 10_000;
+const DEFAULT_GRID_SIZE = 16;
+const MAX_GRID_SIZE = 32;
+const ONE_GOLD_STROOPS = 10_000_000n;
+const DEFAULT_COORD_DURATION_SECS = 3600n;
 
-// Shard 1 and Shard 2 are pre-initialized on Stellar Testnet realm_core
-const initializedRealms = new Set<number>([1, 2]);
+// Lazily verified on-chain realm IDs and their grid sizes (no hardcoded realmId > 2 cap)
+const initializedRealms = new Set<number>();
+const realmGridSizeCache = new Map<number, number>();
 const initRealmInFlight = new Map<number, Promise<EnsureRealmResult>>();
+
+const execFileAsync = promisify(execFile);
+const deployerKeypairCache = new Map<string, Keypair | null>();
+const deployerKeypairInFlight = new Map<string, Promise<Keypair | null>>();
 
 const ACTION_DEFAULT_CIRCUIT: Partial<Record<TestnetBuildTxParams['action'], CircuitName>> = {
   verify_proof: 'garrison_commit',
@@ -235,6 +256,8 @@ const REALM_CORE_ERRORS: Record<number, string> = {
   45: 'Hold the Rift for 10s before delving (DelveNotReady)',
   46: 'Treaty is no longer pending approval (TreatyNotPending)',
   47: 'Shard Season has already been crowned (SeasonAlreadyCrowned)',
+  48: 'Maximum active treaties (16) reached on-chain (TooManyTreaties)',
+  49: 'Invalid realm grid size — must be 1..=32 (InvalidGridSize)',
 };
 
 const REALM_ASSETS_ERRORS: Record<number, string> = {
@@ -462,6 +485,91 @@ function toU32(value: unknown, fallback: number | undefined, label: string): num
   return raw;
 }
 
+function toU64(value: unknown, fallback: bigint | undefined, label: string): bigint {
+  if (value === undefined || value === null || value === '') {
+    if (fallback !== undefined) return fallback;
+    throw new Error(`Missing u64 value for ${label}`);
+  }
+  let bi: bigint;
+  if (typeof value === 'bigint') {
+    bi = value;
+  } else if (typeof value === 'number' && Number.isInteger(value) && value >= 0) {
+    bi = BigInt(value);
+  } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    bi = BigInt(value.trim());
+  } else {
+    throw new Error(`Invalid u64 value for ${label}: ${String(value)}`);
+  }
+  if (bi < 0n || bi > 0xffff_ffff_ffff_ffffn) {
+    throw new Error(`u64 value out of range for ${label}: ${bi.toString()}`);
+  }
+  return bi;
+}
+
+/**
+ * Encodes a gold amount into 7-decimal SEP-41 RealmGold stroops (`i128`).
+ * - Pass `explicitStroops` (or a `bigint`, or value >= 1_000_000) to specify raw stroops.
+ * - Smaller integer/decimal numbers (e.g. `10` = 10 GLD) are converted via `× 10^7`.
+ */
+function toGoldStroops(value: unknown, label: string, explicitStroops = false): bigint {
+  if (value === undefined || value === null || value === '') {
+    throw new Error(`Missing gold amount for ${label}`);
+  }
+  if (typeof value === 'bigint') {
+    if (value <= 0n) throw new Error(`${label} must be > 0`);
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const bi = BigInt(trimmed);
+      if (bi <= 0n) throw new Error(`${label} must be > 0`);
+      if (explicitStroops || bi >= 1_000_000n) return bi;
+      return bi * ONE_GOLD_STROOPS;
+    }
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return explicitStroops ? BigInt(Math.round(asNum)) : BigInt(Math.round(asNum * 1e7));
+    }
+  }
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    if (explicitStroops) return BigInt(Math.trunc(value));
+    if (Number.isInteger(value) && value >= 1_000_000) return BigInt(value);
+    return BigInt(Math.round(value * 1e7));
+  }
+  throw new Error(`Invalid gold amount for ${label}: ${String(value)}`);
+}
+
+/**
+ * Encodes a `drand` BLS12-381 G1 signature hex string into uncompressed 96-byte `BytesN<96>`
+ * for `rift_oracle::submit_drand_pulse`. Accepts either 96-byte uncompressed hex (192 chars)
+ * or 48-byte compressed quicknet hex (96 chars, decompressed automatically).
+ */
+function toSignatureG1Bytes96(value: unknown): Buffer {
+  if (value instanceof Uint8Array) {
+    if (value.byteLength === 96) return Buffer.from(value);
+    if (value.byteLength === 48) return Buffer.from(decompressBls12381G1(value));
+    throw new Error(`drand signature must be 48 or 96 bytes (got ${value.byteLength})`);
+  }
+  if (typeof value !== 'string') {
+    throw new Error('submit_drand_pulse requires args.signatureHex');
+  }
+  const hex = value.trim().replace(/^0x/i, '');
+  if (!/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error('signatureHex must be a valid hex string');
+  }
+  if (hex.length === 192) {
+    return Buffer.from(hex, 'hex');
+  }
+  if (hex.length === 96) {
+    const compressed = new Uint8Array(Buffer.from(hex, 'hex'));
+    return Buffer.from(decompressBls12381G1(compressed));
+  }
+  throw new Error(
+    `signatureHex must be 96 hex chars (48B compressed) or 192 hex chars (96B uncompressed), got ${hex.length}`,
+  );
+}
+
 function parseStructureKind(value: unknown): number {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 3) {
     return value;
@@ -526,7 +634,16 @@ function findNativeBalance(balances: unknown): string {
   return typeof native?.balance === 'string' ? native.balance : '0';
 }
 
-function resolveStellarBinary(): string | null {
+async function isExecutableAsync(filePath: string): Promise<boolean> {
+  try {
+    await fs.promises.access(filePath, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveStellarBinaryAsync(): Promise<string | null> {
   const homes = new Set<string>();
   if (process.env.HOME) homes.add(process.env.HOME);
   try {
@@ -552,22 +669,18 @@ function resolveStellarBinary(): string | null {
   for (const bin of candidates) {
     if (seen.has(bin)) continue;
     seen.add(bin);
-    try {
-      fs.accessSync(bin, fs.constants.X_OK);
+    if (await isExecutableAsync(bin)) {
       return bin;
-    } catch {
-      // Try next candidate
     }
   }
 
   try {
-    const found = execFileSync('which', ['stellar'], {
+    const { stdout } = await execFileAsync('which', ['stellar'], {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 3000,
-    }).trim();
-    if (found) {
-      fs.accessSync(found, fs.constants.X_OK);
+    });
+    const found = stdout.trim();
+    if (found && (await isExecutableAsync(found))) {
       return found;
     }
   } catch {
@@ -576,62 +689,98 @@ function resolveStellarBinary(): string | null {
   return null;
 }
 
-function loadLocalDeployerKeypair(expectedPublicKey: string): Keypair | null {
-  const home = process.env.HOME || os.homedir();
-  const identityDir = path.join(home, '.config', 'stellar', 'identity');
-  if (!fs.existsSync(identityDir)) return null;
-
-  const candidateNames = [
-    process.env.STELLAR_IDENTITY,
-    'hex-dagger-deployer',
-    'testnet-deployer',
-  ].filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
-
-  const stellarBin = resolveStellarBinary();
-  const binDir = stellarBin ? path.dirname(stellarBin) : '';
-  const childEnv = binDir
-    ? {
-        ...process.env,
-        PATH: process.env.PATH ? `${binDir}${path.delimiter}${process.env.PATH}` : binDir,
-      }
-    : process.env;
-
-  for (const name of candidateNames) {
-    const tomlPath = path.join(identityDir, `${name}.toml`);
-    if (!fs.existsSync(tomlPath)) continue;
-
-    // Option 1: secret_key directly in identity TOML (never logged or returned)
-    try {
-      const content = fs.readFileSync(tomlPath, 'utf8');
-      const match = content.match(/^\s*secret_key\s*=\s*"([^"]+)"/m);
-      if (match?.[1] && StrKey.isValidEd25519SecretSeed(match[1])) {
-        const kp = Keypair.fromSecret(match[1]);
-        if (kp.publicKey() === expectedPublicKey) return kp;
-      }
-    } catch {
-      // Continue to CLI resolution
-    }
-
-    // Option 2: seed_phrase resolved via local `stellar keys secret <name>` CLI
-    if (stellarBin) {
-      try {
-        const secret = execFileSync(stellarBin, ['keys', 'secret', name], {
-          encoding: 'utf8',
-          env: childEnv,
-          stdio: ['ignore', 'pipe', 'ignore'],
-          timeout: 8000,
-        }).trim();
-        if (StrKey.isValidEd25519SecretSeed(secret)) {
-          const kp = Keypair.fromSecret(secret);
-          if (kp.publicKey() === expectedPublicKey) return kp;
-        }
-      } catch {
-        // Ignore and try next identity candidate
-      }
-    }
+/**
+ * Loads and caches the local deployer Keypair asynchronously (single-flight, zero `execFileSync`
+ * blocking on request paths). Never logs or returns secret seeds.
+ */
+async function loadLocalDeployerKeypairAsync(expectedPublicKey: string): Promise<Keypair | null> {
+  if (deployerKeypairCache.has(expectedPublicKey)) {
+    return deployerKeypairCache.get(expectedPublicKey) ?? null;
+  }
+  const existingFlight = deployerKeypairInFlight.get(expectedPublicKey);
+  if (existingFlight) {
+    return existingFlight;
   }
 
-  return null;
+  const task = (async (): Promise<Keypair | null> => {
+    const home = process.env.HOME || os.homedir();
+    const identityDir = path.join(home, '.config', 'stellar', 'identity');
+    try {
+      await fs.promises.access(identityDir, fs.constants.R_OK);
+    } catch {
+      deployerKeypairCache.set(expectedPublicKey, null);
+      return null;
+    }
+
+    const candidateNames = [
+      process.env.STELLAR_IDENTITY,
+      'hex-dagger-deployer',
+      'testnet-deployer',
+    ].filter((name): name is string => typeof name === 'string' && name.trim().length > 0);
+
+    let stellarBin: string | null | undefined;
+
+    for (const name of candidateNames) {
+      const tomlPath = path.join(identityDir, `${name}.toml`);
+      let content: string;
+      try {
+        content = await fs.promises.readFile(tomlPath, 'utf8');
+      } catch {
+        continue;
+      }
+
+      // Option 1: secret_key directly in identity TOML (never logged or returned)
+      const match = content.match(/^\s*secret_key\s*=\s*"([^"]+)"/m);
+      if (match?.[1] && StrKey.isValidEd25519SecretSeed(match[1])) {
+        try {
+          const kp = Keypair.fromSecret(match[1]);
+          if (kp.publicKey() === expectedPublicKey) {
+            deployerKeypairCache.set(expectedPublicKey, kp);
+            return kp;
+          }
+        } catch {
+          // Continue to CLI resolution
+        }
+      }
+
+      // Option 2: seed_phrase resolved once via async `stellar keys secret <name>` CLI
+      if (stellarBin === undefined) {
+        stellarBin = await resolveStellarBinaryAsync();
+      }
+      if (stellarBin) {
+        const binDir = path.dirname(stellarBin);
+        const childEnv = {
+          ...process.env,
+          PATH: process.env.PATH ? `${binDir}${path.delimiter}${process.env.PATH}` : binDir,
+        };
+        try {
+          const { stdout } = await execFileAsync(stellarBin, ['keys', 'secret', name], {
+            encoding: 'utf8',
+            env: childEnv,
+            timeout: 8000,
+          });
+          const secret = stdout.trim();
+          if (StrKey.isValidEd25519SecretSeed(secret)) {
+            const kp = Keypair.fromSecret(secret);
+            if (kp.publicKey() === expectedPublicKey) {
+              deployerKeypairCache.set(expectedPublicKey, kp);
+              return kp;
+            }
+          }
+        } catch {
+          // Ignore and try next identity candidate
+        }
+      }
+    }
+
+    deployerKeypairCache.set(expectedPublicKey, null);
+    return null;
+  })().finally(() => {
+    deployerKeypairInFlight.delete(expectedPublicKey);
+  });
+
+  deployerKeypairInFlight.set(expectedPublicKey, task);
+  return task;
 }
 
 async function readGoldBalance(
@@ -666,7 +815,7 @@ async function readGoldBalance(
 async function maybeMintStarterGold(address: string): Promise<string | undefined> {
   try {
     const ctx = getTestnetContext();
-    const deployerKp = loadLocalDeployerKeypair(ctx.deployer);
+    const deployerKp = await loadLocalDeployerKeypairAsync(ctx.deployer);
     if (!deployerKp) return undefined;
 
     const rpcServer = getRpcServer(ctx.rpcUrl);
@@ -800,7 +949,7 @@ async function readOnChainRealmStatus(
   deployerPublicKey: string,
   realmCoreId: string,
   realmId: number,
-): Promise<'exists' | 'not_found'> {
+): Promise<{ status: 'exists'; gridSize: number } | { status: 'not_found' }> {
   const core = new Contract(realmCoreId);
   const tx = new TransactionBuilder(new Account(deployerPublicKey, '0'), {
     fee: '100',
@@ -811,11 +960,24 @@ async function readOnChainRealmStatus(
     .build();
   const sim = await rpcServer.simulateTransaction(tx);
   if (rpc.Api.isSimulationSuccess(sim)) {
-    return 'exists';
+    let gridSize = DEFAULT_GRID_SIZE;
+    if (sim.result) {
+      try {
+        const val = scValToNative(sim.result.retval) as { grid_size?: number | bigint } | null;
+        const parsed = Number(val?.grid_size);
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_GRID_SIZE) {
+          gridSize = parsed;
+        }
+      } catch {
+        // Fallback to DEFAULT_GRID_SIZE
+      }
+    }
+    realmGridSizeCache.set(realmId, gridSize);
+    return { status: 'exists', gridSize };
   }
   if (rpc.Api.isSimulationError(sim)) {
     if (/Error\(Contract,\s*#4\)|RealmNotFound/i.test(sim.error)) {
-      return 'not_found';
+      return { status: 'not_found' };
     }
     throw new Error(
       `realm_core::get_realm(${realmId}) simulation failed: ${formatSorobanError(sim.error, 'realm_core')}`,
@@ -826,14 +988,24 @@ async function readOnChainRealmStatus(
 
 /**
  * Ensures `realmId` is initialized on Stellar Testnet `realm_core`.
- * Shards 1 and 2 are pre-seeded as initialized. For dynamic shards (3–8), checks
- * `realm_core::get_realm(realmId)` and auto-invokes `realm_core::init_realm` using
- * the local deployer identity if `RealmNotFound` (`Error(Contract, #4)`).
+ * Works for ANY `realmId >= 1` (no artificial `realmId > 2` cap). Checks
+ * `realm_core::get_realm(realmId)` lazily, caches its `grid_size`, and auto-invokes
+ * `realm_core::init_realm_with_size` using the cached async deployer identity if missing.
  */
-export async function ensureOnChainRealmInitialized(realmId: number): Promise<EnsureRealmResult> {
+export async function ensureOnChainRealmInitialized(
+  realmId: number,
+  gridSize?: number,
+): Promise<EnsureRealmResult> {
   const rid = toU32(realmId, undefined, 'realmId');
   if (rid === 0) {
     throw new Error('realmId must be >= 1');
+  }
+  const desiredGridSize =
+    gridSize !== undefined
+      ? toU32(gridSize, DEFAULT_GRID_SIZE, 'gridSize')
+      : realmGridSizeCache.get(rid) ?? DEFAULT_GRID_SIZE;
+  if (desiredGridSize < 1 || desiredGridSize > MAX_GRID_SIZE) {
+    throw new Error(`gridSize must be between 1 and ${MAX_GRID_SIZE} (got ${desiredGridSize})`);
   }
   if (initializedRealms.has(rid)) {
     return { ok: true, realmId: rid, alreadyInitialized: true };
@@ -846,21 +1018,21 @@ export async function ensureOnChainRealmInitialized(realmId: number): Promise<En
   const run = (async (): Promise<EnsureRealmResult> => {
     const ctx = getTestnetContext();
     const rpcServer = getRpcServer(ctx.rpcUrl);
-    const status = await readOnChainRealmStatus(
+    const res = await readOnChainRealmStatus(
       rpcServer,
       ctx.deployer,
       ctx.contracts.realm_core,
       rid,
     );
-    if (status === 'exists') {
+    if (res.status === 'exists') {
       initializedRealms.add(rid);
       return { ok: true, realmId: rid, alreadyInitialized: true };
     }
 
-    const deployerKp = loadLocalDeployerKeypair(ctx.deployer);
+    const deployerKp = await loadLocalDeployerKeypairAsync(ctx.deployer);
     if (!deployerKp) {
       throw new Error(
-        `Shard #${rid} is not initialized on Testnet realm_core and no local deployer identity was found to run init_realm`,
+        `Shard #${rid} is not initialized on Testnet realm_core and no local deployer identity was found to run init_realm_with_size`,
       );
     }
 
@@ -871,11 +1043,12 @@ export async function ensureOnChainRealmInitialized(realmId: number): Promise<En
       .digest();
     const core = new Contract(ctx.contracts.realm_core);
     const op = core.call(
-      'init_realm',
+      'init_realm_with_size',
       new Address(ctx.deployer).toScVal(),
       xdr.ScVal.scvU32(rid),
       xdr.ScVal.scvU32(DEFAULT_REALM_SPEED_BPS),
       xdr.ScVal.scvBytes(seed32),
+      xdr.ScVal.scvU32(desiredGridSize),
     );
     const tx = new TransactionBuilder(deployerAccount, {
       fee: DEFAULT_BASE_FEE,
@@ -892,22 +1065,23 @@ export async function ensureOnChainRealmInitialized(realmId: number): Promise<En
         return { ok: true, realmId: rid, alreadyInitialized: true };
       }
       throw new Error(
-        `realm_core::init_realm(${rid}) simulation failed: ${formatSorobanError(sim.error, 'realm_core')}`,
+        `realm_core::init_realm_with_size(${rid}, ${desiredGridSize}) simulation failed: ${formatSorobanError(sim.error, 'realm_core')}`,
       );
     }
     if (!rpc.Api.isSimulationSuccess(sim)) {
       throw new Error(
-        `realm_core::init_realm(${rid}) returned an unexpected simulation response`,
+        `realm_core::init_realm_with_size(${rid}, ${desiredGridSize}) returned an unexpected simulation response`,
       );
     }
 
     const prepared = rpc.assembleTransaction(tx, sim).build();
     prepared.sign(deployerKp);
     const submitRes = await submitSignedTestnetXdr(prepared.toXDR(), {
-      action: 'init_realm',
+      action: 'init_realm_with_size',
       contractId: ctx.contracts.realm_core,
     });
     initializedRealms.add(rid);
+    realmGridSizeCache.set(rid, desiredGridSize);
     return {
       ok: true,
       realmId: rid,
@@ -968,9 +1142,9 @@ export async function getTestnetBalance(
             Number.isInteger(c.q) &&
             Number.isInteger(c.r) &&
             c.q >= 0 &&
-            c.q < 16 &&
+            c.q < MAX_GRID_SIZE &&
             c.r >= 0 &&
-            c.r < 16,
+            c.r < MAX_GRID_SIZE,
         )
         .slice(0, MAX_DEED_BALANCE_CHECKS)
     : [];
@@ -1024,7 +1198,7 @@ export async function mintTestnetRelicNft(
     params.realmId !== undefined ? toU32(params.realmId, DEFAULT_REALM_ID, 'realmId') : undefined;
 
   const ctx = getTestnetContext();
-  const deployerKp = loadLocalDeployerKeypair(ctx.deployer);
+  const deployerKp = await loadLocalDeployerKeypairAsync(ctx.deployer);
   if (!deployerKp) {
     throw new Error(
       'Local deployer identity is not available on this node to sign realm_assets::mint_relic',
@@ -1314,9 +1488,26 @@ export async function buildTestnetTx(
   const allowVerifyFallback = args.allowVerifyFallback !== false;
 
   const realmId = toU32(args.realmId ?? args.realm_id, DEFAULT_REALM_ID, 'realmId');
-  if (params.action === 'claim_stronghold' && realmId > 2) {
-    await ensureOnChainRealmInitialized(realmId);
+  const requestedGridSize =
+    args.gridSize !== undefined || args.grid_size !== undefined
+      ? toU32(args.gridSize ?? args.grid_size, DEFAULT_GRID_SIZE, 'gridSize')
+      : undefined;
+
+  const needsRealmCore =
+    params.action !== 'verify_proof' && params.action !== 'submit_drand_pulse';
+  if (needsRealmCore && !initializedRealms.has(realmId)) {
+    try {
+      await ensureOnChainRealmInitialized(realmId, requestedGridSize);
+    } catch (err) {
+      // Allow simulation to report real contract error for read/non-claim actions if deployer unavailable
+      if (params.action === 'claim_stronghold') {
+        throw err;
+      }
+    }
   }
+  const shardGridSize =
+    requestedGridSize ?? realmGridSizeCache.get(realmId) ?? MAX_GRID_SIZE;
+  const maxCoord = Math.min(Math.max(shardGridSize, 1), MAX_GRID_SIZE);
 
   let sourceAccount: Account;
   try {
@@ -1332,6 +1523,7 @@ export async function buildTestnetTx(
 
   const realmCoreId = ctx.contracts.realm_core;
   const zkVeilId = ctx.contracts.zk_veil;
+  const riftOracleId = ctx.contracts.rift_oracle;
   const realmCore = new Contract(realmCoreId);
   const proofBundle = extractProofArgs(args);
   const circuit = parseCircuitName(args, params.action);
@@ -1382,6 +1574,27 @@ export async function buildTestnetTx(
     });
   }
 
+  if (params.action === 'submit_drand_pulse') {
+    const round = toU64(args.round ?? args.drandRound ?? args.drand_round, undefined, 'round');
+    const sigBytes = toSignatureG1Bytes96(
+      args.signatureHex ?? args.signature_hex ?? args.signatureG1 ?? args.signature,
+    );
+    const oracle = new Contract(riftOracleId);
+    const op = oracle.call(
+      'submit_drand_pulse',
+      nativeToScVal(round, { type: 'u64' }),
+      xdr.ScVal.scvBytes(sigBytes),
+    );
+    return simulateAndAssemble({
+      rpcServer,
+      sourceAccount,
+      operation: op,
+      contractId: riftOracleId,
+      action: 'submit_drand_pulse',
+      contractHint: 'rift_oracle',
+    });
+  }
+
   let op: xdr.Operation;
   let claimCoords: { q: number; r: number } | null = null;
 
@@ -1391,8 +1604,10 @@ export async function buildTestnetTx(
     }
     const q = toU32(args.q, undefined, 'q');
     const r = toU32(args.r, undefined, 'r');
-    if (q >= 16 || r >= 16) {
-      throw new Error(`Invalid stronghold coordinates (${q},${r}) — realm_core GRID_SIZE is 16 (0..15)`);
+    if (q >= maxCoord || r >= maxCoord) {
+      throw new Error(
+        `Invalid stronghold coordinates (${q},${r}) — shard #${realmId} grid_size is ${maxCoord} (0..${maxCoord - 1})`,
+      );
     }
     if (proofBundle.publicSignals.length >= 3) {
       const provedMaxUnits = Number(proofBundle.publicSignals[2]);
@@ -1436,8 +1651,10 @@ export async function buildTestnetTx(
     }
     const q = toU32(args.q, undefined, 'q');
     const r = toU32(args.r, undefined, 'r');
-    if (q >= 16 || r >= 16) {
-      throw new Error(`Invalid stronghold coordinates (${q},${r}) — realm_core GRID_SIZE is 16 (0..15)`);
+    if (q >= maxCoord || r >= maxCoord) {
+      throw new Error(
+        `Invalid stronghold coordinates (${q},${r}) — shard #${realmId} grid_size is ${maxCoord} (0..${maxCoord - 1})`,
+      );
     }
     const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
     const commitmentSource = args.commitment ?? proofBundle.publicSignals[0];
@@ -1480,9 +1697,9 @@ export async function buildTestnetTx(
       undefined,
       'fromR',
     );
-    if (fromQ >= 16 || fromR >= 16) {
+    if (fromQ >= maxCoord || fromR >= maxCoord) {
       throw new Error(
-        `Invalid origin coordinates (${fromQ},${fromR}) — realm_core GRID_SIZE is 16 (0..15)`,
+        `Invalid origin coordinates (${fromQ},${fromR}) — shard #${realmId} grid_size is ${maxCoord} (0..${maxCoord - 1})`,
       );
     }
     const { proofVal } = encodeProofStructScVal(proofBundle.proof, proofBundle.publicSignals);
@@ -1524,8 +1741,10 @@ export async function buildTestnetTx(
   } else if (params.action === 'upgrade_structure') {
     const q = toU32(args.q, undefined, 'q');
     const r = toU32(args.r, undefined, 'r');
-    if (q >= 16 || r >= 16) {
-      throw new Error(`Invalid stronghold coordinates (${q},${r}) — realm_core GRID_SIZE is 16 (0..15)`);
+    if (q >= maxCoord || r >= maxCoord) {
+      throw new Error(
+        `Invalid stronghold coordinates (${q},${r}) — shard #${realmId} grid_size is ${maxCoord} (0..${maxCoord - 1})`,
+      );
     }
     const structureKind = parseStructureKind(
       args.structureKind ?? args.structure_kind ?? args.structure,
@@ -1538,6 +1757,114 @@ export async function buildTestnetTx(
       xdr.ScVal.scvU32(q),
       xdr.ScVal.scvU32(r),
       xdr.ScVal.scvU32(structureKind),
+    );
+  } else if (params.action === 'propose_treaty') {
+    const partner = validateTestnetAddress(
+      String(args.partner ?? args.partnerAddress ?? args.partner_address ?? ''),
+    );
+    const hasExplicitStroops = args.bondStroops !== undefined || args.bond_stroops !== undefined;
+    const bondStroops = toGoldStroops(
+      args.bondStroops ?? args.bond_stroops ?? args.bondAmount ?? args.bond_amount ?? args.bondGold ?? args.bondEach,
+      'bondAmount',
+      hasExplicitStroops,
+    );
+    const durationSecs = toU64(
+      args.durationSecs ?? args.duration_secs,
+      DEFAULT_COORD_DURATION_SECS,
+      'durationSecs',
+    );
+    op = realmCore.call(
+      'propose_treaty',
+      new Address(addr).toScVal(),
+      new Address(partner).toScVal(),
+      nativeToScVal(bondStroops, { type: 'i128' }),
+      nativeToScVal(durationSecs, { type: 'u64' }),
+    );
+  } else if (params.action === 'accept_treaty') {
+    const proposer = validateTestnetAddress(String(args.proposer ?? ''));
+    op = realmCore.call(
+      'accept_treaty',
+      new Address(addr).toScVal(),
+      new Address(proposer).toScVal(),
+    );
+  } else if (params.action === 'decline_treaty') {
+    const partyA = validateTestnetAddress(String(args.partyA ?? args.party_a ?? ''));
+    const partyB = validateTestnetAddress(String(args.partyB ?? args.party_b ?? ''));
+    op = realmCore.call(
+      'decline_treaty',
+      new Address(addr).toScVal(),
+      new Address(partyA).toScVal(),
+      new Address(partyB).toScVal(),
+    );
+  } else if (params.action === 'post_bounty') {
+    const targetQ = toU32(args.targetQ ?? args.target_q ?? args.q, undefined, 'targetQ');
+    const targetR = toU32(args.targetR ?? args.target_r ?? args.r, undefined, 'targetR');
+    if (targetQ >= maxCoord || targetR >= maxCoord) {
+      throw new Error(
+        `Invalid bounty coordinates (${targetQ},${targetR}) — shard #${realmId} grid_size is ${maxCoord} (0..${maxCoord - 1})`,
+      );
+    }
+    const targetLord = validateTestnetAddress(
+      String(args.targetLord ?? args.target_lord ?? ''),
+    );
+    const hasExplicitStroops =
+      args.rewardStroops !== undefined || args.reward_stroops !== undefined;
+    const rewardStroops = toGoldStroops(
+      args.rewardStroops ?? args.reward_stroops ?? args.rewardAmount ?? args.reward_amount ?? args.rewardGold,
+      'rewardAmount',
+      hasExplicitStroops,
+    );
+    const durationSecs = toU64(
+      args.durationSecs ?? args.duration_secs,
+      DEFAULT_COORD_DURATION_SECS,
+      'durationSecs',
+    );
+    // args.kind is accepted as optional off-chain metadata
+    op = realmCore.call(
+      'post_bounty',
+      new Address(addr).toScVal(),
+      xdr.ScVal.scvU32(realmId),
+      xdr.ScVal.scvU32(targetQ),
+      xdr.ScVal.scvU32(targetR),
+      new Address(targetLord).toScVal(),
+      nativeToScVal(rewardStroops, { type: 'i128' }),
+      nativeToScVal(durationSecs, { type: 'u64' }),
+    );
+  } else if (params.action === 'cancel_bounty') {
+    const bountyId = toU64(args.bountyId ?? args.bounty_id, undefined, 'bountyId');
+    op = realmCore.call(
+      'cancel_bounty',
+      new Address(addr).toScVal(),
+      nativeToScVal(bountyId, { type: 'u64' }),
+    );
+  } else if (params.action === 'harvest_tile') {
+    const q = toU32(args.q, undefined, 'q');
+    const r = toU32(args.r, undefined, 'r');
+    if (q >= maxCoord || r >= maxCoord) {
+      throw new Error(
+        `Invalid tile coordinates (${q},${r}) — shard #${realmId} grid_size is ${maxCoord} (0..${maxCoord - 1})`,
+      );
+    }
+    op = realmCore.call(
+      'harvest_tile',
+      new Address(addr).toScVal(),
+      xdr.ScVal.scvU32(realmId),
+      xdr.ScVal.scvU32(q),
+      xdr.ScVal.scvU32(r),
+    );
+  } else if (params.action === 'claim_rift_collapse') {
+    const riftId = toU64(args.riftId ?? args.rift_id, undefined, 'riftId');
+    const drandRound = toU64(
+      args.drandRound ?? args.drand_round,
+      riftId,
+      'drandRound',
+    );
+    op = realmCore.call(
+      'claim_rift_collapse',
+      new Address(addr).toScVal(),
+      xdr.ScVal.scvU32(realmId),
+      nativeToScVal(riftId, { type: 'u64' }),
+      nativeToScVal(drandRound, { type: 'u64' }),
     );
   } else {
     throw new Error(`Unsupported Testnet transaction action "${String(params.action)}"`);
@@ -1592,6 +1919,8 @@ export async function buildTestnetTx(
     throw err;
   }
 }
+
+export const buildUnsignedTestnetActionTx = buildTestnetTx;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));

@@ -2,24 +2,29 @@
   "network": "testnet",
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "explorerBase": "https://stellar.expert/explorer/testnet",
-  "deployedAt": "2026-12-23T21:01:26Z",
+  "deployedAt": "2026-12-24T00:40:22Z",
   "deployer": "GCFSPH3OZ7WMWBEXHQTGSTKBJESMO4223SIHTTFEVXBX5OULMVMYIQZP",
   "contracts": {
     "realm_gold": "CB5Q6RVH5LFNOARNQSMUWUFJRWEKN6X2Z5B4LESQESZEUGHWIRWOS5WK",
     "realm_assets": "CDAJ76EJB2N6L4SMHR5KRBXVY2Q7WL5WW4CSPMJU66MCQBTYB2KGKDI7",
     "rift_oracle": "CBS3J6V5PCH46IOCNSFFMQP72YHYUTPJ42KWL2YIK2C567GN5WTKPHVV",
     "zk_veil": "CAW3SSR4ZC3QTVFKKHGCVMHDI6VBTI5V4CXDDLDWIFMNOHMDX2ZM2QA6",
-    "realm_core": "CBETIRUHGQMR7E22TPZGA2TC3H7N3P2NKTHVUV6LCPDR2HBERBX7E44Y"
+    "realm_core": "CCKNRWJHAABMP3AE55F7VSXSUVALOL3J5DMO3H6KH2SSMM546R2PBQAH"
   },
   "verifications": {
     "vkeysUploaded": ["garrison_commit", "scout_response", "stealth_march"],
+    "stealthMarchVkTxHash": "770b3532c488ce630105ad99e88b9b52d73865627808fc8eeb2f8aeba8805282",
     "drandRound": 35064638,
     "drandTxHash": "fa67881b5f25ed25ec7a6b99ab584e5bbf909046f9671d2e780b593fb3de63d5",
     "groth16VerifiedOnChain": true,
     "groth16TxHash": "eee68a3db057b251cafe913f3ae9ca2eb27260a7e178a681d2c226c8e102ec23",
-    "realmCoreWasmHash": "065491986a0f2dfd6ebab51e920beb66b5478b4ce256978ddb60908acb38197f",
-    "realmCoreDeployTxHash": "9bce60f6eba3c3b6883cde1bb6a61b10cf7f5f1dcdeae762bbf59f84d715c9f9",
-    "realmInitTxHash": "b01ebfe5925dc38b052878192a0f800b1ff47e84b00ab67d9339e69cb78a5c69",
-    "realm2InitTxHash": "c3d8c005716f6a8db4a5619d2c7415ca6558c92f5787ec4b32e09f771fb7c7b8"
+    "realmCoreWasmHash": "b02073d04ace880a1c8550b54167fd4902fcc77f8dbe522e502fe6bee7a21d9d",
+    "realmCoreDeployTxHash": "1ff6416e6bbc9ba0375a688f4cc572531f01a93834dade13a7813bc82ceaa4dd",
+    "realmGoldSetMinterTxHash": "e9a935edfa4cab10ed6764ca65c7003da97f6ea48cdcbb2a701f17068a22f1f8",
+    "realmAssetsSetMinterTxHash": "cc140964e2e7d833d5687868fb238ee21e7327e7ad31fa0e3e5b934e921a83a5",
+    "realmInitTxHash": "9a46f0b599dd66dff3691fe97345fb01d2423b24d1a93e8cebc08ff65679ebc3",
+    "realm2InitTxHash": "04ac1f0b66c29753127b76f1a6e295d64658ab45edeece1c68e679ad3ed3df8b",
+    "realm3InitTxHash": "5d5edf2b8c9e1d18a17e7d040226f5972ea5672f7775391f5cc8c93f66e4b5e7",
+    "realm3GridSize": 24
   }
 }

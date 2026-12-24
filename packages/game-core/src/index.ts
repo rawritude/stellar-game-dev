@@ -140,6 +140,7 @@ export interface TileState {
   recruitQueue: RecruitOrder[];
   equippedRelicId: number | null;
   visibility?: TileVisibility;
+  spawnShieldUntil?: number;
 }
 
 export type RiftTier = 1 | 2 | 3;
@@ -315,6 +316,9 @@ export interface LordProfile {
   upkeepPerMin?: number;
   grossYieldPerMin?: number;
   netIncomePerMin?: number;
+  scanEnergy?: number;
+  maxScanEnergy?: number;
+  scanEnergyUpdatedAt?: number;
 }
 
 export interface DrandPulse {
@@ -343,18 +347,6 @@ export interface GameEvent {
   timestamp: number;
   summary: string;
   payload: Record<string, unknown>;
-}
-
-export interface RealmSummary {
-  realmId: number;
-  name: string;
-  gridSize: number;
-  speedMultiplier: number;
-  stakesLabel: string;
-  lordCount: number;
-  ownedTileCount: number;
-  totalTiles: number;
-  activeRiftCount: number;
 }
 
 export interface DeployedContractsInfo {
@@ -387,6 +379,7 @@ export interface CrownWinner {
   crownedAt: number;
   drandRound: number;
   reason: string;
+  warbandName?: string | null;
 }
 
 export interface RealmSnapshot {
@@ -436,18 +429,32 @@ export interface RealmSnapshot {
 // Pure Mechanical Math & Helpers
 // ============================================================================
 
+export function oddRToAxial(q: number, r: number): { q: number; r: number } {
+  return { q: q - (r >> 1), r };
+}
+
 export function hexDistance(q1: number, r1: number, q2: number, r2: number): number {
-  const dq = q1 - q2;
+  const ax1 = q1 - (r1 >> 1);
+  const ax2 = q2 - (r2 >> 1);
+  const dq = ax1 - ax2;
   const dr = r1 - r2;
   return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
 }
 
+const ODD_R_DIRS_EVEN: ReadonlyArray<readonly [number, number]> = [
+  [1, 0], [-1, 0],
+  [0, -1], [-1, -1],
+  [0, 1], [-1, 1],
+];
+
+const ODD_R_DIRS_ODD: ReadonlyArray<readonly [number, number]> = [
+  [1, 0], [-1, 0],
+  [1, -1], [0, -1],
+  [1, 1], [0, 1],
+];
+
 export function hexNeighbors(q: number, r: number, gridSize = 16): Array<{ q: number; r: number }> {
-  const dirs = [
-    [1, 0], [-1, 0],
-    [0, 1], [0, -1],
-    [1, -1], [-1, 1],
-  ];
+  const dirs = (r & 1) === 0 ? ODD_R_DIRS_EVEN : ODD_R_DIRS_ODD;
   return dirs
     .map(([dq, dr]) => ({ q: q + dq, r: r + dr }))
     .filter((c) => c.q >= 0 && c.q < gridSize && c.r >= 0 && c.r < gridSize);
@@ -792,3 +799,4 @@ export const RELIC_CATALOG: Array<{
 ];
 
 export * from './fog.js';
+export * from './protocol.js';

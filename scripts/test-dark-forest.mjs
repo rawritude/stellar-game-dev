@@ -63,15 +63,28 @@ function totalUnits(squad) {
   );
 }
 
+// Exact rectangular odd-r offset geometry matching @hex-and-dagger/game-core and stealth_march.circom.
+const ODD_R_DIRS_EVEN = [
+  [1, 0],
+  [-1, 0],
+  [0, -1],
+  [-1, -1],
+  [0, 1],
+  [-1, 1],
+];
+const ODD_R_DIRS_ODD = [
+  [1, 0],
+  [-1, 0],
+  [1, -1],
+  [0, -1],
+  [1, 1],
+  [0, 1],
+];
+
+// Note: computeHexDistance from circuits/prover.mjs uses exact odd-r -> axial math.
+
 function hexNeighbors(q, r, gridSize) {
-  const dirs = [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-    [1, -1],
-    [-1, 1],
-  ];
+  const dirs = (r & 1) === 0 ? ODD_R_DIRS_EVEN : ODD_R_DIRS_ODD;
   const out = [];
   for (const [dq, dr] of dirs) {
     const nq = q + dq;
