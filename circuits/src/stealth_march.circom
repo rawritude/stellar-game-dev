@@ -36,7 +36,7 @@ template AbsSigned(OFFSET, N_BITS) {
  *
  * Commits a hidden march destination (targetQ, targetR) and squad composition
  * using Poseidon(7), while publicly proving:
- *   - targetQ, targetR in [0, 15]
+ *   - targetQ, targetR in [0, 31] (up to 32x32 Shard)
  *   - each unit count in [0, 511]
  *   - 1 <= squadSize <= maxSquadUnits
  *   - axial hex distance (|dq| + |dr| + |dq + dr|) / 2 <= maxRange
@@ -61,18 +61,18 @@ template StealthMarch() {
     signal output marchCommitment;
     signal output squadSize;
 
-    // 1. Validate board coordinates: targetQ, targetR, originQ, originR in [0, 15] (16x16 Shard)
-    // Num2Bits(4) strictly enforces 0 <= coord <= 15 (< 16).
-    component targetQBits = Num2Bits(4);
+    // 1. Validate board coordinates: targetQ, targetR, originQ, originR in [0, 31] (up to 32x32 Shard)
+    // Num2Bits(5) strictly enforces 0 <= coord <= 31 (< 32).
+    component targetQBits = Num2Bits(5);
     targetQBits.in <== targetQ;
 
-    component targetRBits = Num2Bits(4);
+    component targetRBits = Num2Bits(5);
     targetRBits.in <== targetR;
 
-    component originQBits = Num2Bits(4);
+    component originQBits = Num2Bits(5);
     originQBits.in <== originQ;
 
-    component originRBits = Num2Bits(4);
+    component originRBits = Num2Bits(5);
     originRBits.in <== originR;
 
     // 2. Unit range checks: each unit in [0, 511] (9 bits)
@@ -108,20 +108,20 @@ template StealthMarch() {
     squadWithinCap.out === 1;
 
     // 4. Axial hex distance: (|dq| + |dr| + |dq + dr|) / 2 <= maxRange
-    // Since target, origin in [0, 15]:
-    //   dq in [-15, 15], dr in [-15, 15], dq + dr in [-30, 30]
-    // Using OFFSET = 32, N_BITS = 6 -> shifted values lie in [2, 62] subset of [0, 63]
+    // Since target, origin in [0, 31]:
+    //   dq in [-31, 31], dr in [-31, 31], dq + dr in [-62, 62]
+    // Using OFFSET = 64, N_BITS = 7 -> shifted values lie in [2, 126] subset of [0, 127]
     signal dq <== targetQ - originQ;
     signal dr <== targetR - originR;
     signal ds <== dq + dr;
 
-    component absDq = AbsSigned(32, 6);
+    component absDq = AbsSigned(64, 7);
     absDq.in <== dq;
 
-    component absDr = AbsSigned(32, 6);
+    component absDr = AbsSigned(64, 7);
     absDr.in <== dr;
 
-    component absDs = AbsSigned(32, 6);
+    component absDs = AbsSigned(64, 7);
     absDs.in <== ds;
 
     // |dq| + |dr| + |dq + dr| is always even for integers, so <= 2 * maxRange is exact

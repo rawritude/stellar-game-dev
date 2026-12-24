@@ -40,6 +40,14 @@ const ENV = {
 
 const SNARKJS_BIN = path.join(CIRCUITS_DIR, "node_modules", ".bin", "snarkjs");
 
+const onlyArg = process.argv.find((a) => a.startsWith("--only="));
+const ONLY_CIRCUIT = onlyArg ? onlyArg.slice("--only=".length).trim() : null;
+if (ONLY_CIRCUIT && !CIRCUITS.includes(ONLY_CIRCUIT)) {
+  console.error(`Unknown circuit "${ONLY_CIRCUIT}". Expected one of: ${CIRCUITS.join(", ")}`);
+  process.exit(1);
+}
+const TARGET_CIRCUITS = ONLY_CIRCUIT ? [ONLY_CIRCUIT] : CIRCUITS;
+
 function run(cmd, args, label) {
   const start = performance.now();
   const output = execFileSync(cmd, args, {
@@ -76,11 +84,11 @@ function ensureDirs() {
   }
 }
 
-function compileCircuits() {
-  console.log("\n=== 1. Compiling Circom circuits (BN254) ===");
+function compileCircuits(circuits = TARGET_CIRCUITS) {
+  console.log(`\n=== 1. Compiling Circom circuits (BN254): ${circuits.join(", ")} ===`);
   const stats = {};
 
-  for (const name of CIRCUITS) {
+  for (const name of circuits) {
     const srcFile = path.join(SRC_DIR, `${name}.circom`);
     const circomOut = run(
       "circom",
@@ -134,10 +142,10 @@ function generatePowersOfTau() {
   run(SNARKJS_BIN, ["powersoftau", "prepare", "phase2", PTAU_1, PTAU_FINAL], "powersoftau prepare phase2");
 }
 
-function setupGroth16() {
-  console.log("\n=== 3. Running Groth16 setup + beacon + vkey export ===");
+function setupGroth16(circuits = TARGET_CIRCUITS) {
+  console.log(`\n=== 3. Running Groth16 setup + beacon + vkey export: ${circuits.join(", ")} ===`);
 
-  for (const name of CIRCUITS) {
+  for (const name of circuits) {
     const r1csPath = path.join(BUILD_DIR, `${name}.r1cs`);
     const zkey0 = path.join(ZKEY_DIR, `${name}_0000.zkey`);
     const zkeyFinal = path.join(ZKEY_DIR, `${name}_final.zkey`);
@@ -161,10 +169,10 @@ function setupGroth16() {
   }
 }
 
-function copyBrowserArtifacts(stats) {
+function copyBrowserArtifacts(stats, circuits = TARGET_CIRCUITS) {
   console.log(`\n=== 4. Copying browser artifacts to ${path.relative(REPO_ROOT, WEB_PUBLIC_CIRCUITS_DIR)} ===`);
 
-  for (const name of CIRCUITS) {
+  for (const name of circuits) {
     const wasmSrc = path.join(BUILD_DIR, `${name}_js`, `${name}.wasm`);
     const zkeySrc = path.join(ZKEY_DIR, `${name}_final.zkey`);
     const vkeySrc = path.join(VKEY_DIR, `${name}_vk.json`);
@@ -184,23 +192,42 @@ function copyBrowserArtifacts(stats) {
     console.log(`  [ok] ${name}: wasm=${wasmKb}KB, zkey=${zkeyKb}KB, vk=${vkeyKb}KB`);
   }
 
+  const manifestPath = path.join(BUILD_DIR, "manifest.json");
+  let existingCircuits = {};
+  if (ONLY_CIRCUIT && fs.existsSync(manifestPath)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (existing && typeof existing.circuits === "object" && existing.circuits !== null) {
+        existingCircuits = existing.circuits;
+      }
+    } catch {
+      existingCircuits = {};
+    }
+  }
+
   const manifest = {
     protocol: "groth16",
     curve: "bn128",
     ptauPower: PTAU_POWER,
     builtAt: new Date().toISOString(),
-    circuits: stats,
+    circuits: {
+      ...existingCircuits,
+      ...stats,
+    },
   };
-  fs.writeFileSync(path.join(BUILD_DIR, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
 }
 
 function main() {
   const totalStart = performance.now();
   ensureDirs();
-  const stats = compileCircuits();
+  if (ONLY_CIRCUIT) {
+    console.log(`Building single circuit: ${ONLY_CIRCUIT} (--only mode; preserving other circuits)`);
+  }
+  const stats = compileCircuits(TARGET_CIRCUITS);
   generatePowersOfTau();
-  setupGroth16();
-  copyBrowserArtifacts(stats);
+  setupGroth16(TARGET_CIRCUITS);
+  copyBrowserArtifacts(stats, TARGET_CIRCUITS);
   const totalSec = ((performance.now() - totalStart) / 1000).toFixed(2);
   console.log(`\nBuild complete in ${totalSec}s.`);
 }

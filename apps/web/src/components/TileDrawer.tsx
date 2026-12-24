@@ -1036,8 +1036,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
               // Friendly tile / Warband / Claimed Rift -> 1-Click Reinforcements!
               if (isFriendlyTarget) {
-                const isOwnPrimaryKeep = isMine && selectedTile.isStronghold;
-                if (isOwnPrimaryKeep) {
+                const useCompactReinforce = isMine && !selectedRift;
+                if (useCompactReinforce) {
                   return (
                     <div
                       className="quick-action-card reinforce"

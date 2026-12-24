@@ -138,7 +138,7 @@ interface HexAtlasCanvasProps {
 
 const HEX_SIZE = 48;
 const SQRT3 = Math.sqrt(3);
-const MIN_ZOOM = 0.55;
+const MIN_ZOOM = 0.36;
 const MAX_ZOOM = 2.0;
 
 const LOD_CLOSE_MIN = 1.15;
@@ -266,6 +266,19 @@ function getBoardCenter(gridSize = 16) {
   const maxX = HEX_SIZE * SQRT3 * (gridSize - 0.5);
   const maxY = HEX_SIZE * 1.5 * (gridSize - 1);
   return { x: maxX / 2, y: maxY / 2 };
+}
+
+// Shared minimap projection used by both rendering and click/drag panning so
+// coordinates stay aligned across 16×16, 24×24, and 32×32 shards without drift.
+function computeMinimapTransform(mmW: number, mmH: number, gridSize: number) {
+  const bounds = getBoardBounds(gridSize);
+  const pad = gridSize >= 24 ? 5 : 6;
+  const innerW = Math.max(1, mmW - pad * 2);
+  const innerH = Math.max(1, mmH - pad * 2);
+  const scale = Math.min(innerW / bounds.width, innerH / bounds.height);
+  const offX = (mmW - bounds.width * scale) / 2;
+  const offY = (mmH - bounds.height * scale) / 2;
+  return { bounds, scale, offX, offY };
 }
 
 type TargetKind = 'reinforce' | 'rift' | 'conquer';
@@ -1114,19 +1127,24 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     return { x: sumX / pool.length, y: sumY / pool.length };
   };
 
+  const computeFitZoom = (rectW: number, rectH: number, gridSize: number): number => {
+    const bounds = getBoardBounds(gridSize);
+    const { leftReserve, rightReserve, topReserve, bottomReserve } =
+      getViewportLayout(rectW, rectH, 'fit');
+    const availW = Math.max(300, rectW - leftReserve - rightReserve - 16);
+    const availH = Math.max(260, rectH - topReserve - bottomReserve);
+    return Math.min(1.06, Math.max(MIN_ZOOM, Math.min(availW / bounds.width, availH / bounds.height)));
+  };
+
   const resetCamera = (immediate = false) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const snap = stateRef.current.snapshot as FogSnapshot | null;
     const gridSize = snap?.gridSize ?? 16;
-    const bounds = getBoardBounds(gridSize);
     const center = getBoardCenter(gridSize);
-    const { leftReserve, rightReserve, topReserve, bottomReserve, centerScreenX, centerScreenY } =
-      getViewportLayout(rect.width, rect.height, 'fit');
-    const availW = Math.max(300, rect.width - leftReserve - rightReserve - 16);
-    const availH = Math.max(260, rect.height - topReserve - bottomReserve);
-    const fitZoom = Math.min(1.06, Math.max(MIN_ZOOM, Math.min(availW / bounds.width, availH / bounds.height)));
+    const { centerScreenX, centerScreenY } = getViewportLayout(rect.width, rect.height, 'fit');
+    const fitZoom = computeFitZoom(rect.width, rect.height, gridSize);
     const next = {
       x: centerScreenX - center.x * fitZoom,
       y: centerScreenY - center.y * fitZoom,
@@ -1181,12 +1199,21 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     const gridSize = stateRef.current.snapshot?.gridSize ?? 16;
-    const targetZoom =
-      preset === 'close'
-        ? ZOOM_PRESET_CLOSE
-        : preset === 'region'
-          ? ZOOM_PRESET_REGION
-          : ZOOM_PRESET_WORLD;
+    if (preset === 'world') {
+      const targetZoom = Math.min(
+        ZOOM_PRESET_WORLD,
+        computeFitZoom(rect.width, rect.height, gridSize),
+      );
+      const center = getBoardCenter(gridSize);
+      const { centerScreenX, centerScreenY } = getViewportLayout(rect.width, rect.height, 'fit');
+      cameraTargetRef.current = {
+        x: centerScreenX - center.x * targetZoom,
+        y: centerScreenY - center.y * targetZoom,
+        zoom: targetZoom,
+      };
+      return;
+    }
+    const targetZoom = preset === 'close' ? ZOOM_PRESET_CLOSE : ZOOM_PRESET_REGION;
     const { centerScreenX, centerScreenY } = getViewportLayout(rect.width, rect.height, 'focus');
     const base = cameraTargetRef.current ?? camRef.current;
     const worldCenterX = (centerScreenX - base.x) / base.zoom;
@@ -1209,16 +1236,14 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     if (!mm || !main || !snap) return;
     const mmRect = mm.getBoundingClientRect();
     const mainRect = main.getBoundingClientRect();
-    const bounds = getBoardBounds(snap.gridSize);
-    const pad = 6;
-    const innerW = Math.max(1, mmRect.width - pad * 2);
-    const innerH = Math.max(1, mmRect.height - pad * 2);
-    const scale = Math.min(innerW / bounds.width, innerH / bounds.height);
-    const offX = (mmRect.width - bounds.width * scale) / 2;
-    const offY = (mmRect.height - bounds.height * scale) / 2;
+    const mmW = mm.clientWidth || Math.max(100, Math.round(mmRect.width));
+    const mmH = mm.clientHeight || Math.max(100, Math.round(mmRect.height));
+    const borderX = (mmRect.width - mmW) / 2;
+    const borderY = (mmRect.height - mmH) / 2;
+    const { bounds, scale, offX, offY } = computeMinimapTransform(mmW, mmH, snap.gridSize);
 
-    const mx = clientX - mmRect.left;
-    const my = clientY - mmRect.top;
+    const mx = clientX - mmRect.left - borderX;
+    const my = clientY - mmRect.top - borderY;
     const wx = Math.max(bounds.minX, Math.min(bounds.maxX, (mx - offX) / scale + bounds.minX));
     const wy = Math.max(bounds.minY, Math.min(bounds.maxY, (my - offY) / scale + bounds.minY));
 
@@ -3397,8 +3422,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       const mmCanvas = minimapCanvasRef.current;
       if (mmCanvas) {
         const mmRect = mmCanvas.getBoundingClientRect();
-        const mmW = Math.max(100, Math.round(mmRect.width));
-        const mmH = Math.max(100, Math.round(mmRect.height));
+        const mmW = mmCanvas.clientWidth || Math.max(100, Math.round(mmRect.width));
+        const mmH = mmCanvas.clientHeight || Math.max(100, Math.round(mmRect.height));
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         if (mmCanvas.width !== Math.round(mmW * dpr) || mmCanvas.height !== Math.round(mmH * dpr)) {
           mmCanvas.width = Math.round(mmW * dpr);
@@ -3411,20 +3436,23 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           mctx.fillStyle = '#090b1d';
           mctx.fillRect(0, 0, mmW, mmH);
 
-          const bounds = getBoardBounds(snap.gridSize);
-          const pad = 6;
-          const innerW = Math.max(1, mmW - pad * 2);
-          const innerH = Math.max(1, mmH - pad * 2);
-          const scale = Math.min(innerW / bounds.width, innerH / bounds.height);
-          const offX = (mmW - bounds.width * scale) / 2;
-          const offY = (mmH - bounds.height * scale) / 2;
+          const { bounds, scale, offX, offY } = computeMinimapTransform(mmW, mmH, snap.gridSize);
 
           const toMm = (wx: number, wy: number) => ({
             x: (wx - bounds.minX) * scale + offX,
             y: (wy - bounds.minY) * scale + offY,
           });
 
-          const dotSize = Math.max(3.5, Math.min(8.5, HEX_SIZE * 1.45 * scale));
+          const isDenseGrid = snap.gridSize >= 24;
+          const dotSize = Math.max(2.2, Math.min(8.5, HEX_SIZE * 1.45 * scale));
+          const ownerSize = dotSize * (isDenseGrid ? 1.06 : 1.12);
+          const biomeSize = dotSize * (isDenseGrid ? 0.94 : 0.96);
+          const mineStrokeW = Math.max(0.7, Math.min(1, dotSize * 0.22));
+
+          mctx.save();
+          mctx.beginPath();
+          mctx.rect(0, 0, mmW, mmH);
+          mctx.clip();
 
           // Every hex dot colored by fog visibility + biome/owner faction color!
           for (const tile of snap.tiles as FogTile[]) {
@@ -3435,10 +3463,10 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             if (fogMode && vis === 'unexplored') {
               mctx.fillStyle = '#0b081a';
               mctx.fillRect(
-                Math.round(mp.x - dotSize * 0.5),
-                Math.round(mp.y - dotSize * 0.5),
-                Math.ceil(dotSize),
-                Math.ceil(dotSize),
+                mp.x - dotSize * 0.5,
+                mp.y - dotSize * 0.5,
+                dotSize,
+                dotSize,
               );
               continue;
             }
@@ -3451,45 +3479,45 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               // Crisp faction-claimed pixel block
               mctx.fillStyle = owner.color;
               mctx.fillRect(
-                Math.round(mp.x - dotSize * 0.56),
-                Math.round(mp.y - dotSize * 0.56),
-                Math.ceil(dotSize * 1.12),
-                Math.ceil(dotSize * 1.12),
+                mp.x - ownerSize * 0.5,
+                mp.y - ownerSize * 0.5,
+                ownerSize,
+                ownerSize,
               );
               if (fogMode && vis === 'explored') {
                 mctx.fillStyle = 'rgba(11, 9, 28, 0.45)';
                 mctx.fillRect(
-                  Math.round(mp.x - dotSize * 0.56),
-                  Math.round(mp.y - dotSize * 0.56),
-                  Math.ceil(dotSize * 1.12),
-                  Math.ceil(dotSize * 1.12),
+                  mp.x - ownerSize * 0.5,
+                  mp.y - ownerSize * 0.5,
+                  ownerSize,
+                  ownerSize,
                 );
               }
               if (isMine) {
                 mctx.strokeStyle = '#ffffff';
-                mctx.lineWidth = 1;
+                mctx.lineWidth = mineStrokeW;
                 mctx.strokeRect(
-                  Math.round(mp.x - dotSize * 0.58) + 0.5,
-                  Math.round(mp.y - dotSize * 0.58) + 0.5,
-                  Math.ceil(dotSize * 1.12),
-                  Math.ceil(dotSize * 1.12),
+                  mp.x - ownerSize * 0.5 + mineStrokeW * 0.5,
+                  mp.y - ownerSize * 0.5 + mineStrokeW * 0.5,
+                  Math.max(1, ownerSize - mineStrokeW),
+                  Math.max(1, ownerSize - mineStrokeW),
                 );
               }
             } else {
               mctx.fillStyle = biomeFill;
               mctx.fillRect(
-                Math.round(mp.x - dotSize * 0.48),
-                Math.round(mp.y - dotSize * 0.48),
-                Math.ceil(dotSize * 0.96),
-                Math.ceil(dotSize * 0.96),
+                mp.x - biomeSize * 0.5,
+                mp.y - biomeSize * 0.5,
+                biomeSize,
+                biomeSize,
               );
               if (fogMode && vis === 'explored') {
                 mctx.fillStyle = 'rgba(11, 9, 28, 0.54)';
                 mctx.fillRect(
-                  Math.round(mp.x - dotSize * 0.48),
-                  Math.round(mp.y - dotSize * 0.48),
-                  Math.ceil(dotSize * 0.96),
-                  Math.ceil(dotSize * 0.96),
+                  mp.x - biomeSize * 0.5,
+                  mp.y - biomeSize * 0.5,
+                  biomeSize,
+                  biomeSize,
                 );
               }
             }
@@ -3500,14 +3528,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             const hwp = axialToPixel(myHomeKeep.q, myHomeKeep.r);
             const hmp = toMm(hwp.x, hwp.y);
             const hPulse = 0.5 + 0.5 * Math.sin(t * 5.2);
+            const hCore = Math.max(2.1, Math.min(2.9, dotSize * 0.58));
             mctx.save();
             mctx.beginPath();
-            mctx.arc(hmp.x, hmp.y, 4 + hPulse * 3, 0, Math.PI * 2);
+            mctx.arc(hmp.x, hmp.y, hCore + 1.2 + hPulse * (isDenseGrid ? 2.2 : 3), 0, Math.PI * 2);
             mctx.strokeStyle = `rgba(253, 224, 71, ${0.45 + hPulse * 0.5})`;
-            mctx.lineWidth = 1.4;
+            mctx.lineWidth = isDenseGrid ? 1.2 : 1.4;
             mctx.stroke();
             mctx.beginPath();
-            mctx.arc(hmp.x, hmp.y, 2.8, 0, Math.PI * 2);
+            mctx.arc(hmp.x, hmp.y, hCore, 0, Math.PI * 2);
             mctx.fillStyle = '#fde047';
             mctx.fill();
             mctx.restore();
@@ -3523,7 +3552,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             const wp = axialToPixel(rf.q, rf.r);
             const mp = toMm(wp.x, wp.y);
             const rPulse = 0.6 + 0.4 * Math.sin(t * 6.5 + rf.q + rf.r);
-            const rad = 2.6 + rPulse * 2.1;
+            const rBase = Math.max(1.9, Math.min(2.7, dotSize * 0.5));
+            const rad = rBase + rPulse * (isDenseGrid ? 1.5 : 2.1);
             mctx.save();
             mctx.beginPath();
             mctx.arc(mp.x, mp.y, rad, 0, Math.PI * 2);
@@ -3534,7 +3564,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
                   ? '#fbbf24'
                   : '#f472b6';
             mctx.fill();
-            mctx.lineWidth = 1.2;
+            mctx.lineWidth = isDenseGrid ? 1 : 1.2;
             mctx.strokeStyle = '#fef08a';
             mctx.stroke();
             mctx.restore();
@@ -3584,7 +3614,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               mctx.arc(
                 fromM.x + (toM.x - fromM.x) * progMm,
                 fromM.y + (toM.y - fromM.y) * progMm,
-                2.2,
+                isDenseGrid ? 1.8 : 2.2,
                 0,
                 Math.PI * 2,
               );
@@ -3594,11 +3624,12 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               const ping = 0.6 + 0.4 * Math.sin(t * 7 + march.fromQ);
               mctx.fillStyle = `rgba(192, 132, 252, ${ping})`;
               mctx.beginPath();
-              mctx.arc(fromM.x, fromM.y, 2.5, 0, Math.PI * 2);
+              mctx.arc(fromM.x, fromM.y, isDenseGrid ? 2.0 : 2.5, 0, Math.PI * 2);
               mctx.fill();
             }
           }
           mctx.restore();
+          mctx.restore(); // end minimap content clip
 
           // Bright camera viewport rectangle showing visible map window
           const leftInset = stateRef.current.leftCollapsed
@@ -3624,17 +3655,19 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
           const pTL = toMm(visLeftW, visTopW);
           const pBR = toMm(visRightW, visBotW);
-          const vx = Math.max(1, pTL.x);
-          const vy = Math.max(1, pTL.y);
-          const vw = Math.min(mmW - vx - 1, Math.max(8, pBR.x - vx));
-          const vh = Math.min(mmH - vy - 1, Math.max(8, pBR.y - vy));
+          const vx0 = Math.max(1, Math.min(mmW - 5, pTL.x));
+          const vy0 = Math.max(1, Math.min(mmH - 5, pTL.y));
+          const vx1 = Math.max(vx0 + 4, Math.min(mmW - 1, pBR.x));
+          const vy1 = Math.max(vy0 + 4, Math.min(mmH - 1, pBR.y));
+          const vw = vx1 - vx0;
+          const vh = vy1 - vy0;
 
           mctx.save();
           mctx.strokeStyle = '#fef08a';
           mctx.lineWidth = 1.6;
-          mctx.strokeRect(vx, vy, vw, vh);
+          mctx.strokeRect(vx0, vy0, vw, vh);
           mctx.fillStyle = 'rgba(254, 240, 138, 0.09)';
-          mctx.fillRect(vx, vy, vw, vh);
+          mctx.fillRect(vx0, vy0, vw, vh);
           mctx.restore();
         }
       }

@@ -245,6 +245,9 @@ async function runStealthMarchTests() {
     { label: "max 16x16 board span (0,0)->(15,15), dist=30 <= 30", originQ: 0, originR: 0, targetQ: 15, targetR: 15, maxRange: 30, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
     { label: "max 16x16 negative span (15,15)->(0,0), dist=30 <= 30", originQ: 15, originR: 15, targetQ: 0, targetR: 0, maxRange: 30, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
     { label: "extended coord (9,12)->(10,15), dist=4 <= 4", originQ: 9, originR: 12, targetQ: 10, targetR: 15, maxRange: 4, vanguard: 2, ranger: 1, arcanist: 0, raider: 1, maxSquadUnits: 10 },
+    { label: "24x24 frontier march (20,18)->(23,19), dist=4 <= 4", originQ: 20, originR: 18, targetQ: 23, targetR: 19, maxRange: 4, vanguard: 3, ranger: 2, arcanist: 1, raider: 1, maxSquadUnits: 10 },
+    { label: "max 32x32 board span (0,0)->(31,31), dist=62 <= 62", originQ: 0, originR: 0, targetQ: 31, targetR: 31, maxRange: 62, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
+    { label: "max 32x32 negative span (31,31)->(0,0), dist=62 <= 62", originQ: 31, originR: 31, targetQ: 0, targetR: 0, maxRange: 62, vanguard: 1, ranger: 0, arcanist: 0, raider: 0, maxSquadUnits: 5 },
     { label: "zero distance stay-in-place (3,4)->(3,4), dist=0 <= 1", originQ: 3, originR: 4, targetQ: 3, targetR: 4, maxRange: 1, vanguard: 2, ranger: 2, arcanist: 0, raider: 0, maxSquadUnits: 4 },
   ];
 
@@ -320,11 +323,11 @@ async function runStealthMarchTests() {
     });
   });
 
-  await expectConstraintFailure("rejects targetQ out of [0, 15] bounds (targetQ=16)", async () => {
+  await expectConstraintFailure("rejects targetQ out of [0, 31] bounds (targetQ=32)", async () => {
     await proveStealthMarch({
-      originQ: 15,
+      originQ: 31,
       originR: 5,
-      targetQ: 16,
+      targetQ: 32,
       targetR: 5,
       maxRange: 3,
       vanguard: 3,
@@ -336,12 +339,12 @@ async function runStealthMarchTests() {
     });
   });
 
-  await expectConstraintFailure("rejects targetR out of [0, 15] bounds (targetR=16)", async () => {
+  await expectConstraintFailure("rejects targetR out of [0, 31] bounds (targetR=32)", async () => {
     await proveStealthMarch({
       originQ: 5,
-      originR: 15,
+      originR: 31,
       targetQ: 5,
-      targetR: 16,
+      targetR: 32,
       maxRange: 3,
       vanguard: 3,
       ranger: 0,
