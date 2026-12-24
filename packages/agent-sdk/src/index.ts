@@ -13,6 +13,8 @@ import {
   totalSquadUnits,
   type BeaconKind,
   type Bounty,
+  type CartographerChart,
+  type ExposedHex,
   type GameEvent,
   type GrandLadderEntry,
   type GrandLadderResponse,
@@ -878,6 +880,36 @@ export class HexDaggerAgent {
       kind,
       ...(note !== undefined ? { note } : {}),
     });
+  }
+
+  async broadcastLocation(
+    q: number,
+    r: number,
+  ): Promise<{
+    ok: true;
+    exposedHex: ExposedHex;
+    exposedHexes: ExposedHex[];
+    costGold: number;
+    cooldownMs: number;
+    snapshot: RealmSnapshot;
+  }> {
+    return this.postAction('broadcast-location', { q, r });
+  }
+
+  async exportMapChart(): Promise<{ ok: true; chart: CartographerChart }> {
+    return this.postAction('export-map-chart', {});
+  }
+
+  async importMapChart(
+    chart: CartographerChart,
+  ): Promise<{
+    ok: true;
+    importedCount: number;
+    totalExplored: number;
+    exportedByCallsign: string;
+    snapshot: RealmSnapshot;
+  }> {
+    return this.postAction('import-map-chart', { chart });
   }
 
   async equipRelic(

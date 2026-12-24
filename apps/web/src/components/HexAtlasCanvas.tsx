@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   BIOME_META,
+  computeMarchLogistics,
   getMaxMarchRange,
   getSpaceZone,
   hexDistance,
   hexNeighbors,
   totalSquadUnits,
+  type ExposedHex,
   type GameEvent,
   type RealmSnapshot,
   type RiftDungeon,
@@ -157,6 +159,9 @@ interface HexAtlasCanvasProps {
   scanningCoord?: { q: number; r: number } | null;
   onExploreTile?: (q: number, r: number) => void;
   showMinimap?: boolean;
+  hasStronghold?: boolean;
+  onExportMapChart?: () => Promise<void> | void;
+  onImportMapChart?: (rawJson: string) => Promise<boolean | void> | void;
 }
 
 const FOG_REVEAL_DURATION_MS = 450;
@@ -381,6 +386,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   scanningCoord = null,
   onExploreTile,
   showMinimap,
+  hasStronghold,
+  onExportMapChart,
+  onImportMapChart,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -3044,6 +3052,91 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         }
       }
 
+      // 3.3b) Pulsing Crimson-Amber Global Broadcast Markers (`EXPOSED`)
+      const activeExposedHexes: ExposedHex[] = (snap.exposedHexes ?? []).filter(
+        (e) => e.expiresAt > nowClient,
+      );
+      if (activeExposedHexes.length > 0) {
+        const beaconCoordKeys = new Set(activeBeacons.map((b) => `${b.q},${b.r}`));
+        for (const exp of activeExposedHexes) {
+          const ePt = axialToPixel(exp.q, exp.r);
+          if (!inView(ePt.x, ePt.y)) continue;
+          const secsRem = Math.max(0, Math.ceil((exp.expiresAt - nowClient) / 1000));
+          const pulse = 0.5 + 0.5 * Math.sin(t * 5.8 + exp.q * 0.4 + exp.r * 0.3);
+
+          ctx.save();
+          // Pulsing crimson-amber hex perimeter glow
+          traceHex(ctx, ePt.x, ePt.y, HEX_SIZE - 2.5);
+          ctx.strokeStyle = pulse > 0.45 ? 'rgba(251, 113, 133, 0.92)' : 'rgba(245, 158, 11, 0.92)';
+          ctx.lineWidth = activeLod === 'world' ? 4.2 : 3.2;
+          ctx.stroke();
+
+          // Double expanding radar waves
+          for (let w = 0; w < 2; w++) {
+            const phase = (t * 0.85 + w * 0.5 + exp.q * 0.17 + exp.r * 0.11) % 1;
+            const rRing = 16 + phase * (activeLod === 'world' ? 46 : 40);
+            ctx.beginPath();
+            ctx.arc(ePt.x, ePt.y, rRing, 0, Math.PI * 2);
+            ctx.strokeStyle = w === 0 ? '#fb7185' : '#f59e0b';
+            ctx.globalAlpha = (1 - phase) * (activeLod === 'world' ? 0.92 : 0.78);
+            ctx.lineWidth = (activeLod === 'world' ? 3.5 : 2.6) * (1 - phase * 0.4);
+            ctx.stroke();
+          }
+
+          // Pulsing radar crosshair reticle
+          ctx.globalAlpha = 0.95;
+          const retR = (activeLod === 'world' ? 20 : 25) + pulse * 3.5;
+          const tickIn = retR - 6;
+          const tickOut = retR + 8;
+          ctx.beginPath();
+          ctx.arc(ePt.x, ePt.y, retR, 0, Math.PI * 2);
+          ctx.strokeStyle = '#0e0a20';
+          ctx.lineWidth = 4.2;
+          ctx.stroke();
+          ctx.strokeStyle = '#fb7185';
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(ePt.x, ePt.y - tickOut);
+          ctx.lineTo(ePt.x, ePt.y - tickIn);
+          ctx.moveTo(ePt.x, ePt.y + tickIn);
+          ctx.lineTo(ePt.x, ePt.y + tickOut);
+          ctx.moveTo(ePt.x - tickOut, ePt.y);
+          ctx.lineTo(ePt.x - tickIn, ePt.y);
+          ctx.moveTo(ePt.x + tickIn, ePt.y);
+          ctx.lineTo(ePt.x + tickOut, ePt.y);
+          ctx.strokeStyle = '#0e0a20';
+          ctx.lineWidth = 4.2;
+          ctx.stroke();
+          ctx.strokeStyle = '#fde68a';
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+          ctx.restore();
+
+          // Crisp top badge at Close/Region zoom (shifted up if sharing hex with a tactical beacon)
+          if (activeLod !== 'world') {
+            const badgeText = `EXPOSED ${secsRem}s`;
+            const stackOffset = beaconCoordKeys.has(`${exp.q},${exp.r}`) ? 19 : 0;
+            ctx.save();
+            ctx.font = '700 9.5px Fredoka, sans-serif';
+            const tw = ctx.measureText(badgeText).width;
+            const pw = Math.max(66, tw + 14);
+            const py = ePt.y - 46 - stackOffset + Math.sin(t * 4.8 + exp.q) * 1.4;
+            drawRoundedRect(ctx, ePt.x - pw / 2, py, pw, 16, 8);
+            ctx.fillStyle = 'rgba(136, 19, 55, 0.94)';
+            ctx.fill();
+            ctx.lineWidth = 1.7;
+            ctx.strokeStyle = pulse > 0.45 ? '#fb7185' : '#fbbf24';
+            ctx.stroke();
+            ctx.fillStyle = '#ffe4e6';
+            ctx.textAlign = 'center';
+            ctx.fillText(badgeText, ePt.x, py + 11);
+            ctx.restore();
+          }
+        }
+      }
+
       // 3.4) Live Targeting Flight-Arc & Midpoint ETA Pill
       if (tFrom && hoveredCoord && (tFrom.q !== hoveredCoord.q || tFrom.r !== hoveredCoord.r)) {
         const hoveredTileObj = tileByCoord.get(`${hoveredCoord.q},${hoveredCoord.r}`);
@@ -3105,24 +3198,42 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           // Exact engine Blitz ETA parity: travelMs = 6_000 + Math.min(4_000, squadSize * 200)
           const estSquad = Math.max(1, Math.floor((originTileObj?.reserveUnits ?? 4) / 2));
           const etaSec = Math.round((6_000 + Math.min(4_000, estSquad * 200)) / 1000);
-          const pillText = inRange
+          const isReinforceTarget = !isHoveredFogged && tKind === 'reinforce';
+          const logistics =
+            inRange && !isReinforceTarget
+              ? computeMarchLogistics(distHex, originTileObj?.structures.barracks ?? 0)
+              : null;
+          const showFatigue = Boolean(logistics && logistics.pct < 100);
+          const basePillText = inRange
             ? `${arcMeta.label ? `${arcMeta.label} · ` : ''}${distHex} hex · ~${etaSec}s`
             : `Out of range (${distHex}/${effectiveTargetMaxRange})`;
+          const pwrSep = showFatigue ? ' · ' : '';
+          const pwrLabel = showFatigue ? `${logistics!.pct}% PWR` : '';
 
           const midPt = sampleMarchArc(fromPt, toPt, arcHeight, 0.5);
           ctx.globalAlpha = 1;
           ctx.font = '700 10.5px Fredoka, sans-serif';
-          const tw = ctx.measureText(pillText).width;
-          const pw = Math.max(92, tw + 18);
+          const baseW = ctx.measureText(basePillText).width;
+          const sepW = pwrSep ? ctx.measureText(pwrSep).width : 0;
+          const pwrW = pwrLabel ? ctx.measureText(pwrLabel).width : 0;
+          const totalTextW = baseW + sepW + pwrW;
+          const pw = Math.max(92, totalTextW + 18);
           drawRoundedRect(ctx, midPt.x - pw / 2, midPt.y - 14, pw, 19, 9.5);
           ctx.fillStyle = arcMeta.bg;
           ctx.fill();
           ctx.lineWidth = 1.8;
           ctx.strokeStyle = arcMeta.color;
           ctx.stroke();
+          ctx.textAlign = 'left';
+          const textStartX = midPt.x - totalTextW / 2;
           ctx.fillStyle = arcMeta.text;
-          ctx.textAlign = 'center';
-          ctx.fillText(pillText, midPt.x, midPt.y - 1);
+          ctx.fillText(basePillText, textStartX, midPt.y - 1);
+          if (showFatigue) {
+            ctx.fillStyle = arcMeta.text;
+            ctx.fillText(pwrSep, textStartX + baseW, midPt.y - 1);
+            ctx.fillStyle = '#fbbf24';
+            ctx.fillText(pwrLabel, textStartX + baseW + sepW, midPt.y - 1);
+          }
           ctx.restore();
         }
       }
@@ -4022,6 +4133,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           hiddenRiftCount={fSnapUI?.hiddenRiftCount ?? 0}
           fogMode={Boolean(fSnapUI?.fogMode)}
           exploredCount={exploredCount}
+          hasStronghold={hasStronghold ?? myHasKeep}
+          onExportMapChart={onExportMapChart}
+          onImportMapChart={onImportMapChart}
           collapsed={minimapCollapsed}
           rightCollapsed={rightCollapsed}
           canvasRef={minimapCanvasRef}

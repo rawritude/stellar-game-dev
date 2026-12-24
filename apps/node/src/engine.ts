@@ -1,5 +1,9 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BIOME_META,
+  BROADCAST_LOCATION_COOLDOWN_MS,
+  BROADCAST_LOCATION_COST,
+  BROADCAST_LOCATION_TTL_MS,
   RELIC_CATALOG,
   RIFT_ESSENCE_CAPS,
   SCOUT_DEFENDER_REWARD,
@@ -9,6 +13,7 @@ import {
   MAX_SCAN_ENERGY,
   SPAWN_GRACE_MS,
   computeActiveVisionSet,
+  computeMarchLogistics,
   computeRiftEchoHint,
   computeThreatTier,
   coordKey,
@@ -23,10 +28,12 @@ import {
   type BattleReport,
   type BeaconKind,
   type Bounty,
+  type CartographerChart,
   type CataclysmEvent,
   type CombatResult,
   type CrownWinner,
   type DrandPulse,
+  type ExposedHex,
   type GameEvent,
   type LordProfile,
   type OnChainTxReceipt,
@@ -162,6 +169,8 @@ export class WorldEngine {
   private treaties: StakedTreaty[] = [];
   private bounties: Bounty[] = [];
   private beacons: TacticalBeacon[] = [];
+  private exposedHexes: ExposedHex[] = [];
+  private lastBroadcastByLord: Record<string, number> = {};
   private events: GameEvent[] = [];
   private proofs: ProofReceipt[] = [];
   private pinnedIntel: PinnedZkIntel[] = [];
@@ -685,7 +694,10 @@ export class WorldEngine {
       treaties: this.treaties,
       bounties: this.bounties,
       pinnedIntel: this.pinnedIntel,
-      ...({ beacons: this.beacons.filter((b) => b.expiresAt > Date.now()) } as object),
+      ...({
+        beacons: this.beacons.filter((b) => b.expiresAt > Date.now()),
+        exposedHexes: this.exposedHexes.filter((e) => e.expiresAt > Date.now()),
+      } as object),
       recentEvents: this.events,
       recentProofs: this.proofs,
       recentOnChainTxs: this.onChainTxs,
@@ -727,11 +739,19 @@ export class WorldEngine {
     this.warbands = Array.isArray(saved.warbands) ? clone(saved.warbands) : [];
     this.treaties = Array.isArray(saved.treaties) ? clone(saved.treaties) : [];
     this.bounties = Array.isArray(saved.bounties) ? clone(saved.bounties) : [];
-    const savedBeacons = (saved as PersistedRealmState & { beacons?: TacticalBeacon[] }).beacons;
+    const savedExtra = saved as PersistedRealmState & {
+      beacons?: TacticalBeacon[];
+      exposedHexes?: ExposedHex[];
+    };
     const now = Date.now();
-    this.beacons = Array.isArray(savedBeacons)
-      ? clone(savedBeacons).filter(
+    this.beacons = Array.isArray(savedExtra.beacons)
+      ? clone(savedExtra.beacons).filter(
           (b) => b && typeof b.expiresAt === 'number' && b.expiresAt > now,
+        )
+      : [];
+    this.exposedHexes = Array.isArray(savedExtra.exposedHexes)
+      ? clone(savedExtra.exposedHexes).filter(
+          (e) => e && typeof e.expiresAt === 'number' && e.expiresAt > now,
         )
       : [];
     this.pinnedIntel = Array.isArray(saved.pinnedIntel) ? clone(saved.pinnedIntel) : [];
@@ -843,6 +863,8 @@ export class WorldEngine {
     this.treaties = [];
     this.bounties = [];
     this.beacons = [];
+    this.exposedHexes = [];
+    this.lastBroadcastByLord = {};
     this.pinnedIntel = [];
     this.proofs = [];
     this.collapseNotified.clear();
@@ -901,15 +923,20 @@ export class WorldEngine {
   getSnapshot(): RealmSnapshot {
     const now = Date.now();
     const hasExpiredBeacon = this.beacons.some((b) => b.expiresAt <= now);
+    const hasExpiredExposed = this.exposedHexes.some((e) => e.expiresAt <= now);
     if (
       this.cachedBaseSnapshot &&
       this.cachedSnapshotVersion === this.stateVersion &&
-      !hasExpiredBeacon
+      !hasExpiredBeacon &&
+      !hasExpiredExposed
     ) {
       return this.cachedBaseSnapshot;
     }
     if (hasExpiredBeacon) {
       this.beacons = this.beacons.filter((b) => b.expiresAt > now);
+    }
+    if (hasExpiredExposed) {
+      this.exposedHexes = this.exposedHexes.filter((e) => e.expiresAt > now);
     }
 
     const enrichedLords = computeEnrichedLords({
@@ -950,6 +977,7 @@ export class WorldEngine {
       recentProofs: this.proofs.slice(-25),
       pinnedIntel: this.pinnedIntel,
       beacons: this.beacons.slice(),
+      exposedHexes: this.exposedHexes.slice(),
       recentOnChainTxs: this.onChainTxs.slice(-30),
       deployedContracts: loadDeployedContracts('testnet'),
       futurenetContracts: loadDeployedContracts('futurenet'),
@@ -1118,6 +1146,15 @@ export class WorldEngine {
           if (synced.changed) {
             mutated = true;
           }
+        }
+      }
+
+      // 0b. Prune expired realm-wide exposed hexes
+      if (this.exposedHexes.length > 0) {
+        const prevExposedCount = this.exposedHexes.length;
+        this.exposedHexes = this.exposedHexes.filter((e) => e.expiresAt > now);
+        if (this.exposedHexes.length !== prevExposedCount) {
+          mutated = true;
         }
       }
 
@@ -2799,6 +2836,8 @@ export class WorldEngine {
     if (rift && rift.status === 'open') {
       this.clearOwnerSpawnShield(attacker.address);
       const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
+      const marchDist = hexDistance(march.fromQ, march.fromR, targetTile.q, targetTile.r);
+      const logistics = computeMarchLogistics(marchDist, originTile?.structures.barracks ?? 0);
       const defenderSquadSnapshot: Squad = { ...rift.guardians };
       const warbandRally =
         rift.tier >= 1 &&
@@ -2814,6 +2853,7 @@ export class WorldEngine {
         activeCataclysm: this.activeCataclysm,
         attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'rift_attack', originTile),
         attackerWarbandRally: warbandRally,
+        attackerLogisticsMultiplier: logistics.multiplier,
       });
 
       march.status = 'resolved';
@@ -2821,6 +2861,7 @@ export class WorldEngine {
       let claimBonusEssence = 0;
       let deedTransferred: number | null = null;
       const rallySuffix = warbandRally ? ' | Warband Rally +20%!' : '';
+      const logisticsSuffix = logistics.pct < 100 ? ` | Long March -${logistics.penaltyPct}%` : '';
 
       if (combat.attackerWins) {
         rift.status = 'claimed';
@@ -2854,7 +2895,7 @@ export class WorldEngine {
         }
         this.revealVisionAround(attacker.address, targetTile.q, targetTile.r, getTileVisionRadius(targetTile));
 
-        march.outcomeSummary = `Claimed Rift "${rift.name}" (${combat.attackerPower} vs ${combat.defenderPower} PWR, +${claimBonusGold}g/+${claimBonusEssence}e)${rallySuffix}`;
+        march.outcomeSummary = `Claimed Rift "${rift.name}" (${combat.attackerPower} vs ${combat.defenderPower} PWR, +${claimBonusGold}g/+${claimBonusEssence}e)${rallySuffix}${logisticsSuffix}`;
         this.autoClaimMatchingBounties(attacker.address, 'break_rift', targetTile.q, targetTile.r);
         this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
         if (!this.crownWinner) {
@@ -2862,7 +2903,7 @@ export class WorldEngine {
         }
       } else {
         rift.guardians = combat.defenderSurvivors;
-        march.outcomeSummary = `Repelled by Rift "${rift.name}" guardians (${combat.attackerPower} vs ${combat.defenderPower} PWR)${rallySuffix}`;
+        march.outcomeSummary = `Repelled by Rift "${rift.name}" guardians (${combat.attackerPower} vs ${combat.defenderPower} PWR)${rallySuffix}${logisticsSuffix}`;
       }
 
       const battleReport: BattleReport = {
@@ -2886,6 +2927,7 @@ export class WorldEngine {
         rewardGold: claimBonusGold,
         rewardEssence: claimBonusEssence,
         ...(warbandRally ? { warbandRally: true } : {}),
+        ...(logistics.pct < 100 ? { marchLogisticsPct: logistics.pct } : {}),
       };
 
       const eventPayload = {
@@ -2895,6 +2937,7 @@ export class WorldEngine {
         r: targetTile.r,
         attacker: attacker.address,
         warbandRally,
+        ...(logistics.pct < 100 ? { marchLogisticsPct: logistics.pct } : {}),
         combat,
         claimBonusGold,
         claimBonusEssence,
@@ -3063,6 +3106,8 @@ export class WorldEngine {
 
     // Case 4: Unowned neutral tile -> resolve immediately against neutralGuards!
     const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
+    const marchDist = hexDistance(march.fromQ, march.fromR, targetTile.q, targetTile.r);
+    const logistics = computeMarchLogistics(marchDist, originTile?.structures.barracks ?? 0);
     const defenderSquadSnapshot: Squad = { ...targetTile.neutralGuards };
     const combat = resolveCombat({
       attacker: squad,
@@ -3074,11 +3119,13 @@ export class WorldEngine {
       drandHex: this.latestDrand.randomness,
       activeCataclysm: this.activeCataclysm,
       attackerRelicBonusBps: this.getLordRelicBonusBps(attacker.address, 'attack', originTile),
+      attackerLogisticsMultiplier: logistics.multiplier,
     });
 
     march.status = 'resolved';
     let rewardGold = 0;
     let deedTransferred: number | null = null;
+    const logisticsSuffix = logistics.pct < 100 ? ` | Long March -${logistics.penaltyPct}%` : '';
     if (combat.attackerWins) {
       targetTile.owner = attacker.address;
       targetTile.deedTokenId = this.nextDeedTokenId++;
@@ -3094,14 +3141,14 @@ export class WorldEngine {
       attacker.victories += 1;
       rewardGold = Math.round(15 * this.yieldMultiplier);
       attacker.gold += rewardGold;
-      march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r}) [SEP-50 Deed #${targetTile.deedTokenId}]`;
+      march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r}) [SEP-50 Deed #${targetTile.deedTokenId}]${logisticsSuffix}`;
       this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
       if (!this.crownWinner) {
         this.checkCrownVictory(attacker.address);
       }
     } else {
       targetTile.neutralGuards = combat.defenderSurvivors;
-      march.outcomeSummary = `Repelled by borderland guards at (${targetTile.q},${targetTile.r}) (${combat.attackerPower} vs ${combat.defenderPower} PWR)`;
+      march.outcomeSummary = `Repelled by borderland guards at (${targetTile.q},${targetTile.r}) (${combat.attackerPower} vs ${combat.defenderPower} PWR)${logisticsSuffix}`;
     }
 
     const battleReport: BattleReport = {
@@ -3123,6 +3170,7 @@ export class WorldEngine {
       riftClaimed: false,
       rewardGold,
       rewardEssence: 0,
+      ...(logistics.pct < 100 ? { marchLogisticsPct: logistics.pct } : {}),
     };
 
     const eventPayload = {
@@ -3130,6 +3178,7 @@ export class WorldEngine {
       q: targetTile.q,
       r: targetTile.r,
       attacker: attacker.address,
+      ...(logistics.pct < 100 ? { marchLogisticsPct: logistics.pct } : {}),
       combat,
       deedTokenId: targetTile.deedTokenId,
       drandRound: this.latestDrand.round,
@@ -3309,6 +3358,8 @@ export class WorldEngine {
     const attackerLord = this.lords[march.attacker];
     const defenderLord = this.lords[defenderAddress];
     const originTile = this.tiles[march.fromR * this.gridSize + march.fromQ] ?? null;
+    const marchDist = hexDistance(march.fromQ, march.fromR, targetTile.q, targetTile.r);
+    const logistics = computeMarchLogistics(marchDist, originTile?.structures.barracks ?? 0);
     const defenderDomainLinks = targetTile.owner === defenderAddress ? this.countDomainLinks(targetTile) : 0;
     const isClaimedRift = Boolean(rift && rift.status === 'claimed' && rift.tier >= 1);
     const isRivalTile = targetTile.owner === defenderAddress;
@@ -3340,6 +3391,7 @@ export class WorldEngine {
       defenderDomainLinks,
       attackerWarbandRally: warbandRally,
       scoutedIntelAdvantage,
+      attackerLogisticsMultiplier: logistics.multiplier,
     });
 
     march.status = 'resolved';
@@ -3351,6 +3403,7 @@ export class WorldEngine {
     let riftClaimed = false;
     const rallySuffix = warbandRally ? ' | Warband Rally +20%!' : '';
     const intelSuffix = scoutedIntelAdvantage ? ' | Scout Intel +10%!' : '';
+    const logisticsSuffix = logistics.pct < 100 ? ` | Long March -${logistics.penaltyPct}%` : '';
     const noteSuffix = combatNote ? ` | ${combatNote}` : '';
 
     if (combat.attackerWins) {
@@ -3440,7 +3493,7 @@ export class WorldEngine {
             : ` | Siphoned ${essenceSiphoned}E (+${essenceAwarded}E)`
           : '';
       const relicSuffix = lootedRelic ? ` | Looted Relic "${lootedRelic.name}" (#${lootedRelic.tokenId})` : '';
-      march.outcomeSummary = `${attackerLord?.callsign ?? march.attacker.slice(0, 6)} conquered (${targetTile.q},${targetTile.r})${defenderRouted ? ' [DEFENDER ROUTED TIMEOUT]' : ''} (${combat.attackerPower} vs ${combat.defenderPower} PWR)${siphonSuffix}${relicSuffix}${rallySuffix}${intelSuffix}${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}${noteSuffix}`;
+      march.outcomeSummary = `${attackerLord?.callsign ?? march.attacker.slice(0, 6)} conquered (${targetTile.q},${targetTile.r})${defenderRouted ? ' [DEFENDER ROUTED TIMEOUT]' : ''} (${combat.attackerPower} vs ${combat.defenderPower} PWR)${siphonSuffix}${relicSuffix}${rallySuffix}${intelSuffix}${logisticsSuffix}${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}${noteSuffix}`;
     } else {
       targetTile.reserveUnits = Math.max(1, totalSquadUnits(combat.defenderSurvivors));
       // Clear commitment after reveal for ZK forward hygiene (defender can re-commit fresh salt)
@@ -3453,7 +3506,7 @@ export class WorldEngine {
       }
       if (defenderLord) defenderLord.victories += 1;
 
-      march.outcomeSummary = `${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} defended (${targetTile.q},${targetTile.r}) (${combat.defenderPower} vs ${combat.attackerPower} PWR)${rallySuffix}${intelSuffix}${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}${noteSuffix}`;
+      march.outcomeSummary = `${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} defended (${targetTile.q},${targetTile.r}) (${combat.defenderPower} vs ${combat.attackerPower} PWR)${rallySuffix}${intelSuffix}${logisticsSuffix}${combat.trapTriggered ? ` | ${combat.trapTriggered}` : ''}${noteSuffix}`;
     }
 
     const battleReport: BattleReport = {
@@ -3479,6 +3532,7 @@ export class WorldEngine {
       essenceSiphoned,
       ...(warbandRally ? { warbandRally: true } : {}),
       ...(scoutedIntelAdvantage ? { scoutedIntelAdvantage: true } : {}),
+      ...(logistics.pct < 100 ? { marchLogisticsPct: logistics.pct } : {}),
       ...(combatNote ? { combatNote } : {}),
       ...(lootedRelic ? { lootedRelicId: lootedRelic.tokenId } : {}),
     };
@@ -3494,6 +3548,7 @@ export class WorldEngine {
       defenderDomainLinks,
       warbandRally,
       scoutedIntelAdvantage,
+      ...(logistics.pct < 100 ? { marchLogisticsPct: logistics.pct } : {}),
       combatNote,
       plunderGold,
       essenceSiphoned,
@@ -3958,7 +4013,11 @@ export class WorldEngine {
       const exploredSet = this.getExploredKeysWithWarband(poster.address);
       const activeVision = computeActiveVisionSet(this.tiles, poster.address, warbandMembers);
       const targetKey = coordKey(tile.q, tile.r);
-      if (!activeVision.has(targetKey) && !exploredSet.has(targetKey)) {
+      const now = Date.now();
+      const isExposed = this.exposedHexes.some(
+        (e) => e.expiresAt > now && e.q === tile.q && e.r === tile.r,
+      );
+      if (!activeVision.has(targetKey) && !exploredSet.has(targetKey) && !isExposed) {
         throw new ActionError('Explore this hex through the mist before posting a bounty on it', 400);
       }
     }
@@ -4192,6 +4251,273 @@ export class WorldEngine {
       beacon,
       beacons: visibleBeacons,
       snapshot: params.fogView ? this.getSnapshotForViewer(author.address) : this.getSnapshot(),
+    };
+  }
+
+  broadcastLocation(params: {
+    address: string;
+    q: number;
+    r: number;
+    fogView?: boolean;
+  }) {
+    const lord = this.getLord(params.address);
+    const q = Number(params.q);
+    const r = Number(params.r);
+    if (!Number.isInteger(q) || !Number.isInteger(r)) {
+      throw new ActionError('Coordinates (q, r) must be integers', 400);
+    }
+    const tile = this.getTile(q, r);
+    const now = Date.now();
+    this.exposedHexes = this.exposedHexes.filter((e) => e.expiresAt > now);
+
+    const last = this.lastBroadcastByLord[lord.address] ?? 0;
+    if (now - last < BROADCAST_LOCATION_COOLDOWN_MS) {
+      const remSec = Math.ceil((BROADCAST_LOCATION_COOLDOWN_MS - (now - last)) / 1000);
+      throw new ActionError(`Broadcast cooldown active (${remSec}s remaining)`, 400);
+    }
+
+    if (params.fogView !== false) {
+      const warbandMembers = getWarbandMemberSet(
+        { lords: this.lords, warbands: this.warbands },
+        lord.address,
+      );
+      const exploredSet = this.getExploredKeysWithWarband(lord.address);
+      const activeVision = computeActiveVisionSet(this.tiles, lord.address, warbandMembers);
+      const targetKey = coordKey(tile.q, tile.r);
+      if (!activeVision.has(targetKey) && !exploredSet.has(targetKey)) {
+        throw new ActionError('Explore that hex before broadcasting it to the realm', 400);
+      }
+    }
+
+    if (this.exposedHexes.some((e) => e.q === tile.q && e.r === tile.r)) {
+      throw new ActionError('That hex is already exposed to the realm', 400);
+    }
+
+    if (lord.gold < BROADCAST_LOCATION_COST) {
+      throw new ActionError(
+        `Insufficient Gold to expose hex (requires ${BROADCAST_LOCATION_COST}g)`,
+        400,
+      );
+    }
+
+    lord.gold -= BROADCAST_LOCATION_COST;
+    this.lastBroadcastByLord[lord.address] = now;
+
+    const exposedHex: ExposedHex = {
+      q: tile.q,
+      r: tile.r,
+      exposedBy: lord.address,
+      exposedByCallsign: lord.callsign,
+      exposedAt: now,
+      expiresAt: now + BROADCAST_LOCATION_TTL_MS,
+    };
+    this.exposedHexes.push(exposedHex);
+
+    this.emit(
+      'location_exposed',
+      `${lord.callsign} exposed (${tile.q},${tile.r}) to the entire Realm for 3m!`,
+      {
+        q: tile.q,
+        r: tile.r,
+        exposedBy: lord.address,
+        exposedByCallsign: lord.callsign,
+        exposedAt: now,
+        expiresAt: exposedHex.expiresAt,
+      },
+    );
+    this.notify();
+
+    return {
+      ok: true as const,
+      exposedHex,
+      exposedHexes: this.exposedHexes.slice(),
+      costGold: BROADCAST_LOCATION_COST,
+      cooldownMs: BROADCAST_LOCATION_COOLDOWN_MS,
+      snapshot:
+        params.fogView === true ? this.getSnapshotForViewer(lord.address) : this.getSnapshot(),
+    };
+  }
+
+  private getMapChartSecret(): string {
+    if (process.env.MAP_CHART_SECRET) {
+      return process.env.MAP_CHART_SECRET;
+    }
+    return createHash('sha256')
+      .update('hex-and-dagger-map-chart-v1:' + (process.env.DEPLOYER_SECRET || 'local-node-key'))
+      .digest('hex');
+  }
+
+  private signMapChart(payload: {
+    version: 1;
+    realmId: number;
+    seasonNumber: number;
+    gridSize: number;
+    exportedBy: string;
+    coords: Array<[number, number]>;
+  }): string {
+    return createHmac('sha256', this.getMapChartSecret())
+      .update(
+        JSON.stringify({
+          v: payload.version,
+          realmId: payload.realmId,
+          seasonNumber: payload.seasonNumber,
+          gridSize: payload.gridSize,
+          exportedBy: payload.exportedBy,
+          coords: payload.coords,
+        }),
+      )
+      .digest('hex');
+  }
+
+  exportMapChart(address: string): CartographerChart {
+    const lord = this.getLord(address);
+    const warbandMembers = getWarbandMemberSet(
+      { lords: this.lords, warbands: this.warbands },
+      lord.address,
+    );
+    const exploredKeys = this.getExploredKeysWithWarband(lord.address);
+    const activeVision = computeActiveVisionSet(this.tiles, lord.address, warbandMembers);
+
+    const uniqueKeys = new Set<string>();
+    for (const k of exploredKeys) uniqueKeys.add(k);
+    for (const k of activeVision) uniqueKeys.add(k);
+
+    const coords: Array<[number, number]> = [];
+    for (const key of uniqueKeys) {
+      const parts = key.split(',');
+      if (parts.length !== 2) continue;
+      const q = Number(parts[0]);
+      const r = Number(parts[1]);
+      if (
+        Number.isInteger(q) &&
+        Number.isInteger(r) &&
+        q >= 0 &&
+        q < this.gridSize &&
+        r >= 0 &&
+        r < this.gridSize
+      ) {
+        coords.push([q, r]);
+      }
+    }
+
+    coords.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+    const cappedCoords = coords.slice(0, this.gridSize * this.gridSize);
+
+    const signature = this.signMapChart({
+      version: 1,
+      realmId: this.realmId,
+      seasonNumber: this.seasonNumber,
+      gridSize: this.gridSize,
+      exportedBy: lord.address,
+      coords: cappedCoords,
+    });
+
+    return {
+      version: 1,
+      realmId: this.realmId,
+      seasonNumber: this.seasonNumber,
+      gridSize: this.gridSize,
+      exportedBy: lord.address,
+      exportedByCallsign: lord.callsign,
+      exportedAt: Date.now(),
+      coords: cappedCoords,
+      signature,
+    };
+  }
+
+  importMapChart(
+    address: string,
+    chart: CartographerChart,
+    options?: { fogView?: boolean },
+  ) {
+    const lord = this.getLord(address);
+    if (!chart || typeof chart !== 'object' || Array.isArray(chart)) {
+      throw new ActionError('Invalid map chart payload', 400);
+    }
+    if (chart.version !== 1) {
+      throw new ActionError('Unsupported map chart version', 400);
+    }
+    if (chart.realmId !== this.realmId) {
+      throw new ActionError(
+        `Map chart belongs to Realm #${String(chart.realmId)}, not Realm #${this.realmId}`,
+        400,
+      );
+    }
+    if (chart.seasonNumber !== this.seasonNumber) {
+      throw new ActionError(
+        `Map chart belongs to Season ${String(chart.seasonNumber)}, not Season ${this.seasonNumber}`,
+        400,
+      );
+    }
+    if (chart.gridSize !== this.gridSize) {
+      throw new ActionError('Map chart gridSize does not match this Realm', 400);
+    }
+    if (typeof chart.exportedBy !== 'string' || !chart.exportedBy.trim()) {
+      throw new ActionError('Map chart missing exportedBy', 400);
+    }
+    if (!Array.isArray(chart.coords) || chart.coords.length > this.gridSize * this.gridSize) {
+      throw new ActionError('Map chart coords array is invalid or oversized', 400);
+    }
+    const validatedCoords: Array<[number, number]> = [];
+    for (const entry of chart.coords) {
+      if (
+        !Array.isArray(entry) ||
+        entry.length !== 2 ||
+        !Number.isInteger(entry[0]) ||
+        !Number.isInteger(entry[1]) ||
+        entry[0] < 0 ||
+        entry[0] >= this.gridSize ||
+        entry[1] < 0 ||
+        entry[1] >= this.gridSize
+      ) {
+        throw new ActionError('Map chart contains invalid coordinate entry', 400);
+      }
+      validatedCoords.push([entry[0], entry[1]]);
+    }
+    if (typeof chart.signature !== 'string' || !/^[0-9a-f]{64}$/i.test(chart.signature)) {
+      throw new ActionError('Invalid or tampered map chart signature', 400);
+    }
+
+    const expectedHex = this.signMapChart({
+      version: 1,
+      realmId: chart.realmId,
+      seasonNumber: chart.seasonNumber,
+      gridSize: chart.gridSize,
+      exportedBy: chart.exportedBy,
+      coords: validatedCoords,
+    });
+    const sigBuf = Buffer.from(chart.signature.toLowerCase(), 'hex');
+    const expBuf = Buffer.from(expectedHex.toLowerCase(), 'hex');
+    if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
+      throw new ActionError('Invalid or tampered map chart signature', 400);
+    }
+
+    let set = this.exploredByLord.get(lord.address);
+    if (!set) {
+      set = new Set<string>();
+      this.exploredByLord.set(lord.address, set);
+    }
+    let importedCount = 0;
+    for (const [q, r] of validatedCoords) {
+      const key = coordKey(q, r);
+      if (!set.has(key)) {
+        set.add(key);
+        importedCount += 1;
+      }
+    }
+    if (importedCount > 0) {
+      this.notify();
+    }
+
+    return {
+      ok: true as const,
+      importedCount,
+      totalExplored: set.size,
+      exportedByCallsign:
+        typeof chart.exportedByCallsign === 'string' && chart.exportedByCallsign.trim()
+          ? chart.exportedByCallsign.trim()
+          : chart.exportedBy.slice(0, 8),
+      snapshot: options?.fogView ? this.getSnapshotForViewer(lord.address) : this.getSnapshot(),
     };
   }
 }

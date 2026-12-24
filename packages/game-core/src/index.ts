@@ -151,11 +151,35 @@ export const CROWN_DEEDS_ESSENCE_TARGET = 160;
 export const SCOUT_COST = 5;
 export const SCOUT_DEFENDER_REWARD = 5;
 export const DEFENDER_REVEAL_WINDOW_MS = 14_000;
+export const BROADCAST_LOCATION_COST = 15;
+export const BROADCAST_LOCATION_TTL_MS = 180_000;
+export const BROADCAST_LOCATION_COOLDOWN_MS = 60_000;
 export const RIFT_ESSENCE_CAPS: Record<RiftTier, number> = {
   1: 45,
   2: 85,
   3: 140,
 };
+
+export interface ExposedHex {
+  q: number;
+  r: number;
+  exposedBy: string;
+  exposedByCallsign: string;
+  exposedAt: number;
+  expiresAt: number;
+}
+
+export interface CartographerChart {
+  version: 1;
+  realmId: number;
+  seasonNumber: number;
+  gridSize: number;
+  exportedBy: string;
+  exportedByCallsign: string;
+  exportedAt: number;
+  coords: Array<[number, number]>;
+  signature: string;
+}
 
 export interface RiftDungeon {
   id: string;
@@ -414,6 +438,7 @@ export interface RealmSnapshot {
   recentProofs: ProofReceipt[];
   pinnedIntel?: PinnedZkIntel[];
   beacons?: TacticalBeacon[];
+  exposedHexes?: ExposedHex[];
   recentOnChainTxs?: OnChainTxReceipt[];
   deployedContracts?: DeployedContractsInfo | null;
   futurenetContracts?: DeployedContractsInfo | null;
@@ -463,6 +488,20 @@ export function hexNeighbors(q: number, r: number, gridSize = 16): Array<{ q: nu
 
 export function getMaxMarchRange(gridSize: number): number {
   return gridSize >= 24 ? 5 : 4;
+}
+
+export function computeMarchLogistics(
+  distance: number,
+  originBarracksLevel: number,
+): { multiplier: number; pct: number; penaltyPct: number; mitigatedPct: number } {
+  if (!Number.isFinite(distance) || distance <= 2) {
+    return { multiplier: 1, pct: 100, penaltyPct: 0, mitigatedPct: 0 };
+  }
+  const rawPenalty = Math.min(15, Math.max(0, distance - 2) * 5);
+  const mitigatedPct = Math.min(rawPenalty, Math.max(0, Math.floor(originBarracksLevel)) * 5);
+  const penaltyPct = rawPenalty - mitigatedPct;
+  const pct = 100 - penaltyPct;
+  return { multiplier: pct / 100, pct, penaltyPct, mitigatedPct };
 }
 
 export type SpaceZone = 'rim' | 'mid' | 'core';
@@ -648,6 +687,7 @@ export interface BattleReport {
   essenceSiphoned?: number;
   warbandRally?: boolean;
   scoutedIntelAdvantage?: boolean;
+  marchLogisticsPct?: number;
   combatNote?: string | null;
   lootedRelicId?: number | null;
 }
@@ -662,6 +702,7 @@ export interface CombatResult {
   critMultiplierBps: number;
   warbandRallyApplied?: boolean;
   scoutedIntelAdvantage?: boolean;
+  marchLogisticsPct?: number;
 }
 
 export function resolveCombat(params: {
@@ -678,6 +719,7 @@ export function resolveCombat(params: {
   defenderDomainLinks?: number;
   attackerWarbandRally?: boolean;
   scoutedIntelAdvantage?: boolean;
+  attackerLogisticsMultiplier?: number;
 }): CombatResult {
   const {
     attacker,
@@ -693,6 +735,7 @@ export function resolveCombat(params: {
     defenderDomainLinks = 0,
     attackerWarbandRally = false,
     scoutedIntelAdvantage = false,
+    attackerLogisticsMultiplier = 1,
   } = params;
 
   let trapTriggered: string | null = null;
@@ -758,6 +801,11 @@ export function resolveCombat(params: {
   defPow *= 1 + fortBonus + biomeDefBonus + domainDefBonus + defenderRelicBonusBps / 10000;
   atkPow *= 1 + (attackerRelicBonusBps + warbandRallyBps + scoutIntelBps) / 10000;
 
+  // Distance-scaled March Logistics penalty (offset by origin Barracks)
+  const logisticsMult = Math.max(0.5, Math.min(1, attackerLogisticsMultiplier ?? 1));
+  const marchLogisticsPct = Math.round(logisticsMult * 100);
+  atkPow *= logisticsMult;
+
   // Offline / Failed-Reveal Anti-Griefing Penalty!
   if (defenderRouted) {
     defPow *= 0.35;
@@ -793,6 +841,7 @@ export function resolveCombat(params: {
     critMultiplierBps,
     ...(attackerWarbandRally ? { warbandRallyApplied: true } : {}),
     ...(scoutedIntelAdvantage ? { scoutedIntelAdvantage: true } : {}),
+    ...(marchLogisticsPct < 100 ? { marchLogisticsPct } : {}),
   };
 }
 

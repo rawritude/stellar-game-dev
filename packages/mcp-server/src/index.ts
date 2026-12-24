@@ -13,6 +13,7 @@ import {
   hexDistance,
   totalSquadUnits,
   type Bounty,
+  type CartographerChart,
   type ProofReceipt,
   type RealmSnapshot,
   type ScoutQueryType,
@@ -666,6 +667,15 @@ function buildCompactOverview(snap: RealmSnapshot, me: HexDaggerAgent) {
       expiresInSec: secUntil(b.expiresAt, now),
     }));
 
+  const exposedHexes = (snap.exposedHexes ?? [])
+    .filter((e) => e.expiresAt > now)
+    .map((e) => ({
+      q: e.q,
+      r: e.r,
+      exposedBy: e.exposedBy === me.address ? 'YOU' : e.exposedByCallsign,
+      expiresInSec: secUntil(e.expiresAt, now),
+    }));
+
   return {
     ok: true,
     realm: {
@@ -730,6 +740,7 @@ function buildCompactOverview(snap: RealmSnapshot, me: HexDaggerAgent) {
     openBounties,
     warbands,
     beacons,
+    exposedHexes,
     activeTreaties,
     pendingScouts,
     inFlightMarches,
@@ -1328,7 +1339,7 @@ server.tool(
 // 12. diplomacy_and_bounties
 server.tool(
   'diplomacy_and_bounties',
-  'Execute diplomacy, bounties, tactical beacons, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty; min 5g bond, +10% Trade Gold bonus per active partner), accept_treaty, decline_treaty, post_bounty, cancel_bounty (refunds open bounty escrow), place_beacon (zero-leak Warband tactical ping for +20% Rally siege coordination; 90s TTL, max 3/player), or equip_relic. Note: ZK scouting costs 5g (0g unsealed) and grants +10% ATK & -50% Trap Intel Advantage.',
+  'Execute diplomacy, bounties, tactical beacons, realm broadcasts, map chart sharing, and relic actions: create_warband, join_warband, propose_treaty (alias: sign_treaty; min 5g bond, +10% Trade Gold bonus per active partner), accept_treaty, decline_treaty, post_bounty, cancel_bounty (refunds open bounty escrow), place_beacon (zero-leak Warband tactical ping for +20% Rally siege coordination; 90s TTL, max 3/player), broadcast_location (15g, 60s cooldown, exposes an explored hex to the entire Realm for 3m), export_map_chart (HMAC-signed Cartographer chart of explored coords), import_map_chart (verify & merge an HMAC-signed Cartographer chart with zero scan energy), or equip_relic. Note: ZK scouting costs 5g (0g unsealed) and grants +10% ATK & -50% Trap Intel Advantage.',
   {
     action: z
       .enum([
@@ -1341,9 +1352,12 @@ server.tool(
         'post_bounty',
         'cancel_bounty',
         'place_beacon',
+        'broadcast_location',
+        'export_map_chart',
+        'import_map_chart',
         'equip_relic',
       ])
-      .describe('Diplomacy/bounty/beacon/relic action to execute.'),
+      .describe('Diplomacy/bounty/beacon/broadcast/chart/relic action to execute.'),
     name: z.string().min(1).max(32).optional().describe('For create_warband: warband name.'),
     warbandId: z.string().min(1).optional().describe('For join_warband: target warband ID.'),
     partnerAddress: z
@@ -1383,8 +1397,24 @@ server.tool(
       .max(48)
       .optional()
       .describe('For place_beacon: optional short tactical note (max 48 chars).'),
-    q: z.number().int().min(0).max(63).optional().describe('For equip_relic or place_beacon: target hex q.'),
-    r: z.number().int().min(0).max(63).optional().describe('For equip_relic or place_beacon: target hex r.'),
+    chart: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe('For import_map_chart: HMAC-signed CartographerChart JSON object.'),
+    q: z
+      .number()
+      .int()
+      .min(0)
+      .max(63)
+      .optional()
+      .describe('For equip_relic, place_beacon, or broadcast_location: target hex q.'),
+    r: z
+      .number()
+      .int()
+      .min(0)
+      .max(63)
+      .optional()
+      .describe('For equip_relic, place_beacon, or broadcast_location: target hex r.'),
     tokenId: z.number().int().nonnegative().optional().describe('For equip_relic: SEP-50 Relic tokenId.'),
   },
   async (params) => {
@@ -1451,6 +1481,41 @@ server.tool(
             action: params.action,
             beacon: res.beacon,
             beacons: res.beacons,
+          });
+        }
+        case 'broadcast_location': {
+          if (params.q === undefined || params.r === undefined) {
+            throw new Error('q and r are required for broadcast_location');
+          }
+          const res = await me.broadcastLocation(params.q, params.r);
+          return okResult({
+            ok: true,
+            action: params.action,
+            exposedHex: res.exposedHex,
+            costGold: res.costGold,
+            cooldownMs: res.cooldownMs,
+            exposedHexes: res.exposedHexes,
+          });
+        }
+        case 'export_map_chart': {
+          const res = await me.exportMapChart();
+          return okResult({
+            ok: true,
+            action: params.action,
+            chart: res.chart,
+          });
+        }
+        case 'import_map_chart': {
+          if (!params.chart) {
+            throw new Error('chart is required for import_map_chart');
+          }
+          const res = await me.importMapChart(params.chart as unknown as CartographerChart);
+          return okResult({
+            ok: true,
+            action: params.action,
+            importedCount: res.importedCount,
+            totalExplored: res.totalExplored,
+            exportedByCallsign: res.exportedByCallsign,
           });
         }
         case 'equip_relic': {

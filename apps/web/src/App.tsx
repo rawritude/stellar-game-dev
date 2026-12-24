@@ -11,7 +11,9 @@ import {
   UNIT_SPECS,
   type BeaconKind,
   type Bounty,
+  type CartographerChart,
   type CompassDirection,
+  type ExposedHex,
   type RealmSnapshot,
   type RelicNFT,
   type ScoutQueryType,
@@ -69,7 +71,7 @@ import {
   saveGarrisonWitness,
   saveMarchWitness,
 } from './lib/zkClient';
-import { AlertTriangle, Compass, Crosshair, Crown, Flag, Flame, Orbit, Radar, RotateCcw, Swords, Trophy, X } from 'lucide-react';
+import { AlertTriangle, Compass, Crosshair, Crown, Flag, Flame, Orbit, Radar, Radio, RotateCcw, Swords, Trophy, X } from 'lucide-react';
 
 async function computeLocalScanHash(q: number, r: number, realmId: number): Promise<string> {
   const input = `hex-scan:${realmId}:${q}:${r}:${Date.now()}`;
@@ -99,6 +101,32 @@ const MAX_CHRONICLE_ENTRIES = 15;
 
 function chronicleStorageKey(realmId: number): string {
   return `hex_dagger_chronicle_v1_r${realmId}`;
+}
+
+type BattleReportWithLogistics = BattleReportPayload & { marchLogisticsPct?: number };
+
+function enrichBattleReport(
+  report: BattleReportPayload,
+  source?: Record<string, unknown>,
+): BattleReportWithLogistics {
+  const existing = (report as BattleReportWithLogistics).marchLogisticsPct;
+  if (typeof existing === 'number' && existing < 100) {
+    return report as BattleReportWithLogistics;
+  }
+  const fromSource =
+    source && typeof source.marchLogisticsPct === 'number'
+      ? source.marchLogisticsPct
+      : source &&
+          source.march &&
+          typeof source.march === 'object' &&
+          'marchLogisticsPct' in source.march &&
+          typeof (source.march as { marchLogisticsPct?: unknown }).marchLogisticsPct === 'number'
+        ? (source.march as { marchLogisticsPct: number }).marchLogisticsPct
+        : undefined;
+  if (typeof fromSource === 'number' && fromSource < 100) {
+    return { ...report, marchLogisticsPct: fromSource };
+  }
+  return report as BattleReportWithLogistics;
 }
 
 function battleDedupeKey(report: BattleReportPayload): string {
@@ -382,13 +410,15 @@ export function App() {
       const seen = new Set(prev.map((item) => battleDedupeKey(item)));
       const additions: ChronicleEntry[] = [];
       for (const ev of battleEvents) {
-        const rep = (ev.payload as { battleReport?: BattleReportPayload }).battleReport;
+        const payloadObj = ev.payload as Record<string, unknown> & { battleReport?: BattleReportPayload };
+        const rep = payloadObj.battleReport;
         if (!rep) continue;
-        const k = battleDedupeKey(rep);
+        const enriched = enrichBattleReport(rep, payloadObj);
+        const k = battleDedupeKey(enriched);
         if (seen.has(k)) continue;
         seen.add(k);
         additions.push({
-          ...rep,
+          ...enriched,
           id: String(ev.id),
           timestamp: ev.timestamp,
         });
@@ -695,8 +725,9 @@ export function App() {
             setSnapshot(res.snapshot);
           }
           if (res.battleReport) {
-            setActiveBattleReport(res.battleReport);
-            recordBattleChronicle(res.battleReport, { realmId: activeRealmId });
+            const enriched = enrichBattleReport(res.battleReport, res);
+            setActiveBattleReport(enriched);
+            recordBattleChronicle(enriched, { realmId: activeRealmId });
           }
           sound.play('march');
           const summary =
@@ -1571,8 +1602,9 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       if (res.battleReport) {
-        setActiveBattleReport(res.battleReport);
-        recordBattleChronicle(res.battleReport);
+        const enriched = enrichBattleReport(res.battleReport, res);
+        setActiveBattleReport(enriched);
+        recordBattleChronicle(enriched);
       }
       sound.play('march');
       const summary =
@@ -1626,8 +1658,9 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       if (res.battleReport) {
-        setActiveBattleReport(res.battleReport);
-        recordBattleChronicle(res.battleReport);
+        const enriched = enrichBattleReport(res.battleReport, res);
+        setActiveBattleReport(enriched);
+        recordBattleChronicle(enriched);
       }
       sound.play('loot');
       pushToast('success', 'Battle resolved with verifiable drand randomness!');
@@ -1970,6 +2003,194 @@ export function App() {
     [ensureWallet, pushToast],
   );
 
+  const handleBroadcastLocation = useCallback(
+    async (q: number, r: number) => {
+      try {
+        const activeWallet = await ensureWallet();
+        const realmId = activeRealmIdRef.current;
+        const body: Record<string, unknown> = {
+          address: activeWallet.address,
+          q,
+          r,
+          fogView: true,
+        };
+        const auth = await signActionPayload(body);
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth) {
+          headers['x-stellar-address'] = auth.address;
+          headers['x-stellar-timestamp'] = auth.timestamp;
+          headers['x-stellar-signature'] = auth.signature;
+        }
+        const res = await fetch(`/api/realm/${realmId}/expose`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          message?: string;
+          exposedHex?: ExposedHex;
+          exposed?: ExposedHex;
+          snapshot?: RealmSnapshot;
+        };
+        if (!res.ok || data.error) {
+          throw new Error(data.error || data.message || `Expose failed (${res.status})`);
+        }
+        const returnedExposed = data.exposedHex ?? data.exposed;
+        if (data.snapshot) {
+          setSnapshot(hydrateSparseSnapshot(data.snapshot));
+        } else if (returnedExposed) {
+          setSnapshot((prev) => {
+            if (!prev) return prev;
+            const now = Date.now();
+            const existing = (prev.exposedHexes ?? []).filter(
+              (e) => e.expiresAt > now && !(e.q === returnedExposed.q && e.r === returnedExposed.r),
+            );
+            return { ...prev, exposedHexes: [...existing, returnedExposed] };
+          });
+        }
+        sound.play('alert');
+        pushToast('success', `Exposed (${q},${r}) to the entire Realm for 3m!`);
+      } catch (err) {
+        sound.play('error');
+        pushToast('error', err instanceof Error ? err.message : 'Expose location failed');
+      }
+    },
+    [ensureWallet, pushToast],
+  );
+
+  const handleExportMapChart = useCallback(async () => {
+    try {
+      const activeWallet = await ensureWallet();
+      const realmId = activeRealmIdRef.current;
+      const body: Record<string, unknown> = {
+        address: activeWallet.address,
+      };
+      const auth = await signActionPayload(body);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (auth) {
+        headers['x-stellar-address'] = auth.address;
+        headers['x-stellar-timestamp'] = auth.timestamp;
+        headers['x-stellar-signature'] = auth.signature;
+      }
+      const res = await fetch(`/api/realm/${realmId}/map-export`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        message?: string;
+        chart?: CartographerChart;
+      } & Partial<CartographerChart>;
+      if (!res.ok || data.error) {
+        throw new Error(data.error || data.message || `Chart export failed (${res.status})`);
+      }
+      const chart = (data.chart ?? data) as CartographerChart;
+      const chartJson = JSON.stringify(chart);
+      const count = Array.isArray(chart.coords) ? chart.coords.length : 0;
+      let copied = false;
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(chartJson);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+      if (copied) {
+        sound.play('claim');
+        pushToast('success', `Cartographer Chart copied (${count} explored hexes)!`);
+        return;
+      }
+      // Fallback: download JSON file or show copy prompt
+      try {
+        const blob = new Blob([chartJson], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `hex-dagger-chart-r${realmId}.json`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+        sound.play('claim');
+        pushToast('success', `Cartographer Chart downloaded (${count} explored hexes)!`);
+      } catch {
+        window.prompt('Copy Cartographer Chart JSON:', chartJson);
+      }
+    } catch (err) {
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Map chart export failed');
+    }
+  }, [ensureWallet, pushToast]);
+
+  const handleImportMapChart = useCallback(
+    async (rawJson: string): Promise<boolean> => {
+      try {
+        const trimmed = rawJson.trim();
+        if (!trimmed) {
+          throw new Error('Paste a Cartographer Chart JSON string first.');
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(trimmed);
+        } catch {
+          throw new Error('Invalid chart JSON — check that you pasted the complete chart.');
+        }
+        const chart =
+          parsed && typeof parsed === 'object' && 'chart' in parsed && (parsed as { chart?: unknown }).chart
+            ? (parsed as { chart: CartographerChart }).chart
+            : (parsed as CartographerChart);
+        const activeWallet = await ensureWallet();
+        const realmId = activeRealmIdRef.current;
+        const body: Record<string, unknown> = {
+          address: activeWallet.address,
+          chart,
+        };
+        const auth = await signActionPayload(body);
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (auth) {
+          headers['x-stellar-address'] = auth.address;
+          headers['x-stellar-timestamp'] = auth.timestamp;
+          headers['x-stellar-signature'] = auth.signature;
+        }
+        const res = await fetch(`/api/realm/${realmId}/map-import`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          message?: string;
+          importedCount?: number;
+          totalExplored?: number;
+          exportedByCallsign?: string;
+          snapshot?: RealmSnapshot;
+        };
+        if (!res.ok || data.error) {
+          throw new Error(data.error || data.message || `Chart import failed (${res.status})`);
+        }
+        if (data.snapshot) {
+          setSnapshot(hydrateSparseSnapshot(data.snapshot));
+        }
+        sound.play('claim');
+        const importedCount = typeof data.importedCount === 'number' ? data.importedCount : 0;
+        const from = data.exportedByCallsign || chart.exportedByCallsign || 'Ally';
+        pushToast('success', `Imported +${importedCount} explored hexes from ${from}!`);
+        return true;
+      } catch (err) {
+        sound.play('error');
+        pushToast('error', err instanceof Error ? err.message : 'Map chart import failed');
+        return false;
+      }
+    },
+    [ensureWallet, pushToast],
+  );
+
   const selectedTile = useMemo(() => {
     if (!snapshot || !selectedCoord) return null;
     return snapshot.tiles.find((t) => t.q === selectedCoord.q && t.r === selectedCoord.r) ?? null;
@@ -2024,6 +2245,12 @@ export function App() {
     if (!list || list.length === 0) return [];
     return list.filter((b) => b.expiresAt > nowMs);
   }, [snapshot?.beacons, nowMs]);
+
+  const activeExposedHexes = useMemo(() => {
+    const list = snapshot?.exposedHexes;
+    if (!list || list.length === 0) return [];
+    return list.filter((e) => e.expiresAt > nowMs);
+  }, [snapshot?.exposedHexes, nowMs]);
 
   const myActiveMarches = useMemo(() => {
     if (!snapshot || !wallet) return [];
@@ -2338,6 +2565,9 @@ export function App() {
         onToggleAutoExplore={handleToggleAutoExplore}
         scanningCoord={scanningCoord}
         onExploreTile={(q, r) => void handleExploreTile(q, r)}
+        hasStronghold={hasStronghold}
+        onExportMapChart={handleExportMapChart}
+        onImportMapChart={handleImportMapChart}
       />
 
       {/* Top Playful Game HUD */}
@@ -2384,8 +2614,8 @@ export function App() {
         busy={busy}
       />
 
-      {/* Center Top Viewport Dock — Targeting banner, persistent Rift Seismic Echo trail, and Warband Beacon Jump Strip */}
-      {(targetingFrom || riftEchoLog.length > 0 || activeBeacons.length > 0) && (
+      {/* Center Top Viewport Dock — Targeting banner, persistent Rift Seismic Echo trail, Warband Beacon & Exposed Jump Strip */}
+      {(targetingFrom || riftEchoLog.length > 0 || activeBeacons.length > 0 || activeExposedHexes.length > 0) && (
         <div
           className={`center-top-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}
           style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}
@@ -2461,10 +2691,10 @@ export function App() {
             );
           })() : null}
 
-          {activeBeacons.length > 0 && (
+          {(activeBeacons.length > 0 || activeExposedHexes.length > 0) && (
             <div
               role="region"
-              aria-label="Active Tactical Beacons"
+              aria-label="Active Tactical Beacons and Exposed Locations"
               style={{
                 display: 'flex',
                 flexWrap: 'wrap',
@@ -2518,6 +2748,40 @@ export function App() {
                     )}
                     <span className="mono">
                       {kindLabel} ({b.q},{b.r}) · {secsLeft}s
+                    </span>
+                  </button>
+                );
+              })}
+
+              {activeExposedHexes.slice(0, 5).map((e) => {
+                const secsLeft = Math.max(1, Math.ceil((e.expiresAt - nowMs) / 1000));
+                return (
+                  <button
+                    key={`exposed-${e.q},${e.r}`}
+                    type="button"
+                    onClick={() => {
+                      sound.play('click');
+                      handleFocusTile(e.q, e.r);
+                    }}
+                    title={`Exposed to the entire Realm by ${e.exposedByCallsign} — click to jump`}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      padding: '4px 9px',
+                      borderRadius: 999,
+                      border: '1.5px solid #fb7185',
+                      background: 'linear-gradient(135deg, rgba(159, 18, 57, 0.94) 0%, rgba(146, 64, 14, 0.92) 100%)',
+                      color: '#fef3c7',
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      boxShadow: '0 2px 0 #0e0a20, 0 0 14px rgba(244, 63, 94, 0.4)',
+                    }}
+                  >
+                    <Radio size={11} color="#fda4af" />
+                    <span className="mono">
+                      EXPOSED ({e.q},{e.r}) · {secsLeft}s
                     </span>
                   </button>
                 );
@@ -2738,6 +3002,7 @@ export function App() {
         onEquipRelic={handleEquipRelic}
         onExploreTile={(q, r) => void handleExploreTile(q, r)}
         onPlaceBeacon={handlePlaceBeacon}
+        onBroadcastLocation={handleBroadcastLocation}
         onDropKeepNearby={() => void handleDropBestKeep()}
         isFrontierSelected={Boolean(
           selectedCoord && frontierKeySet.has(coordKey(selectedCoord.q, selectedCoord.r)),

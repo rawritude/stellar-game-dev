@@ -6,6 +6,7 @@ import {
   coordKey,
   hexDistance,
   type Bounty,
+  type ExposedHex,
   type GameEvent,
   type LordProfile,
   type PinnedZkIntel,
@@ -16,6 +17,7 @@ import {
   type TacticalBeacon,
   type TileState,
 } from '@hex-and-dagger/game-core';
+import { WorldEngine } from './engine.js';
 import { filterEventsForViewer, projectSnapshotForViewer } from './fog.js';
 import {
   getRealmsIndexPath,
@@ -713,6 +715,178 @@ async function main(): Promise<void> {
       spectatorView.beacons,
       [],
       'Unauthenticated spectators must see 0 beacons',
+    );
+  });
+
+  await runTest('Wave 22 ExposedHex becomes explored for rivals while secrets stay redacted', () => {
+    const snap = makeBaseSnapshot(16);
+    const rivalTileIdx = snap.tiles.findIndex((t) => t.q === 12 && t.r === 12);
+    snap.tiles[rivalTileIdx] = makeTile(12, 12, {
+      biome: 'ashlands',
+      owner: RIVAL,
+      isStronghold: true,
+      structures: { keep: 2, barracks: 3, watchtower: 2, vault: 1 },
+      garrisonCommitment: '999888777',
+      threatTier: 3,
+      reserveUnits: 22,
+      recruitQueue: [
+        {
+          id: 'rec_hidden',
+          unit: 'raider',
+          count: 5,
+          startedAt: 1_700_000_001_000,
+          completesAt: 1_700_000_050_000,
+        },
+      ],
+      equippedRelicId: 42,
+    });
+    snap.lords[ALICE] = makeLord(ALICE, { callsign: 'Alice' });
+    snap.lords[EVE] = makeLord(EVE, { callsign: 'Eve' });
+    snap.lords[RIVAL] = makeLord(RIVAL, { callsign: 'Rival' });
+
+    const activeExposure: ExposedHex = {
+      q: 12,
+      r: 12,
+      exposedBy: ALICE,
+      exposedByCallsign: 'Alice',
+      exposedAt: snap.serverTime - 5_000,
+      expiresAt: snap.serverTime + 175_000,
+    };
+    const expiredExposure: ExposedHex = {
+      q: 14,
+      r: 14,
+      exposedBy: ALICE,
+      exposedByCallsign: 'Alice',
+      exposedAt: snap.serverTime - 200_000,
+      expiresAt: snap.serverTime - 1_000,
+    };
+    snap.exposedHexes = [activeExposure, expiredExposure];
+    snap.recentEvents = [
+      {
+        id: 101,
+        type: 'location_exposed',
+        timestamp: snap.serverTime - 5_000,
+        summary: 'Alice exposed (12,12) to the entire Realm for 3m!',
+        payload: { q: 12, r: 12, exposedBy: ALICE },
+      },
+    ];
+
+    const eveView = projectSnapshotForViewer(
+      snap,
+      EVE,
+      new Map<string, Set<string>>(),
+      { sparse: true },
+    );
+    assert.equal(eveView.exposedHexes?.length, 1, 'Expired exposure must be filtered out');
+    assert.equal(eveView.exposedHexes?.[0]?.q, 12);
+    assert.equal(eveView.exposedHexes?.[0]?.r, 12);
+
+    const exposedTile = eveView.tiles.find((t) => t.q === 12 && t.r === 12);
+    assert.ok(exposedTile, 'Unrelated rival Eve must see exposed hex (12,12)');
+    assert.equal(exposedTile.visibility, 'explored');
+    assert.equal(exposedTile.owner, RIVAL);
+    assert.equal(exposedTile.biome, 'ashlands');
+    assert.equal(exposedTile.structures.keep, 2);
+    assert.equal(exposedTile.structures.barracks, 0, 'barracks must stay redacted');
+    assert.equal(exposedTile.structures.watchtower, 0, 'watchtower must stay redacted');
+    assert.equal(exposedTile.structures.vault, 0, 'vault must stay redacted');
+    assert.equal(exposedTile.garrisonCommitment, null, 'garrisonCommitment must stay redacted');
+    assert.equal(exposedTile.threatTier, 0, 'threatTier must stay redacted');
+    assert.equal(exposedTile.reserveUnits, 0, 'reserveUnits must stay redacted');
+    assert.deepEqual(exposedTile.recruitQueue, [], 'recruitQueue must stay redacted');
+    assert.equal(exposedTile.equippedRelicId, null, 'equippedRelicId must stay redacted');
+
+    assert.equal(
+      eveView.tiles.some((t) => t.q === 14 && t.r === 14),
+      false,
+      'Expired exposed hex (14,14) must stay hidden in sparse fog view',
+    );
+    assert.ok(
+      eveView.recentEvents.some((e) => e.id === 101 && e.type === 'location_exposed'),
+      'location_exposed Chronicle event must be globally visible',
+    );
+  });
+
+  await runTest('Wave 22 Cartographer Map Chart HMAC export/import roundtrip & tamper rejection', () => {
+    const engineAlice = 'GB46OU6TMJFHW6XCTEALXTWI274IO3ASXDUR3C5DXLAE5Q5I7DTBGS3K';
+    const engineBob = 'GA7QC6CLWMR453G4VKCEZTMU544CM6EBETQY7HKSCQVYYVRLRA4TTV3J';
+    const engine = new WorldEngine({ realmId: 7, name: 'Cartographer Test', gridSize: 16 });
+    const baseState = makePersistedRealm(7, 'Cartographer Test');
+    baseState.tiles = makeBaseSnapshot(16).tiles;
+    baseState.lords = {};
+    baseState.exploredByLord = {};
+    engine.importState(baseState);
+    engine.register({ address: engineAlice, callsign: 'Alice', isAgent: false });
+    engine.register({ address: engineBob, callsign: 'Bob', isAgent: false });
+
+    // Explore Alice's first visible landing hex
+    const aliceInitial = engine.getSnapshotForViewer(engineAlice, { sparse: true });
+    const landingTiles = aliceInitial.tiles.filter((t) => t.visibility === 'visible');
+    assert.ok(landingTiles.length >= 2, 'Expected visible landing clearing for Alice');
+    const hexA = landingTiles[0]!;
+    const hexB = landingTiles[1]!;
+
+    engine.exploreTile({ address: engineAlice, q: hexA.q, r: hexA.r });
+
+    // Alice broadcasts hexA to the realm (15g, 60s cooldown)
+    const exposed = engine.broadcastLocation({ address: engineAlice, q: hexA.q, r: hexA.r, fogView: true });
+    assert.equal(exposed.ok, true);
+    assert.equal(exposed.exposedHex.q, hexA.q);
+    assert.equal(exposed.exposedHex.r, hexA.r);
+    assert.equal(exposed.costGold, 15);
+    assert.throws(
+      () => engine.broadcastLocation({ address: engineAlice, q: hexB.q, r: hexB.r, fogView: true }),
+      /cooldown/i,
+      'Immediate second broadcast by same Lord must hit cooldown',
+    );
+
+    const chart = engine.exportMapChart(engineAlice);
+    assert.equal(chart.version, 1);
+    assert.equal(chart.realmId, 7);
+    assert.equal(chart.gridSize, 16);
+    assert.ok(chart.coords.some(([q, r]) => q === hexA.q && r === hexA.r));
+    assert.match(chart.signature, /^[0-9a-f]{64}$/);
+
+    // Bob imports valid chart -> succeeds with zero scan energy spent
+    const imported = engine.importMapChart(engineBob, chart, { fogView: true });
+    assert.equal(imported.ok, true);
+    assert.ok(imported.importedCount >= 1);
+    assert.equal(imported.exportedByCallsign, 'Alice');
+    assert.ok(
+      imported.snapshot.tiles.some(
+        (t) => t.q === hexA.q && t.r === hexA.r && (t.visibility === 'explored' || t.visibility === 'visible'),
+      ),
+      'Bob must now see imported explored hex',
+    );
+
+    // Tampered coords must be rejected
+    const tamperedCoords = {
+      ...chart,
+      coords: [...chart.coords, [15, 15] as [number, number]],
+    };
+    assert.throws(
+      () => engine.importMapChart(engineBob, tamperedCoords),
+      /signature/i,
+      'Tampered coords must fail HMAC signature verification',
+    );
+
+    // Forged signature must be rejected
+    const forgedSig = {
+      ...chart,
+      signature: '0'.repeat(64),
+    };
+    assert.throws(
+      () => engine.importMapChart(engineBob, forgedSig),
+      /signature/i,
+      'Forged signature must fail HMAC verification',
+    );
+
+    // Wrong realm chart must be rejected
+    const wrongRealm = { ...chart, realmId: 999 };
+    assert.throws(
+      () => engine.importMapChart(engineBob, wrongRealm),
+      /Realm/i,
+      'Wrong realm chart must be rejected',
     );
   });
 

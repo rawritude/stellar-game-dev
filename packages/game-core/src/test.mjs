@@ -27,11 +27,15 @@ if (typeof registerHooks === 'function') {
 
 const {
   BASE_VISION_RADIUS,
+  BROADCAST_LOCATION_COOLDOWN_MS,
+  BROADCAST_LOCATION_COST,
+  BROADCAST_LOCATION_TTL_MS,
   CROWN_DEEDS_ESSENCE_TARGET,
   CROWN_DEEDS_TARGET,
   CROWN_ESSENCE_TARGET,
   SCOUT_COST,
   computeActiveVisionSet,
+  computeMarchLogistics,
   computeRiftEchoHint,
   computeThreatTier,
   coordKey,
@@ -554,6 +558,69 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
   assert.equal(SPACE_ZONE_META.core.goldBonusPct, 30);
   assert.equal(SPACE_ZONE_META.core.essencePerMin, 2);
   console.log('[PASS] wave 21 getMaxMarchRange & Space Zones (16x16 & 24x24)');
+}
+
+// ============================================================================
+// 6. Wave 22 Broadcast Constants & Distance-Scaled March Logistics
+// ============================================================================
+{
+  assert.equal(BROADCAST_LOCATION_COST, 15);
+  assert.equal(BROADCAST_LOCATION_TTL_MS, 180_000);
+  assert.equal(BROADCAST_LOCATION_COOLDOWN_MS, 60_000);
+
+  // Distances 1..2 have zero penalty regardless of Barracks level
+  for (const dist of [0, 1, 2]) {
+    for (const lvl of [0, 1, 2, 3]) {
+      assert.deepEqual(computeMarchLogistics(dist, lvl), {
+        multiplier: 1,
+        pct: 100,
+        penaltyPct: 0,
+        mitigatedPct: 0,
+      });
+    }
+  }
+
+  // Distance 3: 5% raw penalty; Barracks Lv 1+ fully negates it
+  assert.deepEqual(computeMarchLogistics(3, 0), { multiplier: 0.95, pct: 95, penaltyPct: 5, mitigatedPct: 0 });
+  assert.deepEqual(computeMarchLogistics(3, 1), { multiplier: 1, pct: 100, penaltyPct: 0, mitigatedPct: 5 });
+  assert.deepEqual(computeMarchLogistics(3, 3), { multiplier: 1, pct: 100, penaltyPct: 0, mitigatedPct: 5 });
+
+  // Distance 4: 10% raw penalty; Barracks offsets 5% per level
+  assert.deepEqual(computeMarchLogistics(4, 0), { multiplier: 0.9, pct: 90, penaltyPct: 10, mitigatedPct: 0 });
+  assert.deepEqual(computeMarchLogistics(4, 1), { multiplier: 0.95, pct: 95, penaltyPct: 5, mitigatedPct: 5 });
+  assert.deepEqual(computeMarchLogistics(4, 2), { multiplier: 1, pct: 100, penaltyPct: 0, mitigatedPct: 10 });
+
+  // Distance 5: 15% raw penalty (capped); Barracks Lv 3 fully negates it
+  assert.deepEqual(computeMarchLogistics(5, 0), { multiplier: 0.85, pct: 85, penaltyPct: 15, mitigatedPct: 0 });
+  assert.deepEqual(computeMarchLogistics(5, 1), { multiplier: 0.9, pct: 90, penaltyPct: 10, mitigatedPct: 5 });
+  assert.deepEqual(computeMarchLogistics(5, 2), { multiplier: 0.95, pct: 95, penaltyPct: 5, mitigatedPct: 10 });
+  assert.deepEqual(computeMarchLogistics(5, 3), { multiplier: 1, pct: 100, penaltyPct: 0, mitigatedPct: 15 });
+
+  // Distance > 5 stays capped at 15% raw penalty
+  assert.deepEqual(computeMarchLogistics(8, 0), { multiplier: 0.85, pct: 85, penaltyPct: 15, mitigatedPct: 0 });
+
+  // Verify resolveCombat applies attackerLogisticsMultiplier and sets marchLogisticsPct
+  const base = {
+    attacker: makeSquad({ vanguard: 10 }),
+    defender: makeSquad({ vanguard: 10 }),
+    defenderTrap: 0,
+    defenderKeepLevel: 0,
+    defenderBiome: 'meadow',
+    defenderRouted: false,
+    drandHex: '00000080',
+    activeCataclysm: null,
+  };
+  const fullPow = resolveCombat(base);
+  assert.equal(fullPow.marchLogisticsPct, undefined, '100% logistics should omit marchLogisticsPct');
+
+  const fatigued = resolveCombat({ ...base, attackerLogisticsMultiplier: 0.85 });
+  assert.equal(fatigued.marchLogisticsPct, 85);
+  assert.ok(fatigued.attackerPower < fullPow.attackerPower, 'Long march fatigue must lower attacker power');
+  assert.equal(fatigued.attackerWins, false);
+
+  const clamped = resolveCombat({ ...base, attackerLogisticsMultiplier: 0.1 });
+  assert.equal(clamped.marchLogisticsPct, 50, 'Logistics multiplier must clamp at 0.5 floor');
+  console.log('[PASS] wave 22 broadcast constants & distance-scaled march logistics');
 }
 
 const elapsedMs = (performance.now() - startMs).toFixed(1);

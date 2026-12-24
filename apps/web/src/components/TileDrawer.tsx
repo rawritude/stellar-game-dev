@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BIOME_META,
+  BROADCAST_LOCATION_COST,
   SPACE_ZONE_META,
   TRAP_SPECS,
   UNIT_SPECS,
+  computeMarchLogistics,
   computeThreatTier,
   getMaxMarchRange,
   getSpaceZone,
@@ -36,9 +38,11 @@ import {
   EyeOff,
   Flag,
   Flame,
+  Footprints,
   Hammer,
   Loader2,
   Radar,
+  Radio,
   Send,
   Shield,
   Sparkles,
@@ -111,6 +115,7 @@ interface TileDrawerProps {
   onEquipRelic: (q: number, r: number, tokenId: number) => Promise<void>;
   onExploreTile?: (q: number, r: number) => Promise<void> | void;
   onPlaceBeacon?: (q: number, r: number, kind: BeaconKind, note?: string) => Promise<void> | void;
+  onBroadcastLocation?: (q: number, r: number) => Promise<void> | void;
   onDropKeepNearby?: () => void;
   isFrontierSelected?: boolean;
   scanningCoord?: { q: number; r: number } | null;
@@ -253,10 +258,66 @@ function estimateCombatOdds(params: {
 
 const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string }> = [
   { key: 'keep', name: 'Critter Keep', desc: '+18% Def · +5E/m Lv2+' },
-  { key: 'barracks', name: 'Monster Barracks', desc: '+Supply & Speed' },
+  { key: 'barracks', name: 'Monster Barracks', desc: '+Supply, Speed & Long March' },
   { key: 'watchtower', name: 'Peep Watchtower', desc: 'Scout & Stealth Radar' },
   { key: 'vault', name: 'Shiny Vault', desc: '+Gold · +5E/m Lv2+' },
 ];
+
+const MarchLogisticsNote: React.FC<{ dist: number; barracksLevel: number }> = ({
+  dist,
+  barracksLevel,
+}) => {
+  if (dist < 3) return null;
+  const logistics = computeMarchLogistics(dist, barracksLevel);
+  if (logistics.pct < 100) {
+    return (
+      <div
+        style={{
+          marginTop: 5,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 5,
+          padding: '2px 7px',
+          borderRadius: 99,
+          background: 'rgba(120, 53, 15, 0.36)',
+          border: '1px solid rgba(251, 191, 36, 0.45)',
+          color: '#fde68a',
+          fontSize: 10,
+          fontWeight: 700,
+          lineHeight: 1.25,
+        }}
+        title={`Attacks beyond 2 hexes lose -5% power per extra hex. Upgrade Barracks at your launch hex to Lv.${barracksLevel + 1} to offset +5%.`}
+      >
+        <Footprints size={11} color="#fbbf24" style={{ flexShrink: 0 }} />
+        <span>
+          Long March: {logistics.pct}% PWR (-{logistics.penaltyPct}% · Lv.{barracksLevel + 1} Barracks offsets)
+        </span>
+      </div>
+    );
+  }
+  return (
+    <div
+      style={{
+        marginTop: 5,
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        padding: '2px 7px',
+        borderRadius: 99,
+        background: 'rgba(6, 78, 59, 0.38)',
+        border: '1px solid rgba(52, 211, 153, 0.45)',
+        color: '#a7f3d0',
+        fontSize: 10,
+        fontWeight: 700,
+        lineHeight: 1.25,
+      }}
+      title="Your Barracks fully offsets Long March fatigue for this distance."
+    >
+      <Footprints size={11} color="#34d399" style={{ flexShrink: 0 }} />
+      <span>Barracks Logistics: 100% PWR (0% fatigue)</span>
+    </div>
+  );
+};
 
 const SCOUT_LABELS: Record<ScoutQueryType, string> = {
   0: 'Shellbashers ≥',
@@ -293,6 +354,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   onEquipRelic,
   onExploreTile,
   onPlaceBeacon,
+  onBroadcastLocation,
   onDropKeepNearby,
   isFrontierSelected = false,
   scanningCoord = null,
@@ -1178,15 +1240,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 )}
               </div>
 
-              {hasStronghold && onPlaceBeacon && (
+              {hasStronghold && (onPlaceBeacon || onBroadcastLocation) && (
                 <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 4,
+                    gap: 3,
                     marginTop: 4,
                     paddingTop: 4,
                     borderTop: '1px solid rgba(255,255,255,0.08)',
+                    flexWrap: 'nowrap',
                   }}
                 >
                   {(() => {
@@ -1194,6 +1257,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     const baseTip = isWarband
                       ? 'Share a live beacon ping with your Warband (60s)'
                       : 'Personal map pin — join a Warband to share pings with allies';
+                    const exposedEntry = (snapshot?.exposedHexes ?? []).find(
+                      (e) => e.q === selectedTile.q && e.r === selectedTile.r && e.expiresAt > nowMs,
+                    );
+                    const canShowExposeBtn = !exposedEntry && !isMine && Boolean(onBroadcastLocation);
+                    const showFourthChip = Boolean(exposedEntry || canShowExposeBtn);
+                    const gold = myLord?.gold ?? 0;
+                    const cantAffordExpose = gold < BROADCAST_LOCATION_COST;
                     const chips: Array<{
                       kind: BeaconKind;
                       label: string;
@@ -1205,7 +1275,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     }> = [
                       {
                         kind: 'rally',
-                        label: 'Ping Rally',
+                        label: showFourthChip ? 'Rally' : 'Ping Rally',
                         color: '#fde68a',
                         border: 'rgba(251, 191, 36, 0.45)',
                         bg: 'rgba(120, 53, 15, 0.42)',
@@ -1214,7 +1284,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       },
                       {
                         kind: 'rift',
-                        label: 'Ping Rift',
+                        label: showFourthChip ? 'Rift' : 'Ping Rift',
                         color: '#f5d0fe',
                         border: 'rgba(232, 121, 249, 0.45)',
                         bg: 'rgba(112, 26, 117, 0.42)',
@@ -1223,7 +1293,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       },
                       {
                         kind: 'danger',
-                        label: 'Ping Danger',
+                        label: showFourthChip ? 'Danger' : 'Ping Danger',
                         color: '#fecdd3',
                         border: 'rgba(251, 113, 133, 0.45)',
                         bg: 'rgba(136, 19, 55, 0.42)',
@@ -1231,36 +1301,100 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         tip: `${baseTip}. Warn allies about enemy threats or traps.`,
                       },
                     ];
-                    return chips.map((chip) => (
-                      <button
-                        key={chip.kind}
-                        type="button"
-                        disabled={busy}
-                        title={chip.tip}
-                        onClick={() => void onPlaceBeacon(selectedTile.q, selectedTile.r, chip.kind)}
-                        style={{
-                          flex: 1,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 3,
-                          padding: '2px 4px',
-                          borderRadius: 6,
-                          border: `1px solid ${chip.border}`,
-                          background: chip.bg,
-                          color: chip.color,
-                          fontSize: 9.5,
-                          fontWeight: 700,
-                          lineHeight: 1.2,
-                          cursor: busy ? 'not-allowed' : 'pointer',
-                          whiteSpace: 'nowrap',
-                          opacity: busy ? 0.6 : 1,
-                        }}
-                      >
-                        {chip.icon}
-                        {chip.label}
-                      </button>
-                    ));
+                    return (
+                      <>
+                        {onPlaceBeacon &&
+                          chips.map((chip) => (
+                            <button
+                              key={chip.kind}
+                              type="button"
+                              disabled={busy}
+                              title={chip.tip}
+                              onClick={() => void onPlaceBeacon(selectedTile.q, selectedTile.r, chip.kind)}
+                              style={{
+                                flex: 1,
+                                minWidth: 0,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 3,
+                                padding: '2px 4px',
+                                borderRadius: 6,
+                                border: `1px solid ${chip.border}`,
+                                background: chip.bg,
+                                color: chip.color,
+                                fontSize: showFourthChip ? 9 : 9.5,
+                                fontWeight: 700,
+                                lineHeight: 1.2,
+                                cursor: busy ? 'not-allowed' : 'pointer',
+                                whiteSpace: 'nowrap',
+                                opacity: busy ? 0.6 : 1,
+                              }}
+                            >
+                              {chip.icon}
+                              {chip.label}
+                            </button>
+                          ))}
+                        {exposedEntry ? (
+                          <span
+                            title={`Exposed to the entire Realm by ${exposedEntry.exposedByCallsign}`}
+                            style={{
+                              flex: '1.15 1 0',
+                              minWidth: 0,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 3,
+                              padding: '2px 4px',
+                              borderRadius: 6,
+                              border: '1px solid rgba(251, 113, 133, 0.72)',
+                              background: 'rgba(159, 18, 57, 0.62)',
+                              color: '#fecdd3',
+                              fontSize: 9,
+                              fontWeight: 700,
+                              lineHeight: 1.2,
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            <Radio size={10} color="#fb7185" />
+                            <span className="mono">
+                              Exposed · {Math.max(1, Math.ceil((exposedEntry.expiresAt - nowMs) / 1000))}s
+                            </span>
+                          </span>
+                        ) : (
+                          canShowExposeBtn && (
+                            <button
+                              type="button"
+                              disabled={busy || cantAffordExpose}
+                              title={`Broadcast this hex's coordinates to every Lord on the shard for 3 min (${BROADCAST_LOCATION_COST}g, 60s cooldown) — keeps ZK garrison hidden`}
+                              onClick={() => void onBroadcastLocation?.(selectedTile.q, selectedTile.r)}
+                              style={{
+                                flex: '1.2 1 0',
+                                minWidth: 0,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 3,
+                                padding: '2px 4px',
+                                borderRadius: 6,
+                                border: '1px solid rgba(244, 63, 94, 0.55)',
+                                background: cantAffordExpose ? 'rgba(51, 65, 85, 0.45)' : 'rgba(136, 19, 55, 0.56)',
+                                color: cantAffordExpose ? '#94a3b8' : '#fda4af',
+                                fontSize: 9,
+                                fontWeight: 700,
+                                lineHeight: 1.2,
+                                cursor: busy || cantAffordExpose ? 'not-allowed' : 'pointer',
+                                whiteSpace: 'nowrap',
+                                opacity: busy || cantAffordExpose ? 0.65 : 1,
+                              }}
+                            >
+                              <Radio size={10} color={cantAffordExpose ? '#94a3b8' : '#fb7185'} />
+                              Expose {BROADCAST_LOCATION_COST}g
+                            </button>
+                          )
+                        )}
+                      </>
+                    );
                   })()}
                 </div>
               )}
@@ -1439,6 +1573,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <Eye size={11} /> Intel Ready: +10% ATK · -50% Trap
                     </div>
                   )}
+
+                  <MarchLogisticsNote
+                    dist={dist}
+                    barracksLevel={strongestInRangeOrigin.structures.barracks}
+                  />
 
                   {odds && (
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 6, flexWrap: 'wrap' }}>
@@ -1977,6 +2116,10 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           ))}
                         </div>
                       </div>
+                      <MarchLogisticsNote
+                        dist={dist}
+                        barracksLevel={strongestInRangeOrigin.structures.barracks}
+                      />
                       <button
                         type="button"
                         className="btn-chunky btn-orange"
@@ -2882,6 +3025,27 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         >
                           <Eye size={11} /> Intel Ready: +10% ATK · -50% Trap
                         </div>
+                      );
+                    })()}
+
+                    {pickedTarget && snapshot && (() => {
+                      const ptTile = snapshot.tiles.find((t) => t.q === pickedTarget.q && t.r === pickedTarget.r) ?? null;
+                      const ptRift = snapshot.rifts.find((rf) => rf.q === pickedTarget.q && rf.r === pickedTarget.r && rf.status === 'claimed') ?? null;
+                      const ptOwnerLord = ptTile?.owner ? snapshot.lords[ptTile.owner] : null;
+                      const isFriendlyPick = Boolean(
+                        ptTile &&
+                          myAddress &&
+                          (ptTile.owner === myAddress ||
+                            (myLord?.warbandId && ptOwnerLord?.warbandId && myLord.warbandId === ptOwnerLord.warbandId) ||
+                            (ptRift && ptRift.claimer === myAddress)),
+                      );
+                      if (isFriendlyPick) return null;
+                      const dist = hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r);
+                      return (
+                        <MarchLogisticsNote
+                          dist={dist}
+                          barracksLevel={selectedTile.structures.barracks}
+                        />
                       );
                     })()}
 

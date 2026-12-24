@@ -8,7 +8,7 @@ import {
   type TrapType,
   type UnitKey,
 } from '@hex-and-dagger/game-core';
-import { BookOpen, Coins, Compass, Crown, Flag, Keyboard, MapPin, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
+import { BookOpen, Coins, Compass, Crown, Flag, Footprints, Keyboard, MapPin, Radio, Share2, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
 import { FX_ZK_SHIELD, TRAP_ICONS, UNIT_PORTRAITS } from '../lib/sprites';
 
 interface FieldGuideModalProps {
@@ -155,6 +155,26 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose }) => 
                 <span>
                   <b style={{ color: '#fdba74' }}>March Range:</b> Stealth marches &amp; Quick March reach{' '}
                   <b>4 hexes (16×16)</b> or <b>5 hexes (24×24)</b>.
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Radio size={12} color="#fb7185" style={{ flexShrink: 0 }} />
+                <span>
+                  <b style={{ color: '#fda4af' }}>Expose Location (15g):</b> Broadcast any explored rival or Rift to the entire shard for 3 minutes (enables realm-wide bounties while keeping ZK garrisons secret).
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Share2 size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
+                <span>
+                  <b style={{ color: '#7dd3fc' }}>Map Chart Sharing:</b> Export a server-verified JSON chart of your explored fog and share it with allies or agents to import with 0 Scan Energy.
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Footprints size={12} color="#fbbf24" style={{ flexShrink: 0 }} />
+                <span>
+                  <b style={{ color: '#fde68a' }}>Long March Logistics:</b> Attacks beyond 2 hexes lose{' '}
+                  <b>-5%</b> power per extra hex (dist 3–5); each <b>Barracks</b> level at your launch hex offsets{' '}
+                  <b>+5%</b> (friendly reinforcements never suffer fatigue).
                 </span>
               </div>
             </div>

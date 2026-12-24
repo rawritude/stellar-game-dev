@@ -231,10 +231,14 @@ export function projectSnapshotForViewer(
   exploredByLord: ReadonlySet<string> | ReadonlyMap<string, ReadonlySet<string>>,
   options?: ProjectFogOptions,
 ): RealmSnapshot {
+  const now = snapshot.serverTime || Date.now();
+  const activeExposedHexes = (snapshot.exposedHexes ?? []).filter((e) => e.expiresAt > now);
+
   if (!viewerAddress) {
     return {
       ...snapshot,
       beacons: [],
+      exposedHexes: activeExposedHexes,
     };
   }
 
@@ -260,6 +264,11 @@ export function projectSnapshotForViewer(
     for (const key of exploredByLord) {
       effectiveExplored.add(key);
     }
+  }
+
+  // Realm-wide exposed hexes are added to effectiveExplored for every viewer (secret garrison fields stay redacted).
+  for (const exp of activeExposedHexes) {
+    effectiveExplored.add(coordKey(exp.q, exp.r));
   }
 
   const activeVision = computeActiveVisionSet(snapshot.tiles, viewerAddress, warbandMembers);
@@ -445,6 +454,7 @@ export function projectSnapshotForViewer(
     treaties: projectedTreaties,
     ...(snapshot.pinnedIntel !== undefined ? { pinnedIntel: projectedPinnedIntel } : {}),
     beacons: projectedBeacons,
+    exposedHexes: activeExposedHexes,
     lords: projectedLords,
     recentEvents: projectedEvents,
   };

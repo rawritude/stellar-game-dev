@@ -1,5 +1,5 @@
 import React from 'react';
-import { Radar } from 'lucide-react';
+import { Radar, Radio } from 'lucide-react';
 import {
   BIOME_META,
   SPACE_ZONE_META,
@@ -7,6 +7,7 @@ import {
   hexDistance,
   hexNeighbors,
   totalSquadUnits,
+  type ExposedHex,
   type RealmSnapshot,
   type RiftDungeon,
   type TileState,
@@ -183,13 +184,21 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
             border: '1px solid rgba(52, 211, 153, 0.4)',
           };
 
+  const nowMs = Date.now();
+  const activeExposed: ExposedHex | undefined = (snapshot.exposedHexes ?? []).find(
+    (e) => e.q === liveTile.q && e.r === liveTile.r && e.expiresAt > nowMs,
+  );
+  const exposedSecsRem = activeExposed
+    ? Math.max(0, Math.ceil((activeExposed.expiresAt - nowMs) / 1000))
+    : 0;
+
   return (
     <div
       className="game-panel"
       style={{
         position: 'fixed',
         left: Math.min(window.innerWidth - 265, hoverInfo.x + 16),
-        top: Math.min(window.innerHeight - 148, hoverInfo.y + 16),
+        top: Math.min(window.innerHeight - (activeExposed ? 172 : 148), hoverInfo.y + 16),
         zIndex: 40,
         padding: '8px 11px',
         pointerEvents: 'none',
@@ -198,6 +207,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
         display: 'flex',
         alignItems: 'center',
         gap: 9,
+        ...(activeExposed ? { borderColor: '#fb7185' } : {}),
       }}
     >
       <img
@@ -221,7 +231,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
         <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2 }}>
           {BIOME_META[liveTile.biome].bonus}
         </div>
-        <div style={{ marginTop: 4 }}>
+        <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
           <span
             style={{
               ...spaceZoneStyle,
@@ -237,6 +247,31 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
           >
             {spaceZoneLabel}
           </span>
+          {activeExposed && (
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                color: '#fecdd3',
+                background: 'linear-gradient(90deg, rgba(190, 18, 60, 0.48) 0%, rgba(217, 119, 6, 0.3) 100%)',
+                border: '1px solid rgba(251, 113, 133, 0.78)',
+                fontSize: 10,
+                fontWeight: 700,
+                lineHeight: '14px',
+                padding: '1px 6px',
+                borderRadius: 999,
+                letterSpacing: '0.01em',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <Radio size={10} color="#fda4af" />
+              <span>
+                EXPOSED TO REALM · {exposedSecsRem}s
+                {activeExposed.exposedByCallsign ? ` by ${activeExposed.exposedByCallsign}` : ''}
+              </span>
+            </span>
+          )}
         </div>
         {liveTile.owner ? (
           <div style={{ marginTop: 4, fontSize: 11.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>

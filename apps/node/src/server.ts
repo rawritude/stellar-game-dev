@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { BeaconKind, RealmSummary } from '@hex-and-dagger/game-core';
+import type { BeaconKind, CartographerChart, RealmSummary } from '@hex-and-dagger/game-core';
 import {
   buildLandDeedMetadata,
   buildRelicMetadata,
@@ -701,6 +701,46 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
   },
   place_beacon: (engine, body, authMeta) =>
     ACTION_HANDLERS['place-beacon'](engine, body, authMeta),
+  'broadcast-location': (engine, body, authMeta) => {
+    const addr =
+      typeof authMeta?.address === 'string' && authMeta.address.trim()
+        ? authMeta.address.trim()
+        : typeof body.address === 'string'
+          ? body.address.trim()
+          : '';
+    return engine.broadcastLocation({
+      address: addr,
+      q: Number(body.q),
+      r: Number(body.r),
+      fogView: body.fogView === false ? false : body.fogView === true ? true : false,
+    });
+  },
+  broadcast_location: (engine, body, authMeta) =>
+    ACTION_HANDLERS['broadcast-location'](engine, body, authMeta),
+  'export-map-chart': (engine, body, authMeta) => {
+    const addr =
+      typeof authMeta?.address === 'string' && authMeta.address.trim()
+        ? authMeta.address.trim()
+        : typeof body.address === 'string'
+          ? body.address.trim()
+          : '';
+    return { ok: true, chart: engine.exportMapChart(addr) };
+  },
+  export_map_chart: (engine, body, authMeta) =>
+    ACTION_HANDLERS['export-map-chart'](engine, body, authMeta),
+  'import-map-chart': (engine, body, authMeta) => {
+    const addr =
+      typeof authMeta?.address === 'string' && authMeta.address.trim()
+        ? authMeta.address.trim()
+        : typeof body.address === 'string'
+          ? body.address.trim()
+          : '';
+    return engine.importMapChart(addr, body.chart as CartographerChart, {
+      fogView: body.fogView === true,
+    });
+  },
+  import_map_chart: (engine, body, authMeta) =>
+    ACTION_HANDLERS['import-map-chart'](engine, body, authMeta),
   'equip-relic': (engine, body) =>
     engine.equipRelic(body as Parameters<WorldEngine['equipRelic']>[0]),
   'reset-season': (engine) => engine.resetSeason(),
@@ -1428,6 +1468,75 @@ app.post(
       note: typeof body.note === 'string' ? body.note : undefined,
       fogView,
     });
+    if (fogView && isValidStellarAddress(rawAddr)) {
+      return {
+        ...res,
+        snapshot: engine.getSnapshotForViewer(rawAddr, sparse ? { sparse: true } : undefined),
+      };
+    }
+    return res;
+  }),
+);
+
+app.post(
+  '/api/realm/:id/expose',
+  actionIpDdosLimiter,
+  requireStellarAuth,
+  actionAddressLimiter,
+  wrap(async (req) => {
+    const realmId = parseRealmId(req.params.id);
+    const engine = getRealmEngine(realmId);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const authAddr = req.header('x-stellar-address')?.trim();
+    const rawAddr = authAddr || (typeof body.address === 'string' ? body.address.trim() : '');
+    const fogView = req.query.fog === '0' || body.fogView === false ? false : true;
+    const sparse = req.query.sparse === '1' || req.query.sparse === 'true' || body.sparse === true;
+    const res = engine.broadcastLocation({
+      address: rawAddr,
+      q: Number(body.q),
+      r: Number(body.r),
+      fogView,
+    });
+    if (fogView && isValidStellarAddress(rawAddr)) {
+      return {
+        ...res,
+        snapshot: engine.getSnapshotForViewer(rawAddr, sparse ? { sparse: true } : undefined),
+      };
+    }
+    return res;
+  }),
+);
+
+app.post(
+  '/api/realm/:id/map-export',
+  actionIpDdosLimiter,
+  requireStellarAuth,
+  actionAddressLimiter,
+  wrap(async (req) => {
+    const realmId = parseRealmId(req.params.id);
+    const engine = getRealmEngine(realmId);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const authAddr = req.header('x-stellar-address')?.trim();
+    const rawAddr = authAddr || (typeof body.address === 'string' ? body.address.trim() : '');
+    const chart = engine.exportMapChart(rawAddr);
+    return { ok: true, chart };
+  }),
+);
+
+app.post(
+  '/api/realm/:id/map-import',
+  actionIpDdosLimiter,
+  requireStellarAuth,
+  actionAddressLimiter,
+  wrap(async (req) => {
+    const realmId = parseRealmId(req.params.id);
+    const engine = getRealmEngine(realmId);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const authAddr = req.header('x-stellar-address')?.trim();
+    const rawAddr = authAddr || (typeof body.address === 'string' ? body.address.trim() : '');
+    const fogView = req.query.fog === '0' || body.fogView === false ? false : true;
+    const sparse = req.query.sparse === '1' || req.query.sparse === 'true' || body.sparse === true;
+    const res = engine.importMapChart(rawAddr, body.chart as CartographerChart, { fogView });
     if (fogView && isValidStellarAddress(rawAddr)) {
       return {
         ...res,

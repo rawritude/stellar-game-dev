@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { UNIT_SPECS, type UnitKey } from '@hex-and-dagger/game-core';
-import { Coins, Eye, MapPin, Radio, ShieldAlert, Sparkles, Trophy, X } from 'lucide-react';
+import { Coins, Eye, Footprints, MapPin, Radio, ShieldAlert, Sparkles, Trophy, X } from 'lucide-react';
 import type { BattleReportPayload } from '../lib/api';
 import {
   BADGE_WARBAND,
@@ -10,8 +10,14 @@ import {
   UNIT_PORTRAITS,
 } from '../lib/sprites';
 
+export type BattleReportData = BattleReportPayload & {
+  marchLogisticsPct?: number;
+  attackerAddress?: string;
+  defenderAddress?: string;
+};
+
 interface BattleReportCardProps {
-  report: BattleReportPayload;
+  report: BattleReportData;
   myAddress?: string | null;
   myCallsign?: string | null;
   onClose: () => void;
@@ -65,16 +71,12 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
       : null;
   const isHighCrit = (report.critMultiplierBps ?? 10000) >= 10500;
 
-  const repWithAddrs = report as BattleReportPayload & {
-    attackerAddress?: string;
-    defenderAddress?: string;
-  };
   const isMeAttacker = Boolean(
-    (myAddress && repWithAddrs.attackerAddress === myAddress) ||
+    (myAddress && report.attackerAddress === myAddress) ||
       (myCallsign && report.attackerName === myCallsign),
   );
   const isMeDefender = Boolean(
-    (myAddress && repWithAddrs.defenderAddress === myAddress) ||
+    (myAddress && report.defenderAddress === myAddress) ||
       (myCallsign && report.defenderName === myCallsign),
   );
   const isParticipant = isMeAttacker || isMeDefender;
@@ -100,10 +102,14 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
       ? '#fde047'
       : '#5eead4';
 
+  const hasLongMarch = Boolean(
+    typeof report.marchLogisticsPct === 'number' && report.marchLogisticsPct < 100,
+  );
   const hasModifiers = Boolean(
     report.warbandRally ||
       report.trapTriggered ||
       report.scoutedIntelAdvantage ||
+      hasLongMarch ||
       critMult ||
       report.defenderRouted,
   );
@@ -341,6 +347,20 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                 }}
               >
                 <Eye size={10} /> Scout Intel +10%
+              </span>
+            )}
+
+            {hasLongMarch && (
+              <span
+                className="badge"
+                style={{
+                  background: 'rgba(217, 119, 6, 0.24)',
+                  color: '#fde68a',
+                  borderColor: '#f59e0b',
+                  fontSize: 10,
+                }}
+              >
+                <Footprints size={10} /> Long March -{100 - report.marchLogisticsPct!}%
               </span>
             )}
 
