@@ -2,7 +2,7 @@
 /**
  * HEX & DAGGER — Automated Red-Team Anti-Cheat & Playability Exploit Suite
  *
- * Runs 15 real exploit attempts & playability checks against a live World Node:
+ * Runs 16 real exploit attempts & playability checks against a live World Node:
  *   1. HTTP Address Spoofing (unsigned request acting as victim) -> 401
  *   2. WebSocket Address Spoofing (unsigned WS action acting as victim) -> 401
  *   3. Forged Ed25519 Signature & Exact Signature Replay -> 401 / 401
@@ -18,6 +18,7 @@
  *  13. Expired & Future-Skewed Timestamp Ed25519 Signature (±10 min / ±3 min) -> 401
  *  14. Control-Char / Bidi-Override / HTML-Tag Callsign & Warband Sanitization -> 200 / 400
  *  15. WebSocket Malformed Frame & Rate-Limit Backpressure -> 400 / 429
+ *  16. Forged Cartographer Map Chart & Unexplored Fog Expose/Beacon Rejection -> 400
  *
  * Usage:
  *   pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-anticheat.mjs
@@ -94,6 +95,22 @@ async function signedPost(wallet, action, body = {}, opts = {}) {
   const req = buildSignedRequest(wallet, body, opts);
   const result = await rawPost(action, req.serializedBody, req.headers);
   return { ...result, req };
+}
+
+async function signedRealmPost(realmId, wallet, endpoint, body = {}, opts = {}) {
+  const req = buildSignedRequest(wallet, body, opts);
+  const res = await fetch(`${NODE_URL}/api/realm/${realmId}/${endpoint}`, {
+    method: 'POST',
+    headers: req.headers,
+    body: req.serializedBody,
+  });
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+  return { res, status: res.status, data, req };
 }
 
 async function getRealm(realmId = REALM_ID) {
@@ -895,6 +912,84 @@ async function runSuite() {
     assert.equal(result.saw429, true, 'Expected WS status 429 on rapid burst');
     assert.equal(result.healthySnapshot, true, 'Expected healthy WS peer to receive snapshot');
     return `malformed=400, burst429=${result.count429}x, healthy-peer=snapshot-ok`;
+  });
+
+  // 16. Forged Cartographer Map Chart & Unexplored Fog Expose/Beacon Rejection -> 400
+  await check(16, 'Forged Cartographer Map Chart & Unexplored Fog Expose/Beacon Rejection', async () => {
+    const exportRes = await signedRealmPost(REALM_ID, attacker, 'map-export', {});
+    assert.equal(
+      exportRes.status,
+      200,
+      `POST /api/realm/${REALM_ID}/map-export failed (${exportRes.status}): ${JSON.stringify(exportRes.data)}`,
+    );
+    const validChart = exportRes.data.chart;
+    assert.ok(validChart && typeof validChart === 'object', 'Expected chart object from map-export');
+
+    // 16a: Forged HMAC signature -> MUST fail 400
+    const forgedSigRes = await signedRealmPost(REALM_ID, victim, 'map-import', {
+      chart: {
+        ...validChart,
+        signature: '00'.repeat(32),
+      },
+      fogView: true,
+    });
+    assert.equal(
+      forgedSigRes.status,
+      400,
+      `Expected HTTP 400 for forged map chart signature, got ${forgedSigRes.status}: ${JSON.stringify(forgedSigRes.data)}`,
+    );
+
+    // 16b: Cross-realm chart replay (wrong realmId: 9999) -> MUST fail 400
+    const wrongRealmRes = await signedRealmPost(REALM_ID, victim, 'map-import', {
+      chart: {
+        ...validChart,
+        realmId: 9999,
+      },
+      fogView: true,
+    });
+    assert.equal(
+      wrongRealmRes.status,
+      400,
+      `Expected HTTP 400 for wrong realmId=9999 map chart, got ${wrongRealmRes.status}: ${JSON.stringify(wrongRealmRes.data)}`,
+    );
+
+    // 16c: Pick a tile strictly outside attacker's sparse fog vision/explored set
+    const attackerSparseRes = await fetch(
+      `${NODE_URL}/api/realm?realmId=${REALM_ID}&viewer=${encodeURIComponent(attacker.address)}&sparse=1`,
+    );
+    assert.equal(attackerSparseRes.status, 200, `Sparse realm fetch failed (${attackerSparseRes.status})`);
+    const attackerSparse = await attackerSparseRes.json();
+    const attackerKnown = new Set((attackerSparse.tiles ?? []).map((t) => `${t.q},${t.r}`));
+    const fullNow = await getRealm(REALM_ID);
+    const unexploredTile = fullNow.tiles.find((t) => !attackerKnown.has(`${t.q},${t.r}`));
+    assert.ok(unexploredTile, 'Could not find an unexplored tile outside attacker vision for fog-gate checks');
+
+    // Unexplored expose with fogView: true -> MUST fail 400
+    const badExpose = await signedRealmPost(REALM_ID, attacker, 'expose', {
+      q: unexploredTile.q,
+      r: unexploredTile.r,
+      fogView: true,
+    });
+    assert.equal(
+      badExpose.status,
+      400,
+      `Expected HTTP 400 for unexplored expose (${unexploredTile.q},${unexploredTile.r}), got ${badExpose.status}: ${JSON.stringify(badExpose.data)}`,
+    );
+
+    // Unexplored beacon with fogView: true -> MUST fail 400
+    const badBeacon = await signedRealmPost(REALM_ID, attacker, 'beacon', {
+      q: unexploredTile.q,
+      r: unexploredTile.r,
+      kind: 'danger',
+      fogView: true,
+    });
+    assert.equal(
+      badBeacon.status,
+      400,
+      `Expected HTTP 400 for unexplored beacon (${unexploredTile.q},${unexploredTile.r}), got ${badBeacon.status}: ${JSON.stringify(badBeacon.data)}`,
+    );
+
+    return `forgedSig=${forgedSigRes.status}, wrongRealm=${wrongRealmRes.status}, expose(${unexploredTile.q},${unexploredTile.r})=${badExpose.status}, beacon=${badBeacon.status}`;
   });
 
   const passed = results.filter((r) => r.ok).length;

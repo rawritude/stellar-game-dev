@@ -929,6 +929,12 @@ impl RealmCore {
         caller.require_auth();
         let realm = read_realm(env, realm_id);
 
+        let last_rift_key = DataKey::LastRiftRound(realm_id);
+        let prev_last_rift_round: u64 = env.storage().persistent().get(&last_rift_key).unwrap_or(0);
+        if drand_round <= prev_last_rift_round {
+            panic_with_error!(env, RealmCoreError::StaleDrandRound);
+        }
+
         let rift_key = DataKey::Rift(realm_id, drand_round);
         if env.storage().temporary().has(&rift_key) {
             panic_with_error!(env, RealmCoreError::RiftAlreadySpawned);
@@ -983,6 +989,13 @@ impl RealmCore {
             .temporary()
             .extend_ttl(&rift_key, TEMP_TTL_LEDGERS, TEMP_TTL_LEDGERS);
 
+        env.storage().persistent().set(&last_rift_key, &drand_round);
+        env.storage().persistent().extend_ttl(
+            &last_rift_key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_EXTEND_AMOUNT,
+        );
+
         let tile_rift_key = DataKey::TileRift(realm_id, q, r);
         env.storage().temporary().set(&tile_rift_key, &drand_round);
         env.storage()
@@ -1014,6 +1027,12 @@ impl RealmCore {
         caller.require_auth();
         let mut realm = read_realm(env, realm_id);
 
+        let last_cat_key = DataKey::LastCataclysmRound(realm_id);
+        let prev_last_cat_round: u64 = env.storage().persistent().get(&last_cat_key).unwrap_or(0);
+        if drand_round <= prev_last_cat_round {
+            panic_with_error!(env, RealmCoreError::StaleDrandRound);
+        }
+
         let cat_key = DataKey::Cataclysm(realm_id, drand_round);
         if env.storage().temporary().has(&cat_key) {
             panic_with_error!(env, RealmCoreError::CataclysmAlreadyTriggered);
@@ -1030,6 +1049,13 @@ impl RealmCore {
         realm.active_cataclysm = kind;
         realm.cataclysm_until = active_until;
         write_realm(env, &realm);
+
+        env.storage().persistent().set(&last_cat_key, &drand_round);
+        env.storage().persistent().extend_ttl(
+            &last_cat_key,
+            PERSISTENT_TTL_THRESHOLD,
+            PERSISTENT_EXTEND_AMOUNT,
+        );
 
         env.storage().temporary().set(&cat_key, &kind);
         env.storage()
@@ -1854,6 +1880,9 @@ impl RealmCore {
         }
         if rift.controller != Some(caller.clone()) {
             panic_with_error!(env, RealmCoreError::NotRiftController);
+        }
+        if drand_round <= rift_id {
+            panic_with_error!(env, RealmCoreError::StaleDrandRound);
         }
 
         let now = env.ledger().timestamp();
@@ -3625,5 +3654,129 @@ mod test {
             assert!(has_warband_rally(&env, 1, 16, &alice, 2, 10));
             assert!(!has_warband_rally(&env, 1, 16, &alice, 3, 9));
         });
+    }
+
+    #[test]
+    fn test_stale_drand_round_grinding_rejected() {
+        let env = Env::default();
+        let w = setup_world(&env);
+
+        let alice = Address::generate(&env);
+        w.gold.mint(&w.admin, &alice, &(20_000 * ONE_GOLD));
+
+        // Submit drand rounds 99, 100, 101, 102
+        w.oracle.submit_dev_pulse(&99, &BytesN::from_array(&env, &[0x01u8; 32]));
+        w.oracle.submit_dev_pulse(&100, &BytesN::from_array(&env, &[0x12u8; 32]));
+        w.oracle.submit_dev_pulse(&101, &BytesN::from_array(&env, &[0x34u8; 32]));
+        w.oracle.submit_dev_pulse(&102, &BytesN::from_array(&env, &[0x56u8; 32]));
+
+        // Cataclysm watermark: round 100 succeeds; reusing 100 or older 99 must fail
+        let cat = w.core.trigger_cataclysm(&alice, &1, &100);
+        assert!(cat.kind >= 1 && cat.kind <= 4);
+        assert_eq!(
+            w.core.try_trigger_cataclysm(&alice, &1, &100).unwrap_err().unwrap(),
+            RealmCoreError::StaleDrandRound.into()
+        );
+        assert_eq!(
+            w.core.try_trigger_cataclysm(&alice, &1, &99).unwrap_err().unwrap(),
+            RealmCoreError::StaleDrandRound.into()
+        );
+
+        // Prepare Alice's army adjacent to where round 101 spawns
+        let rift_ent = w.oracle.derive_entropy(&101, &symbol_short!("RIFT"), &1).to_array();
+        let expected_q = (rift_ent[0] as u32) % GRID_SIZE;
+        let expected_r = (rift_ent[1] as u32) % GRID_SIZE;
+        let origin_q = if expected_q > 0 { expected_q - 1 } else { expected_q + 1 };
+        let origin_r = expected_r;
+
+        claim_helper(&w, &alice, origin_q, origin_r, (5, 2, 2, 1), 0, 9201);
+        for _ in 0..4 {
+            w.core.upgrade_structure(&alice, &1, &origin_q, &origin_r, &STRUCT_BARRACKS);
+        }
+        for _ in 0..2 {
+            w.core.upgrade_structure(&alice, &1, &origin_q, &origin_r, &STRUCT_KEEP);
+        }
+        let done = w.core.recruit_units(&alice, &1, &origin_q, &origin_r, &75);
+        env.ledger().with_mut(|l| l.timestamp = done + 1);
+
+        // Rift watermark: round 101 succeeds; reusing 101 or older 100 must fail
+        let rift = w.core.spawn_rift(&alice, &1, &101);
+        assert_eq!(
+            w.core.try_spawn_rift(&alice, &1, &101).unwrap_err().unwrap(),
+            RealmCoreError::StaleDrandRound.into()
+        );
+        assert_eq!(
+            w.core.try_spawn_rift(&alice, &1, &100).unwrap_err().unwrap(),
+            RealmCoreError::StaleDrandRound.into()
+        );
+
+        // Conquer rift 101
+        let raid_squad = Squad {
+            shellbasher: 20,
+            peepbow: 20,
+            fizzlewiz: 20,
+            stabnib: 20,
+        };
+        let msalt = U256::from_u128(&env, 9202);
+        let mcommit = w.zk.commit_march(
+            &rift.q,
+            &rift.r,
+            &raid_squad.shellbasher,
+            &raid_squad.peepbow,
+            &raid_squad.fizzlewiz,
+            &raid_squad.stabnib,
+            &msalt,
+        );
+        let mproof = prove_for_inputs(
+            &env,
+            &w.c_march,
+            &vec![
+                &env,
+                bytes32_to_u256(&env, &mcommit),
+                U256::from_u32(&env, 80),
+                U256::from_u32(&env, origin_q),
+                U256::from_u32(&env, origin_r),
+                U256::from_u32(&env, 4),
+                U256::from_u32(&env, 85),
+            ],
+        );
+        let march_id = w.core.launch_stealth_march(
+            &alice,
+            &1,
+            &origin_q,
+            &origin_r,
+            &mcommit,
+            &80,
+            &mproof,
+        );
+        let arrival = w.core.get_march(&march_id).unwrap().arrival_at;
+        env.ledger().with_mut(|l| {
+            l.timestamp = arrival.max(rift.telegraph_ends_at + 1);
+        });
+        w.core.arrive_and_reveal_march(&alice, &march_id, &rift.q, &rift.r, &raid_squad, &msalt);
+        let btl = w.core.resolve_battle(
+            &alice,
+            &march_id,
+            &Squad::zero(),
+            &0,
+            &U256::from_u32(&env, 0),
+            &102,
+        );
+        assert!(btl.attacker_won);
+
+        // Advance past collapse: reusing spawn round (101) or older round (100) must fail
+        env.ledger().with_mut(|l| l.timestamp = rift.collapse_at + 1);
+        assert_eq!(
+            w.core.try_claim_rift_collapse(&alice, &1, &101, &101).unwrap_err().unwrap(),
+            RealmCoreError::StaleDrandRound.into()
+        );
+        assert_eq!(
+            w.core.try_claim_rift_collapse(&alice, &1, &101, &100).unwrap_err().unwrap(),
+            RealmCoreError::StaleDrandRound.into()
+        );
+
+        // Fresh round 102 (> rift_id 101) succeeds
+        let award = w.core.claim_rift_collapse(&alice, &1, &101, &102);
+        assert_eq!(w.assets.owner_of(&award.token_id), alice);
     }
 }

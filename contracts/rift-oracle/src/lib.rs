@@ -35,6 +35,8 @@ pub enum RiftOracleError {
     RoundNotFound = 6,
     InvalidPublicKey = 7,
     InvalidRound = 8,
+    DevModeLocked = 9,
+    StaleRound = 10,
 }
 
 #[contracttype]
@@ -53,6 +55,7 @@ pub enum DataKey {
     Config,
     LatestRound,
     Pulse(u64),
+    DevLocked,
 }
 
 #[contractevent]
@@ -69,6 +72,13 @@ pub struct DevPulseSubmitted {
     #[topic]
     pub round: u64,
     pub randomness: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DevPulsesLocked {
+    #[topic]
+    pub admin: Address,
 }
 
 #[contract]
@@ -255,9 +265,31 @@ impl RiftOracle {
         randomness
     }
 
+    /// Permanently disables `submit_dev_pulse` for mainnet hardening (admin-only, irreversible).
+    pub fn lock_dev_pulses(env: &Env) {
+        let admin = read_admin(env);
+        admin.require_auth();
+
+        env.storage().instance().set(&DataKey::DevLocked, &true);
+        bump_instance(env);
+
+        DevPulsesLocked { admin }.publish(env);
+    }
+
+    pub fn is_dev_locked(env: &Env) -> bool {
+        bump_instance(env);
+        env.storage()
+            .instance()
+            .get(&DataKey::DevLocked)
+            .unwrap_or(false)
+    }
+
     /// Admin-only sandbox pulse submission for local testing and unit tests when no live
     /// `drand` relayer is feeding BLS12-381 pulses.
     pub fn submit_dev_pulse(env: &Env, round: u64, entropy: BytesN<32>) -> BytesN<32> {
+        if Self::is_dev_locked(env) {
+            panic_with_error!(env, RiftOracleError::DevModeLocked);
+        }
         let admin = read_admin(env);
         admin.require_auth();
 
@@ -291,6 +323,21 @@ impl RiftOracle {
             .persistent()
             .extend_ttl(&key, PULSE_TTL_THRESHOLD, PULSE_EXTEND_AMOUNT);
         rand
+    }
+
+    /// Returns the latest verified `(round, randomness)` if `latest >= min_round` and `latest != 0`.
+    /// Panics with `RiftOracleError::StaleRound` otherwise.
+    pub fn get_fresh_randomness(env: &Env, min_round: u64) -> (u64, BytesN<32>) {
+        let latest: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::LatestRound)
+            .unwrap_or(0);
+        if latest < min_round || latest == 0 {
+            panic_with_error!(env, RiftOracleError::StaleRound);
+        }
+        bump_instance(env);
+        (latest, Self::get_randomness(env, latest))
     }
 
     pub fn has_round(env: &Env, round: u64) -> bool {
@@ -414,5 +461,60 @@ mod test {
         assert_eq!(stored, entropy);
         assert_eq!(client.get_randomness(&7), entropy);
         assert_eq!(client.latest_round(), 7);
+    }
+
+    #[test]
+    fn test_lock_dev_pulses_permanently_disables_dev_mode() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let g2_gen = bls12_381_g2_generator(&env);
+        let contract_id = env.register(
+            RiftOracle,
+            (&admin, g2_gen.to_bytes(), Bytes::new(&env)),
+        );
+        let client = RiftOracleClient::new(&env, &contract_id);
+
+        assert!(!client.is_dev_locked());
+        let entropy = BytesN::from_array(&env, &[0x11u8; 32]);
+        assert_eq!(client.submit_dev_pulse(&1, &entropy), entropy);
+
+        client.lock_dev_pulses();
+        assert!(client.is_dev_locked());
+
+        let err = client
+            .try_submit_dev_pulse(&2, &BytesN::from_array(&env, &[0x22u8; 32]))
+            .unwrap_err()
+            .unwrap();
+        assert_eq!(err, RiftOracleError::DevModeLocked.into());
+        assert!(client.is_dev_locked());
+    }
+
+    #[test]
+    fn test_get_fresh_randomness() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let admin = Address::generate(&env);
+        let g2_gen = bls12_381_g2_generator(&env);
+        let contract_id = env.register(
+            RiftOracle,
+            (&admin, g2_gen.to_bytes(), Bytes::new(&env)),
+        );
+        let client = RiftOracleClient::new(&env, &contract_id);
+
+        // No pulses yet (latest == 0) must reject even min_round = 0
+        let empty_err = client.try_get_fresh_randomness(&0).unwrap_err().unwrap();
+        assert_eq!(empty_err, RiftOracleError::StaleRound.into());
+
+        let entropy = BytesN::from_array(&env, &[0xCDu8; 32]);
+        client.submit_dev_pulse(&42, &entropy);
+
+        assert_eq!(client.get_fresh_randomness(&42), (42, entropy.clone()));
+        assert_eq!(client.get_fresh_randomness(&10), (42, entropy));
+
+        let stale_err = client.try_get_fresh_randomness(&43).unwrap_err().unwrap();
+        assert_eq!(stale_err, RiftOracleError::StaleRound.into());
     }
 }

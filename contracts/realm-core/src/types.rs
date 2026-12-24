@@ -107,6 +107,7 @@ pub enum RealmCoreError {
     SeasonAlreadyCrowned = 47,
     TooManyTreaties = 48,
     InvalidGridSize = 49,
+    StaleDrandRound = 50,
 }
 
 /// Zero-contention per-entity storage keys. No global maps or shared write locks.
@@ -127,6 +128,8 @@ pub enum DataKey {
     TreatyPartners(Address),
     Bounty(u64),
     Cataclysm(u32, u64),
+    LastRiftRound(u32),
+    LastCataclysmRound(u32),
     UsedMarchCommitment(BytesN<32>),
     ScoutIntel(Address, u32, u32, u32),
 }

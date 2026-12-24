@@ -14,6 +14,8 @@ const FETCH_TIMEOUT_MS = 4000;
 const LIVE_CACHE_TTL_MS = 4000;
 const FALLBACK_RETRY_TTL_MS = 2000;
 
+const FALLBACK_HMAC_KEY = crypto.randomBytes(32);
+
 interface DrandApiResponse {
   round: number;
   randomness: string;
@@ -24,9 +26,16 @@ let cachedPulse: DrandPulse | null = null;
 let lastAttemptAt = 0;
 let activeEndpointIdx = 0;
 let inFlightFetch: Promise<DrandPulse> | null = null;
+let fallbackCount = 0;
+let lastLiveAt: number | null = null;
+let isFallback = false;
+
+function computeFallbackDigest(label: string): string {
+  return crypto.createHmac('sha256', FALLBACK_HMAC_KEY).update(label).digest('hex');
+}
 
 /**
- * Computes a deterministic local SHA-256 fallback pulse aligned to drand quicknet
+ * Computes an ephemeral CSPRNG-keyed HMAC-SHA256 fallback pulse aligned to drand quicknet
  * 3-second round intervals whenever drand endpoints are unreachable or timed out.
  */
 export function buildLocalFallbackPulse(nowMs = Date.now()): DrandPulse {
@@ -34,14 +43,8 @@ export function buildLocalFallbackPulse(nowMs = Date.now()): DrandPulse {
     1,
     Math.floor((Math.floor(nowMs / 1000) - DRAND_GENESIS_SEC) / DRAND_PERIOD_SEC),
   );
-  const randomness = crypto
-    .createHash('sha256')
-    .update(`hex-and-dagger:quicknet-fallback:round:${round}`)
-    .digest('hex');
-  const signature = crypto
-    .createHash('sha256')
-    .update(`hex-and-dagger:bls-sig:${randomness}`)
-    .digest('hex');
+  const randomness = computeFallbackDigest(`hex-and-dagger:quicknet-fallback:round:${round}`);
+  const signature = computeFallbackDigest(`hex-and-dagger:bls-sig:${randomness}`);
 
   return {
     round,
@@ -89,7 +92,7 @@ async function fetchFromEndpoint(url: string): Promise<DrandPulse> {
 /**
  * Fetches the latest drand quicknet pulse with a 4000ms per-endpoint timeout and
  * automatic rotation across api.drand.sh / api2.drand.sh / api3.drand.sh.
- * Falls back smoothly to the deterministic local beacon only when all mirrors fail,
+ * Falls back smoothly to the ephemeral CSPRNG-keyed local beacon only when all mirrors fail,
  * and cleanly recovers back to `drand-quicknet` on subsequent polls.
  */
 export async function fetchLatestDrandPulse(force = false): Promise<DrandPulse> {
@@ -113,6 +116,8 @@ export async function fetchLatestDrandPulse(force = false): Promise<DrandPulse> 
         const pulse = await fetchFromEndpoint(endpoint);
         activeEndpointIdx = idx;
         cachedPulse = pulse;
+        lastLiveAt = pulse.timestamp;
+        isFallback = false;
         return pulse;
       } catch {
         // Rotate silently to next mirror without noisy stack traces on transient blips
@@ -126,15 +131,13 @@ export async function fetchLatestDrandPulse(force = false): Promise<DrandPulse> 
     // Never regress round number if we had a higher live drand round previously
     if (cachedPulse && fallback.round <= cachedPulse.round) {
       fallback.round = cachedPulse.round + 1;
-      fallback.randomness = crypto
-        .createHash('sha256')
-        .update(`hex-and-dagger:quicknet-fallback:round:${fallback.round}`)
-        .digest('hex');
-      fallback.signature = crypto
-        .createHash('sha256')
-        .update(`hex-and-dagger:bls-sig:${fallback.randomness}`)
-        .digest('hex');
+      fallback.randomness = computeFallbackDigest(
+        `hex-and-dagger:quicknet-fallback:round:${fallback.round}`,
+      );
+      fallback.signature = computeFallbackDigest(`hex-and-dagger:bls-sig:${fallback.randomness}`);
     }
+    fallbackCount += 1;
+    isFallback = true;
     cachedPulse = fallback;
     return fallback;
   })();
@@ -149,6 +152,22 @@ export async function fetchLatestDrandPulse(force = false): Promise<DrandPulse> 
 export function getCachedDrandPulse(): DrandPulse {
   if (!cachedPulse) {
     cachedPulse = buildLocalFallbackPulse(Date.now());
+    fallbackCount += 1;
+    isFallback = true;
   }
   return cachedPulse;
+}
+
+export function getDrandStats(): {
+  source: string;
+  isFallback: boolean;
+  fallbackCount: number;
+  lastLiveAt: number | null;
+} {
+  return {
+    source: cachedPulse?.source ?? 'uninitialized',
+    isFallback,
+    fallbackCount,
+    lastLiveAt,
+  };
 }

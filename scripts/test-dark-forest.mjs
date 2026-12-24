@@ -2,7 +2,7 @@
 /**
  * HEX & DAGGER — Automated Dark Forest Fog-of-War, 24x24 Frontier & Scale Regression Suite
  *
- * Runs 8 end-to-end checks against a live World Node (spawning a fresh 24x24 Frontier shard):
+ * Runs 10 end-to-end checks against a live World Node (spawning a fresh 24x24 Frontier shard):
  *   1. Zero-Leak Sparse Fog & Endpoints (HTTP realm/events/sep50 deed 403 + silent raw WS)
  *   2. Closed 0g Blind requestScout Oracle & Fogged postBounty (HTTP 400)
  *   3. Scan Energy (12 -> 11 -> 10), Explored Memory (no amnesia) & Rift Seismic Echo
@@ -11,6 +11,8 @@
  *   6. Spawn Grace Veil Deflection & Offensive Break
  *   7. Simultaneous Siege Self-Battle Fix (back-to-back marches -> reinforced === true)
  *   8. Galaxy Ladder & Paginated Lords API (recommendedRealmId, softCap=24, pagination)
+ *   9. Warband Tactical Beacons & Global Expose 15g (Zero-Leak + Cooldown + Secret Redaction)
+ *  10. HMAC Cartographer Map Chart Export / Import & Tamper Rejection
  *
  * Usage:
  *   pnpm test:dark-forest
@@ -123,6 +125,22 @@ function buildSignedRequest(realmId, wallet, body = {}) {
 async function signedPost(realmId, wallet, action, body = {}) {
   const req = buildSignedRequest(realmId, wallet, body);
   const res = await fetch(`${NODE_URL}/api/action/${action}`, {
+    method: 'POST',
+    headers: req.headers,
+    body: req.serializedBody,
+  });
+  let data = {};
+  try {
+    data = await res.json();
+  } catch {
+    data = {};
+  }
+  return { res, status: res.status, data };
+}
+
+async function signedRealmPost(realmId, wallet, endpoint, body = {}) {
+  const req = buildSignedRequest(realmId, wallet, body);
+  const res = await fetch(`${NODE_URL}/api/realm/${realmId}/${endpoint}`, {
     method: 'POST',
     headers: req.headers,
     body: req.serializedBody,
@@ -927,6 +945,230 @@ async function runSuite() {
     );
 
     return `ladder=${ladderPage.data.total}, searchAlice=${ladderSearch.data.total}, lords=${lordsPage.data.lords.length}/${lordsPage.data.total}, recShard=#${realmsRes.data.recommendedRealmId}, softCap=${realmsRes.data.softCap}`;
+  });
+
+  // 9. Warband Tactical Beacons & Global Expose 15g (Zero-Leak + Cooldown + Secret Redaction)
+  await check(9, 'Warband Tactical Beacons & Global Expose 15g (Zero-Leak + Cooldown)', async () => {
+    assert.ok(aliceTile, 'Alice Stronghold not claimed');
+    const aliceSnapBefore = await getRealm(shardId, { viewer: alice.address, sparse: true });
+    const eveSnapBefore = await getRealm(shardId, { viewer: eve.address, sparse: true });
+    const aliceKnown = new Set(aliceSnapBefore.tiles.map((t) => coordKey(t.q, t.r)));
+    const eveKnownBefore = new Set(eveSnapBefore.tiles.map((t) => coordKey(t.q, t.r)));
+
+    // 9a: Alice places a 'rally' beacon on her Keep -> Warband ally Bob sees it, rival Eve does NOT
+    const placeRes = await signedRealmPost(shardId, alice, 'beacon', {
+      q: aliceTile.q,
+      r: aliceTile.r,
+      kind: 'rally',
+      note: 'Hold the Keep',
+      fogView: true,
+      sparse: true,
+    });
+    assert.equal(placeRes.status, 200, `POST /beacon failed (${placeRes.status}): ${JSON.stringify(placeRes.data)}`);
+    assert.equal(placeRes.data.ok, true, 'Expected beacon ok=true');
+    const placedBeaconId = placeRes.data.beacon?.id;
+    assert.ok(placedBeaconId, 'Expected placed beacon id');
+
+    const bobSnap = await getRealm(shardId, { viewer: bob.address, sparse: true });
+    const bobSeesBeacon = (bobSnap.beacons ?? []).some(
+      (b) => b.id === placedBeaconId && b.q === aliceTile.q && b.r === aliceTile.r && b.kind === 'rally',
+    );
+    assert.equal(bobSeesBeacon, true, `Expected Warband ally Bob to see Alice beacon ${placedBeaconId}`);
+
+    const eveBeaconsBefore = eveSnapBefore.beacons ?? [];
+    assert.equal(
+      eveBeaconsBefore.some((b) => b.id === placedBeaconId),
+      false,
+      'Eve snapshot before beacon unexpectedly contained beacon',
+    );
+    const eveSnapAfterBeacon = await getRealm(shardId, { viewer: eve.address, sparse: true });
+    const eveSeesBeacon = (eveSnapAfterBeacon.beacons ?? []).some((b) => b.id === placedBeaconId);
+    assert.equal(eveSeesBeacon, false, `Expected rival Eve NOT to see Alice Warband beacon ${placedBeaconId}`);
+
+    // 9b: Placing a beacon on an unexplored distant hex must be rejected (400)
+    const fullRealm = await getRealm(shardId);
+    const unexploredForAlice =
+      !aliceKnown.has('0,0')
+        ? { q: 0, r: 0 }
+        : fullRealm.tiles.find((t) => !aliceKnown.has(coordKey(t.q, t.r)));
+    assert.ok(unexploredForAlice, 'Could not find an unexplored tile for Alice beacon rejection check');
+    const badBeacon = await signedRealmPost(shardId, alice, 'beacon', {
+      q: unexploredForAlice.q,
+      r: unexploredForAlice.r,
+      kind: 'danger',
+      fogView: true,
+    });
+    assert.equal(
+      badBeacon.status,
+      400,
+      `Expected HTTP 400 for beacon on unexplored (${unexploredForAlice.q},${unexploredForAlice.r}), got ${badBeacon.status}: ${JSON.stringify(badBeacon.data)}`,
+    );
+
+    // 9c: Alice exposes her Keep (preferring Keep so live ZK garrison secrets are tested; fallback to another Alice-explored hex Eve hasn't seen)
+    const aliceKeepKey = coordKey(aliceTile.q, aliceTile.r);
+    let exposeTarget = aliceTile;
+    if (eveKnownBefore.has(aliceKeepKey)) {
+      const alt = aliceSnapBefore.tiles.find((t) => !eveKnownBefore.has(coordKey(t.q, t.r)));
+      assert.ok(alt, 'Could not find an Alice-explored tile unseen by Eve for expose test');
+      exposeTarget = alt;
+    }
+
+    const aliceLiveBefore = aliceSnapBefore.tiles.find(
+      (t) => t.q === exposeTarget.q && t.r === exposeTarget.r,
+    );
+    const goldBefore = aliceSnapBefore.lords[alice.address].gold;
+    assert.ok(goldBefore >= 15, `Alice needs >= 15g to expose hex (has ${goldBefore}g)`);
+
+    const exposeRes = await signedRealmPost(shardId, alice, 'expose', {
+      q: exposeTarget.q,
+      r: exposeTarget.r,
+      fogView: true,
+      sparse: true,
+    });
+    assert.equal(exposeRes.status, 200, `POST /expose failed (${exposeRes.status}): ${JSON.stringify(exposeRes.data)}`);
+    assert.equal(exposeRes.data.ok, true, 'Expected expose ok=true');
+    assert.equal(exposeRes.data.costGold, 15, `Expected costGold=15, got ${exposeRes.data.costGold}`);
+    const goldAfter = exposeRes.data.snapshot?.lords?.[alice.address]?.gold;
+    assert.equal(goldAfter, goldBefore - 15, `Expected Alice gold ${goldBefore - 15}g after expose, got ${goldAfter}g`);
+
+    // Immediate second expose must hit the 60s cooldown (400)
+    const cooldownRes = await signedRealmPost(shardId, alice, 'expose', {
+      q: exposeTarget.q,
+      r: exposeTarget.r,
+      fogView: true,
+    });
+    assert.equal(
+      cooldownRes.status,
+      400,
+      `Expected HTTP 400 on immediate second expose (cooldown), got ${cooldownRes.status}: ${JSON.stringify(cooldownRes.data)}`,
+    );
+    assert.match(
+      String(cooldownRes.data.error ?? ''),
+      /cooldown/i,
+      `Expected cooldown error message, got "${cooldownRes.data.error}"`,
+    );
+
+    // Rival Eve (who had NOT explored that hex) now sees it as visibility='explored' + in exposedHexes, with secrets strictly redacted
+    const eveSnapAfterExpose = await getRealm(shardId, { viewer: eve.address, sparse: true });
+    const inExposedList = (eveSnapAfterExpose.exposedHexes ?? []).some(
+      (e) => e.q === exposeTarget.q && e.r === exposeTarget.r,
+    );
+    assert.equal(
+      inExposedList,
+      true,
+      `Expected (${exposeTarget.q},${exposeTarget.r}) in Eve snapshot.exposedHexes`,
+    );
+
+    const exposedTile = eveSnapAfterExpose.tiles.find(
+      (t) => t.q === exposeTarget.q && t.r === exposeTarget.r,
+    );
+    assert.ok(exposedTile, `Expected exposed hex (${exposeTarget.q},${exposeTarget.r}) in Eve fog snapshot`);
+    assert.equal(exposedTile.visibility, 'explored', `Expected visibility='explored', got ${exposedTile.visibility}`);
+    assert.equal(exposedTile.garrisonCommitment, null, 'Exposed tile leaked garrisonCommitment');
+    assert.equal(exposedTile.threatTier, 0, 'Exposed tile leaked threatTier');
+    assert.equal(exposedTile.reserveUnits, 0, 'Exposed tile leaked reserveUnits');
+    assert.equal(exposedTile.structures?.barracks ?? 0, 0, 'Exposed tile leaked structures.barracks');
+    assert.equal(exposedTile.structures?.watchtower ?? 0, 0, 'Exposed tile leaked structures.watchtower');
+    assert.equal(exposedTile.structures?.vault ?? 0, 0, 'Exposed tile leaked structures.vault');
+    assert.deepEqual(exposedTile.recruitQueue, [], 'Exposed tile leaked recruitQueue');
+    assert.equal(exposedTile.equippedRelicId, null, 'Exposed tile leaked equippedRelicId');
+    if (exposeTarget.q === aliceTile.q && exposeTarget.r === aliceTile.r) {
+      assert.equal(exposedTile.owner, alice.address, 'Exposed Keep should show owner');
+      assert.ok(
+        aliceLiveBefore?.garrisonCommitment !== null && (aliceLiveBefore?.reserveUnits ?? 0) > 0,
+        'Expected Alice Keep to have live ZK commitment & reserve units to prove redaction',
+      );
+    }
+
+    return `beacon(Bob=YES,Eve=NO,unexplored=400), expose(${exposeTarget.q},${exposeTarget.r}, -15g, cd=400, redacted=OK)`;
+  });
+
+  // 10. HMAC Cartographer Map Chart Export / Import & Tamper Rejection
+  await check(10, 'HMAC Cartographer Map Chart Export / Import & Tamper Rejection', async () => {
+    const exportRes = await signedRealmPost(shardId, alice, 'map-export', {});
+    assert.equal(
+      exportRes.status,
+      200,
+      `POST /map-export failed (${exportRes.status}): ${JSON.stringify(exportRes.data)}`,
+    );
+    const chart = exportRes.data.chart;
+    assert.ok(chart && typeof chart === 'object', 'Expected chart object from map-export');
+    assert.equal(chart.version, 1, `Expected chart.version=1, got ${chart.version}`);
+    assert.equal(chart.realmId, shardId, `Expected chart.realmId=${shardId}, got ${chart.realmId}`);
+    assert.ok(Array.isArray(chart.coords) && chart.coords.length > 0, 'Expected non-empty chart.coords');
+    assert.match(String(chart.signature ?? ''), /^[0-9a-f]{64}$/i, 'Expected 64-char hex HMAC signature');
+
+    // Tamper with chart.coords (append an unseen valid coordinate inside 0..23) -> MUST fail 400
+    const chartCoordSet = new Set(chart.coords.map(([q, r]) => coordKey(q, r)));
+    let fakeCoord = [0, 0];
+    if (chartCoordSet.has('0,0')) {
+      outer: for (let q = 0; q < 24; q++) {
+        for (let r = 0; r < 24; r++) {
+          if (!chartCoordSet.has(coordKey(q, r))) {
+            fakeCoord = [q, r];
+            break outer;
+          }
+        }
+      }
+    }
+    const tamperedChart = {
+      ...chart,
+      coords: [...chart.coords, fakeCoord],
+    };
+    const tamperRes = await signedRealmPost(shardId, eve, 'map-import', {
+      chart: tamperedChart,
+      fogView: true,
+      sparse: true,
+    });
+    assert.equal(
+      tamperRes.status,
+      400,
+      `Expected HTTP 400 for tampered map chart, got ${tamperRes.status}: ${JSON.stringify(tamperRes.data)}`,
+    );
+    assert.match(
+      String(tamperRes.data.error ?? ''),
+      /signature|tamper/i,
+      `Expected signature/tamper error message, got "${tamperRes.data.error}"`,
+    );
+
+    // Import unmodified valid chart as Eve -> HTTP 200, importedCount > 0, 0 scan energy spent
+    const eveBefore = await getRealm(shardId, { viewer: eve.address, sparse: true });
+    const eveEnergyBefore = eveBefore.lords[eve.address]?.scanEnergy;
+    const importRes = await signedRealmPost(shardId, eve, 'map-import', {
+      chart,
+      fogView: true,
+      sparse: true,
+    });
+    assert.equal(
+      importRes.status,
+      200,
+      `POST /map-import failed (${importRes.status}): ${JSON.stringify(importRes.data)}`,
+    );
+    assert.equal(importRes.data.ok, true, 'Expected map-import ok=true');
+    assert.ok(
+      Number.isInteger(importRes.data.importedCount) && importRes.data.importedCount > 0,
+      `Expected importedCount > 0, got ${importRes.data.importedCount}`,
+    );
+
+    const eveAfter = await getRealm(shardId, { viewer: eve.address, sparse: true });
+    const eveKeysAfter = new Set(eveAfter.tiles.map((t) => coordKey(t.q, t.r)));
+    for (const [q, r] of chart.coords) {
+      assert.equal(
+        eveKeysAfter.has(coordKey(q, r)),
+        true,
+        `Expected Eve snapshot to include imported coord (${q},${r})`,
+      );
+    }
+    const eveEnergyAfter = eveAfter.lords[eve.address]?.scanEnergy;
+    if (typeof eveEnergyBefore === 'number' && typeof eveEnergyAfter === 'number') {
+      assert.equal(
+        eveEnergyAfter,
+        eveEnergyBefore,
+        `Expected 0 scan energy spent on map-import (${eveEnergyBefore} -> ${eveEnergyAfter})`,
+      );
+    }
+
+    return `coords=${chart.coords.length}, tampered=400, imported=${importRes.data.importedCount}, scanEnergy=${eveEnergyBefore ?? 'n/a'}->${eveEnergyAfter ?? 'n/a'}`;
   });
 
   const passed = results.filter((r) => r.ok).length;

@@ -2182,3 +2182,45 @@ a.testnet-verify-badge:hover {
   border: 2px solid rgba(167, 139, 250, 0.45);
   box-shadow: 0 0 22px rgba(139, 92, 246, 0.25);
 }
+
+/* === WAVE 23: Zero-Clip 1280x720 Top Header === */
+@media (max-width: 1380px) {
+  .hud-header,
+  .header-hud {
+    gap: 5px;
+    padding: 0 9px;
+  }
+
+  .brand-title {
+    font-size: 14.5px;
+  }
+
+  .shard-pill {
+    max-width: 152px;
+    overflow: hidden;
+    padding: 0 8px;
+    gap: 4px;
+  }
+
+  .hud-pills {
+    gap: 5px;
+  }
+
+  .stat-pill {
+    padding: 0 7px;
+  }
+
+  .hud-right-group {
+    gap: 4px;
+  }
+
+  .cataclysm-pill {
+    flex-shrink: 0;
+    max-width: none;
+  }
+
+  .cataclysm-label {
+    display: none;
+  }
+}
+

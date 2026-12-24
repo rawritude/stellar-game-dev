@@ -27,6 +27,7 @@ import {
   verifySignedAction,
 } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
+import { getDrandStats } from './drand.js';
 import {
   ActionError,
   SHARD_SOFT_CAP as DEFAULT_SHARD_SOFT_CAP,
@@ -1367,6 +1368,7 @@ app.get('/api/health', (_req, res) => {
     realmCount: realms.size,
     serverTime: Date.now(),
     latestDrand: primary.getLatestDrand(),
+    drandStats: getDrandStats(),
   });
 });
 

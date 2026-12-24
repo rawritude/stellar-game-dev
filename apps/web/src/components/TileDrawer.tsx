@@ -190,13 +190,23 @@ function estimateCombatOdds(params: {
   defenderBiome: TileState['biome'];
   defenderThreatTier?: number;
   isHiddenRival?: boolean;
+  logisticsMultiplier?: number;
 }): {
   atkPow: number;
   defPow: number;
   tier: 'strong' | 'close' | 'risky' | 'unknown';
   label: string;
 } {
-  const { attacker, defender, defenderKeepLevel, defenderBiome, defenderThreatTier = 0, isHiddenRival } = params;
+  const {
+    attacker,
+    defender,
+    defenderKeepLevel,
+    defenderBiome,
+    defenderThreatTier = 0,
+    isHiddenRival,
+    logisticsMultiplier = 1,
+  } = params;
+  const safeLogistics = Math.max(0.5, Math.min(1, logisticsMultiplier));
 
   const baseAtk =
     attacker.vanguard * UNIT_SPECS.vanguard.power +
@@ -208,7 +218,7 @@ function estimateCombatOdds(params: {
     // Hidden ZK garrison: estimate roughly from public Threat Tier
     const tierMidUnits = defenderThreatTier >= 3 ? 28 : defenderThreatTier === 2 ? 16 : defenderThreatTier === 1 ? 6 : 0;
     const estDef = Math.round(tierMidUnits * 14.2 * (1 + defenderKeepLevel * 0.18 + (defenderBiome === 'peaks' ? 0.2 : 0)));
-    const atkPow = Math.round(baseAtk);
+    const atkPow = Math.round(baseAtk * safeLogistics);
     const tier =
       estDef === 0 ? 'strong' : atkPow >= estDef * 1.2 ? 'strong' : atkPow >= estDef * 0.85 ? 'close' : 'risky';
     return {
@@ -228,6 +238,7 @@ function estimateCombatOdds(params: {
       attacker.ranger * (defender.vanguard / defTotal) +
       attacker.raider * ((defender.ranger + defender.arcanist) / defTotal)) *
       4.5;
+  atkPow *= safeLogistics;
 
   let defPow =
     defender.vanguard * UNIT_SPECS.vanguard.power +
@@ -256,9 +267,14 @@ function estimateCombatOdds(params: {
   return { atkPow: rAtk, defPow: rDef, tier: 'risky', label: 'Risky — Send More!' };
 }
 
-const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string }> = [
+const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string; tooltip?: string }> = [
   { key: 'keep', name: 'Critter Keep', desc: '+18% Def · +5E/m Lv2+' },
-  { key: 'barracks', name: 'Monster Barracks', desc: '+Supply, Speed & Long March' },
+  {
+    key: 'barracks',
+    name: 'Monster Barracks',
+    desc: '+Supply & Long March',
+    tooltip: '+Supply Cap, faster recruit speed & offsets Long March fatigue (+5%/Lv)',
+  },
   { key: 'watchtower', name: 'Peep Watchtower', desc: 'Scout & Stealth Radar' },
   { key: 'vault', name: 'Shiny Vault', desc: '+Gold · +5E/m Lv2+' },
 ];
@@ -600,12 +616,24 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
   const quickOdds = useMemo(() => {
     if (!selectedTile || !quickSquad || isFriendlyTarget) return null;
+    const dist = strongestInRangeOrigin
+      ? hexDistance(
+          strongestInRangeOrigin.q,
+          strongestInRangeOrigin.r,
+          selectedTile.q,
+          selectedTile.r,
+        )
+      : 0;
+    const logisticsMultiplier = strongestInRangeOrigin
+      ? computeMarchLogistics(dist, strongestInRangeOrigin.structures.barracks).multiplier
+      : 1;
     if (selectedRift && selectedRift.status === 'open') {
       return estimateCombatOdds({
         attacker: quickSquad,
         defender: selectedRift.guardians,
         defenderKeepLevel: 0,
         defenderBiome: selectedTile.biome,
+        logisticsMultiplier,
       });
     }
     if (selectedRift && selectedRift.status === 'claimed' && selectedRift.claimer !== myAddress) {
@@ -616,6 +644,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
         defenderBiome: selectedTile.biome,
         defenderThreatTier: selectedRift.claimerThreatTier,
         isHiddenRival: true,
+        logisticsMultiplier,
       });
     }
     if (selectedTile.owner) {
@@ -626,6 +655,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
         defenderBiome: selectedTile.biome,
         defenderThreatTier: selectedTile.threatTier,
         isHiddenRival: true,
+        logisticsMultiplier,
       });
     }
     return estimateCombatOdds({
@@ -633,8 +663,9 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
       defender: selectedTile.neutralGuards,
       defenderKeepLevel: 0,
       defenderBiome: selectedTile.biome,
+      logisticsMultiplier,
     });
-  }, [selectedTile, selectedRift, quickSquad, isFriendlyTarget, myAddress]);
+  }, [selectedTile, selectedRift, quickSquad, strongestInRangeOrigin, isFriendlyTarget, myAddress]);
 
   const hasQuickActionCard = Boolean(
     (isFriendlyTarget || isRival || Boolean(selectedRift)) &&
@@ -1019,7 +1050,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
             <div
               className="game-card"
               style={{
-                padding: '6px 9px',
+                padding: '5px 9px',
                 borderColor: BIOME_META[selectedTile.biome].fill,
                 background: `linear-gradient(135deg, ${BIOME_META[selectedTile.biome].fill}28 0%, rgba(21,17,44,0.92) 70%)`,
               }}
@@ -1102,8 +1133,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   flexWrap: 'wrap',
                   alignItems: 'center',
                   gap: 4,
-                  marginTop: 6,
-                  paddingTop: 5,
+                  marginTop: 4,
+                  paddingTop: 4,
                   borderTop: '1px solid rgba(255,255,255,0.1)',
                   fontSize: 10.5,
                 }}
@@ -1246,8 +1277,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     display: 'flex',
                     alignItems: 'center',
                     gap: 3,
-                    marginTop: 4,
-                    paddingTop: 4,
+                    marginTop: 3,
+                    paddingTop: 3,
                     borderTop: '1px solid rgba(255,255,255,0.08)',
                     flexWrap: 'nowrap',
                   }}
@@ -2435,7 +2466,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 {ownedSection === 'build' && (
                   <>
                     {/* Hero Army + Expand / Seal Quick Row */}
-                    <div className="game-card" style={{ padding: '6px 9px' }}>
+                    <div className="game-card" style={{ padding: '5px 9px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                         <div style={{ minWidth: 0 }}>
                           <div style={{ fontSize: 9, color: '#b8b0d8', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.03em', lineHeight: 1.1 }}>
@@ -2516,8 +2547,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     </div>
 
                     {/* Fortify: Structures Upgrade Grid */}
-                    <div className="game-card" style={{ padding: '6px 8px' }}>
-                      <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 4, color: '#fef08a', lineHeight: 1.15 }}>
+                    <div className="game-card" style={{ padding: '4px 8px 5px' }}>
+                      <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 3, color: '#fef08a', lineHeight: 1.15 }}>
                         Fortify Structures
                       </div>
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
@@ -2525,19 +2556,24 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           const lv = selectedTile.structures[st.key];
                           const maxed = lv >= 3;
                           const cost = (lv + 1) * 35;
+                          const tipDesc = st.tooltip ?? st.desc;
                           return (
                             <button
                               key={st.key}
                               className="btn-chunky btn-slate btn-sm"
                               disabled={busy || maxed}
-                              title={maxed ? `${st.name} MAX (${st.desc})` : `Upgrade ${st.name} to Lv.${lv + 1} (${cost}g) · ${st.desc}`}
+                              title={maxed ? `${st.name} MAX (${tipDesc})` : `Upgrade ${st.name} to Lv.${lv + 1} (${cost}g) · ${tipDesc}`}
                               onClick={() => onUpgradeStructure(selectedTile.q, selectedTile.r, st.key)}
                               style={{
+                                width: '100%',
+                                minWidth: 0,
+                                overflow: 'hidden',
                                 alignItems: 'center',
                                 justifyContent: 'flex-start',
                                 gap: 5,
-                                padding: '4px 5px',
+                                padding: '3px 6px',
                                 textAlign: 'left',
+                                boxSizing: 'border-box',
                               }}
                             >
                               <img
@@ -2546,15 +2582,23 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 className="pixel-art"
                                 style={{ width: 22, height: 22, flexShrink: 0, filter: 'drop-shadow(0 1.5px 0 #0e0a20)' }}
                               />
-                              <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 3 }}>
-                                  <span style={{ fontSize: 10.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <div
+                                style={{
+                                  flex: 1,
+                                  minWidth: 0,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, minWidth: 0 }}>
+                                  <span style={{ fontSize: 10.5, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                     {st.name.replace('Monster ', '').replace('Peep ', '').replace('Shiny ', '').replace('Critter ', '')}
                                   </span>
                                   <span style={{ color: '#fde047', fontSize: 9.5, flexShrink: 0 }}>Lv{lv}</span>
                                 </div>
                                 <div style={{ fontSize: 8.5, color: '#cbd5e1', fontFamily: 'var(--font-body)', lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {maxed ? 'MAX' : `${st.desc} • ${cost}g`}
+                                  {maxed ? 'MAX' : `${st.desc} · ${cost}g`}
                                 </div>
                               </div>
                             </button>
@@ -2706,7 +2750,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     )}
 
                     {/* 4 Monster Squad Recruit Cards */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                       <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#e9d5ff', lineHeight: 1.15 }}>
                         Recruit Monster Squads
                       </div>
@@ -2718,7 +2762,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             className="game-card recruit-card"
                             title={u.tagline}
                             style={{
-                              padding: '4px 7px',
+                              padding: '3px 7px',
                               display: 'flex',
                               alignItems: 'center',
                               gap: 7,
@@ -3030,6 +3074,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
 
                     {pickedTarget && snapshot && (() => {
                       const ptTile = snapshot.tiles.find((t) => t.q === pickedTarget.q && t.r === pickedTarget.r) ?? null;
+                      const ptRiftOpen = snapshot.rifts.find((rf) => rf.q === pickedTarget.q && rf.r === pickedTarget.r && rf.status === 'open') ?? null;
                       const ptRift = snapshot.rifts.find((rf) => rf.q === pickedTarget.q && rf.r === pickedTarget.r && rf.status === 'claimed') ?? null;
                       const ptOwnerLord = ptTile?.owner ? snapshot.lords[ptTile.owner] : null;
                       const isFriendlyPick = Boolean(
@@ -3041,11 +3086,59 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       );
                       if (isFriendlyPick) return null;
                       const dist = hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r);
+                      const logisticsMultiplier = computeMarchLogistics(dist, selectedTile.structures.barracks).multiplier;
+                      const sendOdds =
+                        ptTile && marchTotal > 0
+                          ? ptRiftOpen
+                            ? estimateCombatOdds({
+                                attacker: marchSquad,
+                                defender: ptRiftOpen.guardians,
+                                defenderKeepLevel: 0,
+                                defenderBiome: ptTile.biome,
+                                logisticsMultiplier,
+                              })
+                            : ptRift && ptRift.claimer !== myAddress
+                              ? estimateCombatOdds({
+                                  attacker: marchSquad,
+                                  defender: null,
+                                  defenderKeepLevel: 0,
+                                  defenderBiome: ptTile.biome,
+                                  defenderThreatTier: ptRift.claimerThreatTier,
+                                  isHiddenRival: true,
+                                  logisticsMultiplier,
+                                })
+                              : ptTile.owner
+                                ? estimateCombatOdds({
+                                    attacker: marchSquad,
+                                    defender: null,
+                                    defenderKeepLevel: ptTile.structures.keep,
+                                    defenderBiome: ptTile.biome,
+                                    defenderThreatTier: ptTile.threatTier,
+                                    isHiddenRival: true,
+                                    logisticsMultiplier,
+                                  })
+                                : estimateCombatOdds({
+                                    attacker: marchSquad,
+                                    defender: ptTile.neutralGuards,
+                                    defenderKeepLevel: 0,
+                                    defenderBiome: ptTile.biome,
+                                    logisticsMultiplier,
+                                  })
+                          : null;
                       return (
-                        <MarchLogisticsNote
-                          dist={dist}
-                          barracksLevel={selectedTile.structures.barracks}
-                        />
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                          {sendOdds && (
+                            <span className={`odds-badge ${sendOdds.tier}`}>
+                              {sendOdds.tier === 'unknown'
+                                ? sendOdds.label
+                                : `${sendOdds.atkPow} PWR vs ${sendOdds.defPow} PWR · ${sendOdds.label}`}
+                            </span>
+                          )}
+                          <MarchLogisticsNote
+                            dist={dist}
+                            barracksLevel={selectedTile.structures.barracks}
+                          />
+                        </div>
                       );
                     })()}
 

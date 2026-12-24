@@ -416,14 +416,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             }}
             title={activeSummary ? `${activeSummary.name} (${activeSummary.gridSize}×${activeSummary.gridSize})` : 'Switch Continent Shard'}
           >
-            <Globe size={12} color="#d8b4fe" />
-            <span>
+            <Globe size={12} color="#d8b4fe" style={{ flexShrink: 0 }} />
+            <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {activeSummary ? compactShardLabel(activeSummary.name, activeSummary.realmId) : `Shard ${activeRealmId}`}
             </span>
-            <span className="shard-size-tag">
+            <span className="shard-size-tag" style={{ flexShrink: 0 }}>
               {activeSummary?.gridSize ?? snapshot?.gridSize ?? 16}×{activeSummary?.gridSize ?? snapshot?.gridSize ?? 16}
             </span>
-            <ChevronDown size={12} color="#c4b5fd" />
+            <ChevronDown size={12} color="#c4b5fd" style={{ flexShrink: 0 }} />
           </button>
 
           {showShardPop && (
@@ -911,15 +911,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
         )}
 
         {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name + clickable popover) */}
-        <div ref={drandPopRef} style={{ position: 'relative', flexShrink: 1, minWidth: 0 }}>
+        <div ref={drandPopRef} style={{ position: 'relative', flexShrink: 0 }}>
           <button
             type="button"
             className={`stat-pill ${snapshot?.activeCataclysm ? 'cataclysm-pill' : ''}`}
             style={{
               cursor: 'pointer',
               border: showDrandPop ? '1.5px solid #38bdf8' : undefined,
-              maxWidth: 166,
-              overflow: 'hidden',
+              flexShrink: 0,
             }}
             onClick={() => {
               setShowDrandPop((v) => !v);
@@ -930,7 +929,11 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             aria-expanded={showDrandPop}
             title={
               snapshot
-                ? `drand #${snapshot.latestDrand.round} (${snapshot.latestDrand.source}) — click for beacon details & on-chain anchor`
+                ? `drand #${snapshot.latestDrand.round} (${snapshot.latestDrand.source})${
+                    snapshot.activeCataclysm
+                      ? ` · ${snapshot.activeCataclysm.name}: ${snapshot.activeCataclysm.desc}`
+                      : ''
+                  } — click for beacon details & on-chain anchor`
                 : 'drand randomness beacon'
             }
           >
@@ -940,7 +943,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             </span>
             {snapshot?.activeCataclysm && (
               <>
-                <span className="pill-sep">·</span>
+                <span className="pill-sep cataclysm-label">·</span>
                 <img
                   src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
                   alt={snapshot.activeCataclysm.name}
