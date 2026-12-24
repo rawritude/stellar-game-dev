@@ -119,6 +119,7 @@ export function App() {
   const [realms, setRealms] = useState<RealmSummary[]>([]);
   const [activeRealmId, setActiveRealmId] = useState<number>(1);
   const [wsConnected, setWsConnected] = useState(false);
+  const [hasConnectedOnce, setHasConnectedOnce] = useState(false);
   const [wallet, setWallet] = useState<WalletIdentity | null>(() => loadSavedWallet());
   const [selectedCoord, setSelectedCoord] = useState<{ q: number; r: number } | null>({ q: 7, r: 7 });
   const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number } | null>(null);
@@ -148,6 +149,7 @@ export function App() {
   const [testnetBalanceLoading, setTestnetBalanceLoading] = useState(false);
   const [fundingTestnet, setFundingTestnet] = useState(false);
   const [anchoringProofId, setAnchoringProofId] = useState<string | null>(null);
+  const [anchoringDrand, setAnchoringDrand] = useState(false);
 
   // Live Agent Arena Demo state
   const [startingArenaDemo, setStartingArenaDemo] = useState(false);
@@ -195,6 +197,8 @@ export function App() {
   const toastIdRef = useRef(1);
   const registeredAddrRef = useRef<string | null>(null);
   const wsHydratedRef = useRef(false);
+  const hasConnectedOnceRef = useRef(false);
+  const prevWsConnectedRef = useRef(false);
   const inFlightRevealsRef = useRef<Set<string>>(new Set());
   const scanningRef = useRef(false);
   const walletAddrRef = useRef<string | null>(wallet?.address ?? null);
@@ -493,7 +497,22 @@ export function App() {
         wsHydratedRef.current = true;
         setSnapshot(snap);
       },
-      (connected) => setWsConnected(connected),
+      (connected) => {
+        const wasConnected = prevWsConnectedRef.current;
+        prevWsConnectedRef.current = connected;
+        setWsConnected(connected);
+        if (connected) {
+          const isReconnect = hasConnectedOnceRef.current && !wasConnected;
+          if (!hasConnectedOnceRef.current) {
+            hasConnectedOnceRef.current = true;
+            setHasConnectedOnce(true);
+          }
+          if (isReconnect) {
+            void refreshRealms();
+            void refreshRealm(activeRealmIdRef.current, walletAddrRef.current);
+          }
+        }
+      },
       (list) => setRealms(list),
       activeRealmIdRef.current,
       walletAddrRef.current,
@@ -845,7 +864,9 @@ export function App() {
         | 'claim_stronghold'
         | 'commit_garrison'
         | 'launch_stealth_march'
-        | 'upgrade_structure';
+        | 'upgrade_structure'
+        | 'harvest_tile'
+        | 'submit_drand_pulse';
       address: string;
       args: Record<string, unknown>;
       label: string;
@@ -853,7 +874,7 @@ export function App() {
       try {
         pushToast('info', `Anchoring ${params.label} on Stellar Testnet…`);
         const built = await realmApi.testnetBuildTx({
-          action: params.action,
+          action: params.action as Parameters<typeof realmApi.testnetBuildTx>[0]['action'],
           address: params.address,
           args: params.args,
         });
@@ -884,6 +905,54 @@ export function App() {
     },
     [pushToast, refreshTestnetBalance],
   );
+
+  const handleAnchorOnChainSimple = useCallback(
+    async (
+      action: 'harvest_tile' | 'submit_drand_pulse',
+      args: Record<string, unknown>,
+      label: string,
+      addressOverride?: string,
+    ): Promise<boolean> => {
+      const targetAddress = addressOverride || walletAddrRef.current;
+      if (!targetAddress) {
+        pushToast('info', 'Connect a wallet or click Play first!');
+        return false;
+      }
+      return anchorActionOnTestnet({
+        action,
+        address: targetAddress,
+        args,
+        label,
+      });
+    },
+    [anchorActionOnTestnet, pushToast],
+  );
+
+  const handleAnchorDrandPulse = useCallback(async () => {
+    const pulse = snapshotRef.current?.latestDrand;
+    if (!pulse) {
+      pushToast('info', 'No drand pulse loaded yet.');
+      return;
+    }
+    if (!walletAddrRef.current) {
+      pushToast('info', 'Connect a wallet or click Play first!');
+      return;
+    }
+    if (!testnetXlmBalance || Number(testnetXlmBalance) <= 0) {
+      pushToast('info', 'Fund your Testnet wallet first to anchor a drand pulse on-chain.');
+      return;
+    }
+    setAnchoringDrand(true);
+    try {
+      await handleAnchorOnChainSimple(
+        'submit_drand_pulse',
+        { round: pulse.round, signatureHex: pulse.signature },
+        `drand #${pulse.round}`,
+      );
+    } finally {
+      setAnchoringDrand(false);
+    }
+  }, [handleAnchorOnChainSimple, pushToast, testnetXlmBalance]);
 
   const handleAnchorProofOnChain = useCallback(
     async (
@@ -1148,6 +1217,15 @@ export function App() {
       else await refreshRealm();
       sound.play('loot');
       pushToast('success', `Harvested SEP-41 RealmGold from (${q},${r})!`);
+
+      if (onChainMode && testnetXlmBalance && Number(testnetXlmBalance) > 0) {
+        void handleAnchorOnChainSimple(
+          'harvest_tile',
+          { realmId: activeRealmIdRef.current, q, r },
+          `Harvest (${q},${r})`,
+          activeWallet.address,
+        );
+      }
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Harvest failed');
@@ -2058,6 +2136,7 @@ export function App() {
       <HeaderHUD
         snapshot={snapshot}
         wsConnected={wsConnected}
+        hasConnectedOnce={hasConnectedOnce}
         wallet={wallet}
         sfxMuted={sfxMuted}
         onToggleMute={handleToggleMute}
@@ -2088,6 +2167,8 @@ export function App() {
         fundingTestnet={fundingTestnet}
         onFundTestnet={() => void handleFundTestnet()}
         onRefreshTestnetBalance={() => void refreshTestnetBalance()}
+        onAnchorDrandPulse={() => void handleAnchorDrandPulse()}
+        anchoringDrand={anchoringDrand}
         selectedCoord={selectedCoord}
         onEquipRelic={handleEquipRelic}
         onFocusTile={handleFocusTile}

@@ -73,6 +73,7 @@ type ExtendedSnapshotForContracts = RealmSnapshot & {
 interface HeaderHUDProps {
   snapshot: RealmSnapshot | null;
   wsConnected: boolean;
+  hasConnectedOnce?: boolean;
   wallet: WalletIdentity | null;
   sfxMuted: boolean;
   onToggleMute: () => void;
@@ -101,6 +102,8 @@ interface HeaderHUDProps {
   fundingTestnet: boolean;
   onFundTestnet: () => void;
   onRefreshTestnetBalance: () => void;
+  onAnchorDrandPulse?: () => void;
+  anchoringDrand?: boolean;
   selectedCoord?: { q: number; r: number } | null;
   onEquipRelic?: (q: number, r: number, tokenId: number) => Promise<void>;
   onFocusTile?: (q: number, r: number) => void;
@@ -124,6 +127,7 @@ function compactShardLabel(name: string, realmId: number): string {
 export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   snapshot,
   wsConnected,
+  hasConnectedOnce = false,
   wallet,
   sfxMuted,
   onToggleMute,
@@ -151,6 +155,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   fundingTestnet,
   onFundTestnet,
   onRefreshTestnetBalance,
+  onAnchorDrandPulse,
+  anchoringDrand = false,
   selectedCoord = null,
   onEquipRelic,
   onFocusTile,
@@ -160,6 +166,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   const [showWalletPop, setShowWalletPop] = useState(false);
   const [showShardPop, setShowShardPop] = useState(false);
   const [showRelicVault, setShowRelicVault] = useState(false);
+  const [showDrandPop, setShowDrandPop] = useState(false);
   const [showUpkeepHover, setShowUpkeepHover] = useState(false);
   const [showUpkeepPinned, setShowUpkeepPinned] = useState(false);
   const [spawnHighStakes, setSpawnHighStakes] = useState(false);
@@ -179,10 +186,11 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   const shardPopRef = useRef<HTMLDivElement | null>(null);
   const walletPopRef = useRef<HTMLDivElement | null>(null);
   const relicVaultRef = useRef<HTMLDivElement | null>(null);
+  const drandPopRef = useRef<HTMLDivElement | null>(null);
   const upkeepRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!showShardPop && !showWalletPop && !showRelicVault && !showUpkeepPinned) return;
+    if (!showShardPop && !showWalletPop && !showRelicVault && !showDrandPop && !showUpkeepPinned) return;
     const onDocDown = (e: MouseEvent) => {
       if (shardPopRef.current && !shardPopRef.current.contains(e.target as Node)) {
         setShowShardPop(false);
@@ -193,6 +201,9 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
       if (relicVaultRef.current && !relicVaultRef.current.contains(e.target as Node)) {
         setShowRelicVault(false);
       }
+      if (drandPopRef.current && !drandPopRef.current.contains(e.target as Node)) {
+        setShowDrandPop(false);
+      }
       if (upkeepRef.current && !upkeepRef.current.contains(e.target as Node)) {
         setShowUpkeepPinned(false);
       }
@@ -202,6 +213,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
         setShowShardPop(false);
         setShowWalletPop(false);
         setShowRelicVault(false);
+        setShowDrandPop(false);
         setShowUpkeepPinned(false);
       }
     };
@@ -211,7 +223,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
       window.removeEventListener('mousedown', onDocDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [showShardPop, showWalletPop, showRelicVault, showUpkeepPinned]);
+  }, [showShardPop, showWalletPop, showRelicVault, showDrandPop, showUpkeepPinned]);
 
   // Reset secret reveal whenever popover closes or wallet changes
   useEffect(() => {
@@ -379,6 +391,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             onClick={() => {
               setShowShardPop((v) => !v);
               setShowWalletPop(false);
+              setShowRelicVault(false);
+              setShowDrandPop(false);
             }}
             title={activeSummary ? `${activeSummary.name} (${activeSummary.gridSize}×${activeSummary.gridSize})` : 'Switch Continent Shard'}
           >
@@ -562,6 +576,31 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             </div>
           )}
         </div>
+
+        {hasConnectedOnce && !wsConnected && (
+          <div
+            role="status"
+            aria-live="polite"
+            title="WebSocket disconnected — attempting automatic reconnect and state re-sync…"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 5,
+              padding: '3px 8px',
+              borderRadius: 99,
+              background: 'rgba(180, 83, 9, 0.28)',
+              border: '1px solid rgba(251, 191, 36, 0.65)',
+              color: '#fde68a',
+              fontSize: 10.5,
+              fontWeight: 700,
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+            }}
+          >
+            <RefreshCw size={11} className="spin-slow" color="#fbbf24" />
+            <span>Reconnecting…</span>
+          </div>
+        )}
       </div>
 
       {/* Center Unified Resource & World Pulse Pills (3 Crisp Pills!) */}
@@ -656,6 +695,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 setShowRelicVault((v) => !v);
                 setShowShardPop(false);
                 setShowWalletPop(false);
+                setShowDrandPop(false);
               }}
               title="Open Relic Vault & Loadout Popover"
               aria-expanded={showRelicVault}
@@ -816,32 +856,159 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           )}
         </div>
 
-        {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name) */}
-        <div
-          className={`stat-pill ${snapshot?.activeCataclysm ? 'cataclysm-pill' : ''}`}
-          title={
-            snapshot
-              ? `drand #${snapshot.latestDrand.round} (${snapshot.latestDrand.source})${snapshot.activeCataclysm ? ` — ${snapshot.activeCataclysm.name}: ${snapshot.activeCataclysm.desc}` : ''}`
-              : 'drand randomness beacon'
-          }
-        >
-          <Radio size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
-          <span className="mono" style={{ fontSize: 11, color: '#7dd3fc', flexShrink: 0 }}>
-            #{snapshot?.latestDrand.round ?? '—'}
-          </span>
-          {snapshot?.activeCataclysm && (
-            <>
-              <span className="pill-sep">·</span>
-              <img
-                src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
-                alt={snapshot.activeCataclysm.name}
-                className="pixel-art"
-                style={{ width: 16, height: 16, flexShrink: 0, filter: 'drop-shadow(0 1px 0 #0e0a20)' }}
-              />
-              <span className="cataclysm-label" style={{ color: '#fbcfe8', fontSize: 11 }}>
-                {CATACLYSM_SHORT[snapshot.activeCataclysm.kind]}
-              </span>
-            </>
+        {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name + clickable popover) */}
+        <div ref={drandPopRef} style={{ position: 'relative' }}>
+          <button
+            type="button"
+            className={`stat-pill ${snapshot?.activeCataclysm ? 'cataclysm-pill' : ''}`}
+            style={{ cursor: 'pointer', border: showDrandPop ? '1.5px solid #38bdf8' : undefined }}
+            onClick={() => {
+              setShowDrandPop((v) => !v);
+              setShowShardPop(false);
+              setShowWalletPop(false);
+              setShowRelicVault(false);
+            }}
+            aria-expanded={showDrandPop}
+            title={
+              snapshot
+                ? `drand #${snapshot.latestDrand.round} (${snapshot.latestDrand.source}) — click for beacon details & on-chain anchor`
+                : 'drand randomness beacon'
+            }
+          >
+            <Radio size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
+            <span className="mono" style={{ fontSize: 11, color: '#7dd3fc', flexShrink: 0 }}>
+              #{snapshot?.latestDrand.round ?? '—'}
+            </span>
+            {snapshot?.activeCataclysm && (
+              <>
+                <span className="pill-sep">·</span>
+                <img
+                  src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
+                  alt={snapshot.activeCataclysm.name}
+                  className="pixel-art"
+                  style={{ width: 16, height: 16, flexShrink: 0, filter: 'drop-shadow(0 1px 0 #0e0a20)' }}
+                />
+                <span className="cataclysm-label" style={{ color: '#fbcfe8', fontSize: 11 }}>
+                  {CATACLYSM_SHORT[snapshot.activeCataclysm.kind]}
+                </span>
+              </>
+            )}
+          </button>
+
+          {showDrandPop && (
+            <div
+              className="game-panel"
+              role="dialog"
+              aria-label="drand Randomness Beacon"
+              style={{
+                position: 'absolute',
+                right: 0,
+                top: 'calc(100% + 8px)',
+                width: 268,
+                padding: 11,
+                zIndex: 60,
+                whiteSpace: 'normal',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: '#7dd3fc', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <Radio size={13} color="#38bdf8" />
+                  <span>drand BLS12-381 Beacon</span>
+                </span>
+                <span className="badge mono" style={{ fontSize: 9, padding: '1px 5px', background: '#0c4a6e', color: '#bae6fd' }}>
+                  {snapshot?.latestDrand.source === 'drand-quicknet' ? 'Quicknet' : 'Local BLS'}
+                </span>
+              </div>
+
+              {snapshot ? (
+                <>
+                  <div
+                    className="game-card mono"
+                    style={{
+                      padding: '6px 8px',
+                      fontSize: 10,
+                      color: '#cbd5e1',
+                      background: 'rgba(10,7,24,0.72)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 3,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span style={{ color: '#94a3b8' }}>Round</span>
+                      <span style={{ color: '#7dd3fc', fontWeight: 700 }}>#{snapshot.latestDrand.round}</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8 }}>
+                      <span style={{ color: '#94a3b8' }}>Signature</span>
+                      <span style={{ color: '#e2e8f0' }}>
+                        {snapshot.latestDrand.signature
+                          ? `${snapshot.latestDrand.signature.slice(0, 10)}…${snapshot.latestDrand.signature.slice(-6)}`
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {snapshot.activeCataclysm && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '5px 7px',
+                        borderRadius: 8,
+                        background: 'rgba(157, 23, 77, 0.22)',
+                        border: '1px solid rgba(244, 114, 182, 0.45)',
+                        fontSize: 10.5,
+                        color: '#fbcfe8',
+                      }}
+                    >
+                      <img
+                        src={CATACLYSM_ICONS[snapshot.activeCataclysm.kind]}
+                        alt={snapshot.activeCataclysm.name}
+                        className="pixel-art"
+                        style={{ width: 18, height: 18, flexShrink: 0 }}
+                      />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 700, color: '#fef08a' }}>{snapshot.activeCataclysm.name}</div>
+                        <div style={{ fontSize: 9.5, color: '#e2e8f0', lineHeight: 1.25 }}>
+                          {snapshot.activeCataclysm.desc}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {onChainMode && onAnchorDrandPulse && (
+                    testnetXlmBalance !== null && Number(testnetXlmBalance) > 0 ? (
+                      <button
+                        type="button"
+                        className="btn-chunky btn-sky btn-sm"
+                        style={{ width: '100%', fontSize: 11, padding: '6px 9px' }}
+                        disabled={anchoringDrand || busy}
+                        onClick={() => {
+                          onAnchorDrandPulse();
+                        }}
+                      >
+                        {anchoringDrand ? (
+                          <RefreshCw size={12} className="spin-slow" />
+                        ) : (
+                          <ShieldCheck size={12} />
+                        )}
+                        {anchoringDrand ? 'Anchoring Pulse…' : 'Anchor drand Pulse'}
+                      </button>
+                    ) : (
+                      <div style={{ fontSize: 9.5, color: '#fde68a', textAlign: 'center' }}>
+                        Fund your Testnet wallet to anchor drand pulses on rift_oracle.
+                      </div>
+                    )
+                  )}
+                </>
+              ) : (
+                <div style={{ fontSize: 10.5, color: '#94a3b8' }}>Waiting for live beacon pulse…</div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -920,6 +1087,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 setShowWalletPop(opening);
                 setShowShardPop(false);
                 setShowRelicVault(false);
+                setShowDrandPop(false);
                 if (opening) onRefreshTestnetBalance();
               }}
               style={{ borderColor: onChainMode ? '#22d3ee' : wallet.color }}

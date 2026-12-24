@@ -1,9 +1,9 @@
 import type { Request, Response, NextFunction } from 'express';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 
-const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
+export const MAX_CLOCK_SKEW_MS = 120_000;
 const MAX_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_SEEN_SIGNATURES = 25_000;
+export const MAX_NONCE_CACHE = 50_000;
 
 export const EXEMPT_ACTION_ROUTES = new Set<string>([
   'testnet-balance',
@@ -26,26 +26,53 @@ export function isValidStellarAddress(address: unknown): address is string {
   return typeof address === 'string' && StrKey.isValidEd25519PublicKey(address);
 }
 
+/**
+ * Strips ASCII control characters, Unicode bidirectional override characters,
+ * and angle brackets (`<`, `>`), collapses whitespace, and caps length.
+ */
+export function sanitizeDisplayText(raw: unknown, maxLen: number, fallback: string): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = raw
+    .replace(/\s+/g, ' ')
+    .replace(/[\x00-\x1F\x7F]/g, '')
+    .replace(/[\u202A-\u202E\u2066-\u2069\u200E-\u200F]/g, '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  const limit = Math.max(0, Math.floor(maxLen));
+  const sliced = cleaned.slice(0, limit).trim();
+  return sliced || fallback;
+}
+
 function pruneCaches(now = Date.now()): void {
+  // Entries are inserted monotonically by `now`, so stop at the first fresh entry.
   for (const [key, recordedAt] of seenSignatures) {
     if (now - recordedAt > MAX_CLOCK_SKEW_MS) {
       seenSignatures.delete(key);
+    } else {
+      break;
     }
   }
-  if (seenSignatures.size > MAX_SEEN_SIGNATURES) {
-    const excess = seenSignatures.size - MAX_SEEN_SIGNATURES;
-    let removed = 0;
-    for (const key of seenSignatures.keys()) {
-      seenSignatures.delete(key);
-      removed += 1;
-      if (removed >= excess) break;
-    }
+  while (seenSignatures.size > MAX_NONCE_CACHE) {
+    const oldestKey = seenSignatures.keys().next().value;
+    if (oldestKey === undefined) break;
+    seenSignatures.delete(oldestKey);
   }
   for (const [addr, session] of delegatedSessions) {
     if (session.expiresAt <= now) {
       delegatedSessions.delete(addr);
     }
   }
+}
+
+function recordNonce(replayKey: string, now: number): void {
+  while (seenSignatures.size >= MAX_NONCE_CACHE) {
+    const oldestKey = seenSignatures.keys().next().value;
+    if (oldestKey === undefined) break;
+    seenSignatures.delete(oldestKey);
+  }
+  seenSignatures.set(replayKey, now);
 }
 
 export function registerSessionKey(params: {
@@ -115,7 +142,8 @@ export type VerifySignedActionResult =
 
 /**
  * Verifies an Ed25519 Stellar signed action over `${timestamp}:${JSON.stringify(body ?? {})}`.
- * Supports optional session key delegation and enforces a 5-minute replay protection cache.
+ * Supports optional session key delegation and enforces a ±120s timestamp skew window
+ * with a FIFO-bounded replay protection cache.
  */
 export function verifySignedAction(params: VerifySignedActionParams): VerifySignedActionResult {
   const now = Date.now();
@@ -232,7 +260,7 @@ export function verifySignedAction(params: VerifySignedActionParams): VerifySign
       error: 'Replay detected',
     };
   }
-  seenSignatures.set(replayKey, now);
+  recordNonce(replayKey, now);
 
   return { ok: true, address, signerAddress, delegated };
 }

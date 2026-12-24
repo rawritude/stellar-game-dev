@@ -14,6 +14,8 @@
     "test:contracts": "cargo test --workspace",
     "test:unit": "pnpm --filter @hex-and-dagger/game-core test && pnpm --filter @hex-and-dagger/node exec tsx src/fog.test.ts",
     "test:dark-forest": "pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-dark-forest.mjs",
+    "test:testnet-onchain": "pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-testnet-onchain.mjs",
+    "check": "node scripts/check.mjs",
     "playtest:agents": "pnpm --filter @hex-and-dagger/agent-sdk playtest"
   },
   "packageManager": "pnpm@10.0.0"

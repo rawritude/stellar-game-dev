@@ -1,0 +1,108 @@
+/* ============================================================================
+   HEX & DAGGER — Design Tokens, Theme Resets & Surface Foundations
+   ============================================================================ */
+
+:root {
+  --bg-deep: #15122b;
+  --bg-panel: #221d42;
+  --bg-panel-elevated: #2b2554;
+  --bg-card: #1b1636;
+  --ink-border: #0e0a20;
+  --border-glow: rgba(167, 139, 250, 0.28);
+  --text-main: #fff9f0;
+  --text-muted: #b8b0d8;
+  --text-dim: #8279a8;
+
+  --gold: #fbbf24;
+  --gold-dark: #b45309;
+  --essence: #f472b6;
+  --essence-dark: #be185d;
+  --mint: #2dd4bf;
+  --mint-dark: #0f766e;
+  --lime: #84cc16;
+  --lime-dark: #3f6212;
+  --purple: #c084fc;
+  --purple-dark: #6b21a8;
+  --orange: #fb923c;
+  --orange-dark: #c2410c;
+  --danger: #fb7185;
+  --danger-dark: #be123c;
+  --sky: #38bdf8;
+  --sky-dark: #0369a1;
+
+  --font-display: 'Fredoka', 'Space Grotesk', system-ui, sans-serif;
+  --font-body: 'Space Grotesk', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-deep);
+  color: var(--text-main);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Custom playful scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(14, 10, 32, 0.3);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(167, 139, 250, 0.32);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(192, 132, 252, 0.58);
+}
+
+.sidebar-scroll,
+.relic-vault-popover,
+.wallet-popover,
+.chronicle-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(167, 139, 250, 0.34) transparent;
+}
+
+/* Main App Shell */
+.app-shell {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 40%, #241e4d 0%, #141029 70%, #0d0a1c 100%);
+}
+
+/* Chunky Game Panel Surface */
+.game-panel {
+  background: linear-gradient(180deg, rgba(41, 35, 79, 0.94) 0%, rgba(28, 23, 56, 0.96) 100%);
+  border: 2.5px solid var(--ink-border);
+  box-shadow:
+    0 5px 0 var(--ink-border),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  border-radius: 18px;
+  backdrop-filter: blur(10px);
+}
+
+.game-card {
+  background: rgba(21, 17, 44, 0.78);
+  border: 2px solid rgba(14, 10, 32, 0.95);
+  box-shadow:
+    0 3px 0 rgba(14, 10, 32, 0.9),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+}

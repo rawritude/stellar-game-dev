@@ -103,3 +103,48 @@ export function createRateLimiter(options: RateLimiterOptions): RequestHandler {
     });
   };
 }
+
+export interface SlidingWindowTracker {
+  /** Records one event at `now`; returns true if allowed, false if rate-limited. */
+  allow(now?: number): boolean;
+  /** Returns whole seconds until the next event slot opens (0 if currently allowed). */
+  retryAfterSec(now?: number): number;
+}
+
+/**
+ * Zero-dependency per-connection sliding-window rate limiter (used for WebSocket frames).
+ */
+export function createSlidingWindowTracker(windowMs: number, max: number): SlidingWindowTracker {
+  if (!Number.isFinite(windowMs) || windowMs <= 0) {
+    throw new Error(`Invalid sliding window duration: ${String(windowMs)}`);
+  }
+  if (!Number.isFinite(max) || max <= 0) {
+    throw new Error(`Invalid sliding window max: ${String(max)}`);
+  }
+
+  const timestamps: number[] = [];
+
+  const prune = (now: number): void => {
+    const cutoff = now - windowMs;
+    while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+      timestamps.shift();
+    }
+  };
+
+  return {
+    allow(now = Date.now()): boolean {
+      prune(now);
+      if (timestamps.length >= max) {
+        return false;
+      }
+      timestamps.push(now);
+      return true;
+    },
+    retryAfterSec(now = Date.now()): number {
+      prune(now);
+      if (timestamps.length < max) return 0;
+      const waitMs = Math.max(1, timestamps[0] + windowMs - now);
+      return Math.max(1, Math.ceil(waitMs / 1000));
+    },
+  };
+}

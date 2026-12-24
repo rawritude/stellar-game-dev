@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import type { RealmSummary } from '@hex-and-dagger/game-core';
@@ -23,6 +23,7 @@ import {
   isValidStellarAddress,
   registerSessionKey,
   requireStellarAuth,
+  sanitizeDisplayText,
   verifySignedAction,
 } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
@@ -47,6 +48,7 @@ import {
 } from './persistence.js';
 import {
   createRateLimiter,
+  createSlidingWindowTracker,
   getClientIp,
   getVerifiedAddressOrIpKey,
 } from './rateLimit.js';
@@ -125,12 +127,46 @@ const TESTNET_RATE_LIMITED_ACTIONS = new Set([
   'testnet-mint-relic',
 ]);
 
+const MAX_WS_PER_IP = 40;
+const MAX_WS_MSGS_PER_10S = 60;
+
 const app = express();
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  next();
+});
 app.use(cors({ origin: CORS_ORIGIN }));
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '64kb' }));
+app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+  if (err && typeof err === 'object') {
+    const e = err as { type?: string; status?: number; statusCode?: number };
+    if (e.type === 'entity.too.large' || e.status === 413 || e.statusCode === 413) {
+      res.status(413).json({
+        ok: false,
+        error: 'Request payload too large (max 64kb)',
+      });
+      return;
+    }
+    if (
+      e.type === 'entity.parse.failed' ||
+      (err instanceof SyntaxError && (e.status === 400 || e.statusCode === 400))
+    ) {
+      res.status(400).json({
+        ok: false,
+        error: 'Malformed JSON request body',
+      });
+      return;
+    }
+  }
+  next(err);
+});
 
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+const wsConnectionsByIp = new Map<string, number>();
 
 // ============================================================================
 // Multi-Shard Realm Manager (Elastic Auto-Sharding)
@@ -586,7 +622,16 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
       );
     }
   },
-  register: (engine, body) => engine.register(body as Parameters<WorldEngine['register']>[0]),
+  register: (engine, body) => {
+    const addr = typeof body.address === 'string' ? body.address.trim() : '';
+    const fallback = isValidStellarAddress(addr) ? `Lord-${addr.slice(0, 6)}` : 'Lord';
+    const sanitizedCallsign =
+      body.callsign !== undefined ? sanitizeDisplayText(body.callsign, 28, fallback) : undefined;
+    return engine.register({
+      ...(body as Parameters<WorldEngine['register']>[0]),
+      ...(sanitizedCallsign !== undefined ? { callsign: sanitizedCallsign } : {}),
+    });
+  },
   'claim-stronghold': (engine, body) =>
     engine.claimStronghold(body as Parameters<WorldEngine['claimStronghold']>[0]),
   'upgrade-structure': (engine, body) =>
@@ -614,8 +659,16 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
   'delve-rift': (engine, body) =>
     engine.delveRift(body as Parameters<WorldEngine['delveRift']>[0]),
   'spawn-rift': (engine) => engine.spawnRiftNow(),
-  'create-warband': (engine, body) =>
-    engine.createWarband(body as Parameters<WorldEngine['createWarband']>[0]),
+  'create-warband': (engine, body) => {
+    const sanitizedName = sanitizeDisplayText(body.name, 32, '');
+    if (!sanitizedName) {
+      throw new ActionError('Warband name is required', 400);
+    }
+    return engine.createWarband({
+      ...(body as Parameters<WorldEngine['createWarband']>[0]),
+      name: sanitizedName,
+    });
+  },
   'join-warband': (engine, body) =>
     engine.joinWarband(body as Parameters<WorldEngine['joinWarband']>[0]),
   'sign-treaty': (engine, body) =>
@@ -835,6 +888,13 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
     }
   },
   'arena-demo': (engine, body) => {
+    const summary = engine.getSummary();
+    if (summary.lordCount >= SHARD_SOFT_CAP) {
+      throw new ActionError(
+        `Shard #${engine.realmId} is already at capacity (${summary.lordCount}/${SHARD_SOFT_CAP} lords); cannot start arena demo`,
+        409,
+      );
+    }
     const agentCount =
       typeof body.agentCount === 'number' && Number.isFinite(body.agentCount)
         ? body.agentCount
@@ -963,6 +1023,30 @@ async function getCircuitArtifactBase64(filename: string): Promise<string | null
 // ============================================================================
 
 wss.on('connection', (ws, req) => {
+  const clientIp = req.socket?.remoteAddress || 'unknown';
+  const currentConnections = wsConnectionsByIp.get(clientIp) ?? 0;
+  if (currentConnections >= MAX_WS_PER_IP) {
+    ws.close(1008, 'Too many connections from IP');
+    return;
+  }
+  wsConnectionsByIp.set(clientIp, currentConnections + 1);
+  let ipReleased = false;
+  const releaseIpSlot = () => {
+    if (ipReleased) return;
+    ipReleased = true;
+    const count = wsConnectionsByIp.get(clientIp) ?? 1;
+    if (count <= 1) {
+      wsConnectionsByIp.delete(clientIp);
+    } else {
+      wsConnectionsByIp.set(clientIp, count - 1);
+    }
+  };
+  ws.on('error', () => {
+    releaseIpSlot();
+  });
+
+  const msgLimiter = createSlidingWindowTracker(10_000, MAX_WS_MSGS_PER_10S);
+
   let initialRealmId = 1;
   let initialViewer: string | null = null;
   let initialSparse = false;
@@ -1017,24 +1101,49 @@ wss.on('connection', (ws, req) => {
   }
 
   ws.on('close', () => {
+    releaseIpSlot();
     clientRealms.delete(ws);
     clientViewers.delete(ws);
     clientSparse.delete(ws);
   });
 
   ws.on('message', async (raw) => {
-    let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
     const sendReply = (reply: Record<string, unknown>) => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(reply));
       }
     };
+
+    if (process.env.DISABLE_RATE_LIMIT !== '1' && !msgLimiter.allow()) {
+      sendReply({
+        type: 'error',
+        status: 429,
+        error: 'WebSocket rate limit exceeded',
+        retryAfterSec: msgLimiter.retryAfterSec(),
+      });
+      return;
+    }
+
+    let msg: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(raw.toString());
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        sendReply({
+          type: 'error',
+          status: 400,
+          error: 'Malformed JSON WebSocket frame',
+        });
+        return;
+      }
+      msg = parsed as Record<string, unknown>;
+    } catch {
+      sendReply({
+        type: 'error',
+        status: 400,
+        error: 'Malformed JSON WebSocket frame',
+      });
+      return;
+    }
 
     if (msg?.type === 'subscribe') {
       try {
@@ -1235,9 +1344,10 @@ app.post(
     }
     const id = nextRealmId++;
     const roman = ROMAN_NUMERALS[id - 1] ?? String(id);
-    const rawName = typeof body.name === 'string' ? body.name.trim().slice(0, 48) : '';
-    const name =
-      rawName || (highStakes ? `Shard ${roman}: Crimson Riftlands` : `Shard ${roman}: Frontier Isles`);
+    const defaultName = highStakes
+      ? `Shard ${roman}: Crimson Riftlands`
+      : `Shard ${roman}: Frontier Isles`;
+    const name = sanitizeDisplayText(body.name, 48, defaultName);
 
     const engine = await createAndBootRealm({
       realmId: id,

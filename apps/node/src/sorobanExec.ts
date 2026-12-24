@@ -193,6 +193,21 @@ const initRealmInFlight = new Map<number, Promise<EnsureRealmResult>>();
 const execFileAsync = promisify(execFile);
 const deployerKeypairCache = new Map<string, Keypair | null>();
 const deployerKeypairInFlight = new Map<string, Promise<Keypair | null>>();
+let deployerTxQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Serializes transactions signed by the single server deployer account so concurrent
+ * requests (`testnet-fund`, `mint_relic`, `init_realm_with_size`) never collide on
+ * the deployer's account sequence number (`tx_bad_seq`).
+ */
+function withDeployerLock<T>(task: () => Promise<T>): Promise<T> {
+  const run = deployerTxQueue.then(task, task);
+  deployerTxQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
 
 const ACTION_DEFAULT_CIRCUIT: Partial<Record<TestnetBuildTxParams['action'], CircuitName>> = {
   verify_proof: 'garrison_commit',
@@ -829,38 +844,40 @@ async function maybeMintStarterGold(address: string): Promise<string | undefined
       return undefined;
     }
 
-    const deployerAccount = await rpcServer.getAccount(ctx.deployer);
-    const gold = new Contract(ctx.contracts.realm_gold);
-    const op = gold.call(
-      'mint',
-      new Address(ctx.deployer).toScVal(),
-      new Address(address).toScVal(),
-      nativeToScVal(FAUCET_GOLD_AMOUNT, { type: 'i128' }),
-    );
-    const tx = new TransactionBuilder(deployerAccount, {
-      fee: DEFAULT_BASE_FEE,
-      networkPassphrase: Networks.TESTNET,
-    })
-      .addOperation(op)
-      .setTimeout(60)
-      .build();
+    return await withDeployerLock(async () => {
+      const deployerAccount = await rpcServer.getAccount(ctx.deployer);
+      const gold = new Contract(ctx.contracts.realm_gold);
+      const op = gold.call(
+        'mint',
+        new Address(ctx.deployer).toScVal(),
+        new Address(address).toScVal(),
+        nativeToScVal(FAUCET_GOLD_AMOUNT, { type: 'i128' }),
+      );
+      const tx = new TransactionBuilder(deployerAccount, {
+        fee: DEFAULT_BASE_FEE,
+        networkPassphrase: Networks.TESTNET,
+      })
+        .addOperation(op)
+        .setTimeout(60)
+        .build();
 
-    const sim = await rpcServer.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim) || !rpc.Api.isSimulationSuccess(sim)) {
-      const detail = rpc.Api.isSimulationError(sim)
-        ? formatSorobanError(sim.error, 'realm_gold')
-        : 'unexpected simulation response';
-      console.warn(`[sorobanExec] Starter GLD mint simulation failed for ${address}: ${detail}`);
-      return undefined;
-    }
+      const sim = await rpcServer.simulateTransaction(tx);
+      if (rpc.Api.isSimulationError(sim) || !rpc.Api.isSimulationSuccess(sim)) {
+        const detail = rpc.Api.isSimulationError(sim)
+          ? formatSorobanError(sim.error, 'realm_gold')
+          : 'unexpected simulation response';
+        console.warn(`[sorobanExec] Starter GLD mint simulation failed for ${address}: ${detail}`);
+        return undefined;
+      }
 
-    const prepared = rpc.assembleTransaction(tx, sim).build();
-    prepared.sign(deployerKp);
-    const res = await submitSignedTestnetXdr(prepared.toXDR(), {
-      action: 'realm_gold::mint',
-      contractId: ctx.contracts.realm_gold,
+      const prepared = rpc.assembleTransaction(tx, sim).build();
+      prepared.sign(deployerKp);
+      const res = await submitSignedTestnetXdr(prepared.toXDR(), {
+        action: 'realm_gold::mint',
+        contractId: ctx.contracts.realm_gold,
+      });
+      return res.txHash;
     });
-    return res.txHash;
   } catch (err) {
     // Graceful degradation: Friendbot XLM funding still succeeds without GLD faucet
     const msg = err instanceof Error ? err.message : String(err);
@@ -1036,60 +1053,62 @@ export async function ensureOnChainRealmInitialized(
       );
     }
 
-    const deployerAccount = await rpcServer.getAccount(ctx.deployer);
-    const seed32 = crypto
-      .createHash('sha256')
-      .update(`hex-and-dagger:realm:${rid}`)
-      .digest();
-    const core = new Contract(ctx.contracts.realm_core);
-    const op = core.call(
-      'init_realm_with_size',
-      new Address(ctx.deployer).toScVal(),
-      xdr.ScVal.scvU32(rid),
-      xdr.ScVal.scvU32(DEFAULT_REALM_SPEED_BPS),
-      xdr.ScVal.scvBytes(seed32),
-      xdr.ScVal.scvU32(desiredGridSize),
-    );
-    const tx = new TransactionBuilder(deployerAccount, {
-      fee: DEFAULT_BASE_FEE,
-      networkPassphrase: Networks.TESTNET,
-    })
-      .addOperation(op)
-      .setTimeout(60)
-      .build();
+    return await withDeployerLock(async () => {
+      const deployerAccount = await rpcServer.getAccount(ctx.deployer);
+      const seed32 = crypto
+        .createHash('sha256')
+        .update(`hex-and-dagger:realm:${rid}`)
+        .digest();
+      const core = new Contract(ctx.contracts.realm_core);
+      const op = core.call(
+        'init_realm_with_size',
+        new Address(ctx.deployer).toScVal(),
+        xdr.ScVal.scvU32(rid),
+        xdr.ScVal.scvU32(DEFAULT_REALM_SPEED_BPS),
+        xdr.ScVal.scvBytes(seed32),
+        xdr.ScVal.scvU32(desiredGridSize),
+      );
+      const tx = new TransactionBuilder(deployerAccount, {
+        fee: DEFAULT_BASE_FEE,
+        networkPassphrase: Networks.TESTNET,
+      })
+        .addOperation(op)
+        .setTimeout(60)
+        .build();
 
-    const sim = await rpcServer.simulateTransaction(tx);
-    if (rpc.Api.isSimulationError(sim)) {
-      if (/Error\(Contract,\s*#3\)|RealmAlreadyExists/i.test(sim.error)) {
-        initializedRealms.add(rid);
-        return { ok: true, realmId: rid, alreadyInitialized: true };
+      const sim = await rpcServer.simulateTransaction(tx);
+      if (rpc.Api.isSimulationError(sim)) {
+        if (/Error\(Contract,\s*#3\)|RealmAlreadyExists/i.test(sim.error)) {
+          initializedRealms.add(rid);
+          return { ok: true, realmId: rid, alreadyInitialized: true };
+        }
+        throw new Error(
+          `realm_core::init_realm_with_size(${rid}, ${desiredGridSize}) simulation failed: ${formatSorobanError(sim.error, 'realm_core')}`,
+        );
       }
-      throw new Error(
-        `realm_core::init_realm_with_size(${rid}, ${desiredGridSize}) simulation failed: ${formatSorobanError(sim.error, 'realm_core')}`,
-      );
-    }
-    if (!rpc.Api.isSimulationSuccess(sim)) {
-      throw new Error(
-        `realm_core::init_realm_with_size(${rid}, ${desiredGridSize}) returned an unexpected simulation response`,
-      );
-    }
+      if (!rpc.Api.isSimulationSuccess(sim)) {
+        throw new Error(
+          `realm_core::init_realm_with_size(${rid}, ${desiredGridSize}) returned an unexpected simulation response`,
+        );
+      }
 
-    const prepared = rpc.assembleTransaction(tx, sim).build();
-    prepared.sign(deployerKp);
-    const submitRes = await submitSignedTestnetXdr(prepared.toXDR(), {
-      action: 'init_realm_with_size',
-      contractId: ctx.contracts.realm_core,
+      const prepared = rpc.assembleTransaction(tx, sim).build();
+      prepared.sign(deployerKp);
+      const submitRes = await submitSignedTestnetXdr(prepared.toXDR(), {
+        action: 'init_realm_with_size',
+        contractId: ctx.contracts.realm_core,
+      });
+      initializedRealms.add(rid);
+      realmGridSizeCache.set(rid, desiredGridSize);
+      return {
+        ok: true,
+        realmId: rid,
+        alreadyInitialized: false,
+        txHash: submitRes.txHash,
+        ledger: submitRes.ledger,
+        explorerUrl: submitRes.explorerUrl,
+      };
     });
-    initializedRealms.add(rid);
-    realmGridSizeCache.set(rid, desiredGridSize);
-    return {
-      ok: true,
-      realmId: rid,
-      alreadyInitialized: false,
-      txHash: submitRes.txHash,
-      ledger: submitRes.ledger,
-      explorerUrl: submitRes.explorerUrl,
-    };
   })();
 
   initRealmInFlight.set(rid, run);
@@ -1211,41 +1230,43 @@ export async function mintTestnetRelicNft(
       : ((0x8000_0000 | (crypto.randomBytes(4).readUInt32BE(0) & 0x7fff_ffff)) >>> 0);
 
   const rpcServer = getRpcServer(ctx.rpcUrl);
-  const deployerAccount = await rpcServer.getAccount(ctx.deployer);
-  const assets = new Contract(ctx.contracts.realm_assets);
-  const op = assets.call(
-    'mint_relic',
-    new Address(ctx.deployer).toScVal(),
-    new Address(recipient).toScVal(),
-    xdr.ScVal.scvU32(tokenId),
-    xdr.ScVal.scvU32(relicKindId),
-    xdr.ScVal.scvU32(powerBonus),
-    xdr.ScVal.scvU32(rarity),
-  );
-
-  const tx = new TransactionBuilder(deployerAccount, {
-    fee: DEFAULT_BASE_FEE,
-    networkPassphrase: Networks.TESTNET,
-  })
-    .addOperation(op)
-    .setTimeout(60)
-    .build();
-
-  const sim = await rpcServer.simulateTransaction(tx);
-  if (rpc.Api.isSimulationError(sim)) {
-    throw new Error(
-      `realm_assets::mint_relic simulation failed: ${formatSorobanError(sim.error, 'realm_assets')}`,
+  const submitRes = await withDeployerLock(async () => {
+    const deployerAccount = await rpcServer.getAccount(ctx.deployer);
+    const assets = new Contract(ctx.contracts.realm_assets);
+    const op = assets.call(
+      'mint_relic',
+      new Address(ctx.deployer).toScVal(),
+      new Address(recipient).toScVal(),
+      xdr.ScVal.scvU32(tokenId),
+      xdr.ScVal.scvU32(relicKindId),
+      xdr.ScVal.scvU32(powerBonus),
+      xdr.ScVal.scvU32(rarity),
     );
-  }
-  if (!rpc.Api.isSimulationSuccess(sim)) {
-    throw new Error('realm_assets::mint_relic returned an unexpected simulation response');
-  }
 
-  const prepared = rpc.assembleTransaction(tx, sim).build();
-  prepared.sign(deployerKp);
-  const submitRes = await submitSignedTestnetXdr(prepared.toXDR(), {
-    action: 'mint_relic',
-    contractId: ctx.contracts.realm_assets,
+    const tx = new TransactionBuilder(deployerAccount, {
+      fee: DEFAULT_BASE_FEE,
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(op)
+      .setTimeout(60)
+      .build();
+
+    const sim = await rpcServer.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) {
+      throw new Error(
+        `realm_assets::mint_relic simulation failed: ${formatSorobanError(sim.error, 'realm_assets')}`,
+      );
+    }
+    if (!rpc.Api.isSimulationSuccess(sim)) {
+      throw new Error('realm_assets::mint_relic returned an unexpected simulation response');
+    }
+
+    const prepared = rpc.assembleTransaction(tx, sim).build();
+    prepared.sign(deployerKp);
+    return submitSignedTestnetXdr(prepared.toXDR(), {
+      action: 'mint_relic',
+      contractId: ctx.contracts.realm_assets,
+    });
   });
 
   return {

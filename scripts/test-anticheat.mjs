@@ -2,7 +2,7 @@
 /**
  * HEX & DAGGER — Automated Red-Team Anti-Cheat & Playability Exploit Suite
  *
- * Runs 11 real exploit attempts & playability checks against a live World Node:
+ * Runs 15 real exploit attempts & playability checks against a live World Node:
  *   1. HTTP Address Spoofing (unsigned request acting as victim) -> 401
  *   2. WebSocket Address Spoofing (unsigned WS action acting as victim) -> 401
  *   3. Forged Ed25519 Signature & Exact Signature Replay -> 401 / 401
@@ -14,6 +14,10 @@
  *   9. Phantom Units Garrison Commit Cheat (maxTotalUnits > reserveUnits) -> 400
  *  10. Unauthorized On-Chain Relic NFT Minting (testnet-mint-relic) -> 400/403
  *  11. Anti-Soft-Lock Playability (Eliminated Player Rebirth Relief) -> 200
+ *  12. Oversized HTTP JSON Body (>64kb) -> 413
+ *  13. Expired & Future-Skewed Timestamp Ed25519 Signature (±10 min / ±3 min) -> 401
+ *  14. Control-Char / Bidi-Override / HTML-Tag Callsign & Warband Sanitization -> 200 / 400
+ *  15. WebSocket Malformed Frame & Rate-Limit Backpressure -> 400 / 429
  *
  * Usage:
  *   pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-anticheat.mjs
@@ -695,6 +699,202 @@ async function runSuite() {
       'Expected poorLord to own the newly claimed Stronghold tile',
     );
     return `0 tiles + ${poorGoldNow}g (< ${bondCost}g bond) -> claimed (${rebirthTile.q},${rebirthTile.r}) HTTP 200`;
+  });
+
+  // 12. Oversized HTTP JSON Body (>64kb) -> blocked with HTTP 413
+  await check(12, 'Oversized HTTP JSON Body (>64kb)', async () => {
+    const oversizedBody = JSON.stringify({
+      realmId: REALM_ID,
+      address: attacker.address,
+      padding: 'A'.repeat(70 * 1024),
+    });
+    const res = await rawPost('harvest-all', oversizedBody, {
+      'Content-Type': 'application/json',
+    });
+    assert.equal(
+      res.status,
+      413,
+      `Expected HTTP 413 for >64kb JSON payload, got ${res.status}: ${JSON.stringify(res.data)}`,
+    );
+    assert.equal(
+      res.res.headers.get('x-content-type-options'),
+      'nosniff',
+      'Expected X-Content-Type-Options: nosniff header',
+    );
+    assert.equal(
+      res.res.headers.get('x-frame-options'),
+      'SAMEORIGIN',
+      'Expected X-Frame-Options: SAMEORIGIN header',
+    );
+    return `blocked HTTP ${res.status} (${oversizedBody.length} bytes, security headers ok)`;
+  });
+
+  // 13. Expired & Future-Skewed Timestamp Ed25519 Signature (±10 min / ±3 min) -> 401
+  await check(13, 'Expired & Future-Skewed Timestamp Ed25519 Signature (±10 min)', async () => {
+    const now = Date.now();
+    const expired = await signedPost(attacker, 'harvest-all', {}, {
+      timestamp: String(now - 10 * 60 * 1000),
+    });
+    assert.equal(
+      expired.status,
+      401,
+      `Expected HTTP 401 for -10 min expired signature, got ${expired.status}: ${JSON.stringify(expired.data)}`,
+    );
+
+    const future = await signedPost(attacker, 'harvest-all', {}, {
+      timestamp: String(now + 10 * 60 * 1000),
+    });
+    assert.equal(
+      future.status,
+      401,
+      `Expected HTTP 401 for +10 min future-skewed signature, got ${future.status}: ${JSON.stringify(future.data)}`,
+    );
+
+    const borderline = await signedPost(attacker, 'harvest-all', {}, {
+      timestamp: String(now - 3 * 60 * 1000),
+    });
+    assert.equal(
+      borderline.status,
+      401,
+      `Expected HTTP 401 for -3 min skewed signature (outside ±120s), got ${borderline.status}: ${JSON.stringify(borderline.data)}`,
+    );
+    return `past-10m=${expired.status}, future+10m=${future.status}, past-3m=${borderline.status}`;
+  });
+
+  // 14. Control-Char / Bidi-Override / HTML-Tag Callsign & Warband Sanitization -> 200 / 400
+  await check(14, 'Control-Char / Bidi-Override / HTML-Tag Callsign & Warband Sanitization', async () => {
+    const dirtyLord = makeWallet('RedTeam-Sanitize');
+    const reg = await signedPost(dirtyLord, 'register', {
+      callsign: '<script>Sir\u202EBad\x00Name</script>',
+      isAgent: true,
+    });
+    assert.equal(reg.status, 200, `register(dirtyLord) failed (${reg.status}): ${reg.data.error}`);
+    const callsign = String(reg.data.lord?.callsign ?? '');
+    assert.ok(callsign.length > 0, 'Expected non-empty sanitized callsign');
+    assert.ok(
+      !/[<>]|\u202E|\x00|<script>|<\/script>/i.test(callsign),
+      `Callsign retained unsafe characters: ${JSON.stringify(callsign)}`,
+    );
+
+    const emptyWb = await signedPost(dirtyLord, 'create-warband', {
+      name: '\x00\u202E<>   ',
+    });
+    assert.equal(
+      emptyWb.status,
+      400,
+      `Expected HTTP 400 for warband name containing only stripped chars, got ${emptyWb.status}`,
+    );
+
+    const wb = await signedPost(dirtyLord, 'create-warband', {
+      name: '  <img\x00src=x>\u202EOrder   of\tHex  ',
+    });
+    assert.equal(wb.status, 200, `create-warband failed (${wb.status}): ${wb.data.error}`);
+    const wbName = String(wb.data.warband?.name ?? '');
+    assert.ok(wbName.length > 0, 'Expected non-empty sanitized warband name');
+    assert.ok(
+      !/[<>]|\u202E|\x00|  /.test(wbName),
+      `Warband name retained unsafe chars or uncollapsed whitespace: ${JSON.stringify(wbName)}`,
+    );
+
+    return `callsign="${callsign}", warband="${wbName}", stripped-only=${emptyWb.status}`;
+  });
+
+  // 15. WebSocket Malformed Frame & Rate-Limit Backpressure -> 400 / 429
+  await check(15, 'WebSocket Malformed Frame & Rate-Limit Backpressure', async () => {
+    const result = await new Promise((resolve, reject) => {
+      const spamWs = new WebSocket(WS_URL);
+      const healthyWs = new WebSocket(WS_URL);
+      let saw400 = false;
+      let saw429 = false;
+      let count429 = 0;
+      let healthySnapshot = false;
+      let burstSent = false;
+      let settled = false;
+
+      const finish = (err, summary) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          spamWs.close();
+        } catch {
+          // ignore close errors
+        }
+        try {
+          healthyWs.close();
+        } catch {
+          // ignore close errors
+        }
+        if (err) reject(err);
+        else resolve(summary);
+      };
+
+      const maybeDone = () => {
+        if (saw400 && saw429 && healthySnapshot) {
+          finish(null, { saw400, saw429, count429, healthySnapshot });
+        }
+      };
+
+      const timer = setTimeout(() => {
+        finish(
+          new Error(
+            `WS backpressure check timed out (saw400=${saw400}, saw429=${saw429}, healthySnapshot=${healthySnapshot})`,
+          ),
+        );
+      }, 6000);
+
+      spamWs.on('error', (err) => finish(err));
+      healthyWs.on('error', (err) => finish(err));
+
+      spamWs.on('message', (raw) => {
+        let parsed;
+        try {
+          parsed = JSON.parse(raw.toString());
+        } catch {
+          return;
+        }
+        if (parsed?.type === 'error' && parsed?.status === 400) {
+          saw400 = true;
+        }
+        if (parsed?.type === 'error' && parsed?.status === 429) {
+          saw429 = true;
+          count429 += 1;
+        }
+        maybeDone();
+      });
+
+      healthyWs.on('message', (raw) => {
+        let parsed;
+        try {
+          parsed = JSON.parse(raw.toString());
+        } catch {
+          return;
+        }
+        if (parsed?.type === 'snapshot' && parsed?.realmId === REALM_ID) {
+          healthySnapshot = true;
+        }
+        maybeDone();
+      });
+
+      const startIfBothOpen = () => {
+        if (burstSent) return;
+        if (spamWs.readyState !== WebSocket.OPEN || healthyWs.readyState !== WebSocket.OPEN) return;
+        burstSent = true;
+        spamWs.send('{not-valid-json');
+        for (let i = 0; i < 75; i++) {
+          spamWs.send(JSON.stringify({ type: 'noop', seq: i }));
+        }
+        healthyWs.send(JSON.stringify({ type: 'subscribe', realmId: REALM_ID, sparse: true }));
+      };
+
+      spamWs.on('open', startIfBothOpen);
+      healthyWs.on('open', startIfBothOpen);
+    });
+
+    assert.equal(result.saw400, true, 'Expected WS status 400 on malformed JSON frame');
+    assert.equal(result.saw429, true, 'Expected WS status 429 on rapid burst');
+    assert.equal(result.healthySnapshot, true, 'Expected healthy WS peer to receive snapshot');
+    return `malformed=400, burst429=${result.count429}x, healthy-peer=snapshot-ok`;
   });
 
   const passed = results.filter((r) => r.ok).length;

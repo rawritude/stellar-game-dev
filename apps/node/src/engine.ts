@@ -1,27 +1,18 @@
-import crypto from 'node:crypto';
 import {
   BIOME_META,
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
-  DEFENDER_REVEAL_WINDOW_MS,
   RELIC_CATALOG,
   RIFT_ESSENCE_CAPS,
-  RIFT_NAMES,
-  SCOUT_COST,
   SCOUT_DEFENDER_REWARD,
   TRAP_SPECS,
   UNIT_SPECS,
   BASE_VISION_RADIUS,
   MAX_SCAN_ENERGY,
-  SCAN_ENERGY_REGEN_MS,
   SPAWN_GRACE_MS,
   computeActiveVisionSet,
   computeRiftEchoHint,
   computeThreatTier,
   coordKey,
   deterministicByte,
-  generateBiome,
   getTileVisionRadius,
   hexDistance,
   hexNeighbors,
@@ -60,6 +51,64 @@ import { isValidStellarAddress } from './auth.js';
 import { loadDeployedContracts } from './deployments.js';
 import { fetchLatestDrandPulse, getCachedDrandPulse } from './drand.js';
 import {
+  ActionError,
+  CATACLYSM_CATALOG,
+  CATACLYSM_ROTATE_MS,
+  CROWN_TILE_ESSENCE_THRESHOLD,
+  CROWN_TILE_THRESHOLD,
+  DEFAULT_CROWN_TARGET_ESSENCE,
+  DEFAULT_GRID_SIZE,
+  DEFAULT_MAX_ACTIVE_RIFTS,
+  DEFAULT_REALM_ID,
+  DEFAULT_REALM_NAME,
+  DEFAULT_SPEED_MULTIPLIER,
+  DEFAULT_STRONGHOLD_BOND_GOLD,
+  EXPLORE_COOLDOWN_MS,
+  HEARTBEAT_BROADCAST_MS,
+  LORD_COLORS,
+  MAX_PROOFS_WITH_BODY,
+  MAX_RECENT_EVENTS,
+  MAX_RECENT_ONCHAIN_TXS,
+  MAX_RECENT_PROOFS,
+  PRUNE_RESOLVED_AGE_MS,
+  REVEAL_DEADLINE_MS,
+  RIFT_SPAWN_INTERVAL_MS,
+  RIFT_SURGE_INTERVAL_MS,
+  SCOUT_DEADLINE_MS,
+  SCOUT_FEE_GOLD,
+  SHARD_SOFT_CAP,
+  STARTER_GOLD,
+  STRUCTURE_KINDS,
+  STRUCTURE_MAX_LEVEL,
+  ZERO_SQUAD,
+  getStructureUpgradeCost,
+  isValidCoord,
+  makeId,
+  parseSquad,
+  parseTrap,
+  realmSeedHex,
+  scaleSquadToReserve,
+  type HexTile,
+  type LadderEntry,
+  type PaginatedLordsResult,
+  type RiftTierBias,
+  type WorldEngineOptions,
+} from './engine/constants.js';
+import {
+  computeEffectiveScanEnergy,
+  computeEnrichedLords,
+  computeLordEconomy,
+  computeTileEssencePerMin,
+  computeTileGrossYieldPerMin,
+  countDomainLinks,
+  getActiveTreatyPartnerBonus,
+  getLordRelicBonusBps,
+  getScanEnergyRegenMs,
+  getTileEquippedRelic,
+  hasCrownOfShards,
+} from './engine/economy.js';
+import { createMechanicalRift, generateRealmTiles } from './engine/mapGen.js';
+import {
   filterEventsForViewer,
   getWarbandMemberSet,
   projectSnapshotForViewer,
@@ -72,210 +121,17 @@ import {
   verifyMarchPoseidon,
 } from './zk.js';
 
-export class ActionError extends Error {
-  status: number;
-  details?: Record<string, unknown>;
+export {
+  ActionError,
+  SHARD_SOFT_CAP,
+  type HexTile,
+  type LadderEntry,
+  type PaginatedLordsResult,
+  type RiftTierBias,
+  type WorldEngineOptions,
+};
 
-  constructor(message: string, status = 400, details?: Record<string, unknown>) {
-    super(message);
-    this.name = 'ActionError';
-    this.status = status;
-    this.details = details;
-  }
-}
-
-const LORD_COLORS = [
-  '#f43f5e',
-  '#38bdf8',
-  '#facc15',
-  '#a855f7',
-  '#22c55e',
-  '#fb923c',
-  '#ec4899',
-  '#14b8a6',
-];
-
-const CATACLYSM_CATALOG: Array<{
-  kind: CataclysmEvent['kind'];
-  name: string;
-  desc: string;
-}> = [
-  {
-    kind: 'blood_moon',
-    name: 'Blood Moon Frenzy',
-    desc: 'Stabnib Raiders gain +20% combat power across the realm.',
-  },
-  {
-    kind: 'eclipse_veil',
-    name: 'Eclipse Veil',
-    desc: 'Dark skies cloak Stealth Marches and empower hidden traps.',
-  },
-  {
-    kind: 'gilded_tide',
-    name: 'Gilded Tide',
-    desc: 'Harvesting owned hexes yields +40% SEP-41 RealmGold.',
-  },
-  {
-    kind: 'rift_tempest',
-    name: 'Rift Tempest',
-    desc: 'Claimed Rift Dungeons accrue +30% Rift Essence per pulse.',
-  },
-];
-
-const ZERO_SQUAD: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
-const DEFAULT_GRID_SIZE = 16;
-const DEFAULT_REALM_ID = 1;
-const DEFAULT_REALM_NAME = 'Shard I: Shattered Meadows';
-const DEFAULT_SPEED_MULTIPLIER = 2;
-const DEFAULT_STRONGHOLD_BOND_GOLD = 60;
-const DEFAULT_MAX_ACTIVE_RIFTS = 6;
-const DEFAULT_CROWN_TARGET_ESSENCE = CROWN_ESSENCE_TARGET;
-const CROWN_TILE_THRESHOLD = CROWN_DEEDS_TARGET;
-const CROWN_TILE_ESSENCE_THRESHOLD = CROWN_DEEDS_ESSENCE_TARGET;
-const STARTER_GOLD = 250;
-const SCOUT_FEE_GOLD = SCOUT_COST;
-const SCOUT_DEADLINE_MS = 25_000;
-const REVEAL_DEADLINE_MS = DEFENDER_REVEAL_WINDOW_MS;
-const RIFT_SURGE_INTERVAL_MS = 30_000;
-const RIFT_SPAWN_INTERVAL_MS = 45_000;
-const CATACLYSM_ROTATE_MS = 90_000;
-const MAX_RECENT_EVENTS = 120;
-const MAX_RECENT_PROOFS = 50;
-const MAX_PROOFS_WITH_BODY = 15;
-const MAX_RECENT_ONCHAIN_TXS = 50;
-const EXPLORE_COOLDOWN_MS = 450;
-export const SHARD_SOFT_CAP = 24;
-const PRUNE_RESOLVED_AGE_MS = 5 * 60_000;
-const HEARTBEAT_BROADCAST_MS = 2_000;
-
-export type HexTile = TileState;
 type EngineLordProfile = LordProfile;
-
-export interface LadderEntry {
-  address: string;
-  callsign: string;
-  isAgent: boolean;
-  color: string;
-  essence: number;
-  gold: number;
-  tiles: number;
-  relics: number;
-  victories: number;
-  riftsClaimed: number;
-  oathbreaker: boolean;
-  crownWins: number;
-  realmId: number;
-  realmName: string;
-  joinedAt: number;
-}
-
-export interface PaginatedLordsResult {
-  lords: LordProfile[];
-  total: number;
-  limit: number;
-  offset: number;
-}
-
-export type RiftTierBias = 'balanced' | 'high_stakes';
-
-export interface WorldEngineOptions {
-  realmId?: number;
-  name?: string;
-  gridSize?: number;
-  speedMultiplier?: number;
-  bondCost?: number;
-  riftTierBias?: RiftTierBias;
-  stakesLabel?: string;
-  maxActiveRifts?: number;
-  crownTargetEssence?: number;
-  onStateChange?: (realmId: number) => void;
-}
-
-function makeId(prefix: string): string {
-  return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
-}
-
-function isValidCoord(q: unknown, r: unknown, gridSize: number): q is number {
-  return (
-    typeof q === 'number' &&
-    typeof r === 'number' &&
-    Number.isInteger(q) &&
-    Number.isInteger(r) &&
-    q >= 0 &&
-    q < gridSize &&
-    r >= 0 &&
-    r < gridSize
-  );
-}
-
-function parseSquad(raw: unknown): Squad {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new ActionError('Invalid squad object', 400);
-  }
-  const obj = raw as Record<string, unknown>;
-  const fields: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
-  const squad: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
-  for (const f of fields) {
-    const rawVal = obj[f];
-    if (rawVal === undefined) {
-      squad[f] = 0;
-      continue;
-    }
-    if (
-      typeof rawVal !== 'number' ||
-      !Number.isFinite(rawVal) ||
-      !Number.isInteger(rawVal) ||
-      rawVal < 0 ||
-      rawVal > 500
-    ) {
-      throw new ActionError(`Invalid squad unit count for ${f}: must be an integer in [0, 500]`, 400);
-    }
-    squad[f] = rawVal;
-  }
-  return squad;
-}
-
-function parseTrap(raw: unknown): TrapType {
-  const n = Number(raw ?? 0);
-  if (n !== 0 && n !== 1 && n !== 2 && n !== 3) {
-    throw new ActionError('Invalid trap type: must be 0, 1, 2, or 3');
-  }
-  return n;
-}
-
-function scaleSquadToReserve(squad: Squad, reserveUnits: number): Squad {
-  const total = totalSquadUnits(squad);
-  const target = Math.max(0, Math.floor(reserveUnits));
-  if (total <= target) {
-    return { ...squad };
-  }
-  if (target === 0) {
-    return { ...ZERO_SQUAD };
-  }
-  const keys: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
-  const scaled: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
-  let sumFloored = 0;
-  for (const k of keys) {
-    const floored = Math.floor((squad[k] * target) / total);
-    scaled[k] = floored;
-    sumFloored += floored;
-  }
-  let remainder = target - sumFloored;
-  const order = [...keys].sort((a, b) => {
-    if (squad[b] !== squad[a]) return squad[b] - squad[a];
-    const remA = (squad[a] * target) / total - scaled[a];
-    const remB = (squad[b] * target) / total - scaled[b];
-    return remB - remA;
-  });
-  for (const k of order) {
-    if (remainder <= 0) break;
-    if (scaled[k] < squad[k]) {
-      scaled[k] += 1;
-      remainder -= 1;
-    }
-  }
-  return scaled;
-}
 
 export class WorldEngine {
   readonly realmId: number;
@@ -412,112 +268,14 @@ export class WorldEngine {
   }
 
   private realmSeedHex(baseHex: string, suffix = ''): string {
-    const seasonPart = this.seasonNumber > 1 ? `:season:${this.seasonNumber}` : '';
-    return crypto
-      .createHash('sha256')
-      .update(`${baseHex}:realm:${this.realmId}${seasonPart}${suffix}`)
-      .digest('hex');
+    return realmSeedHex(baseHex, this.realmId, this.seasonNumber, suffix);
   }
 
   private generateRealm(): void {
-    const now = Date.now();
-    const seedHex = this.realmSeedHex(this.latestDrand.randomness);
-    const center = Math.floor(this.gridSize / 2);
-    const outerThresh = Math.max(3, Math.round(this.gridSize * 0.36));
-    const midThresh = Math.max(2, Math.round(this.gridSize * 0.18));
-    this.tiles = [];
-
-    for (let r = 0; r < this.gridSize; r++) {
-      for (let q = 0; q < this.gridSize; q++) {
-        const biome = generateBiome(seedHex, q, r, this.gridSize);
-        const dist = hexDistance(q, r, center, center);
-        const b = deterministicByte(seedHex, q * 13 + r * 29 + 5);
-
-        const extra = b % 2;
-        const alt = (b >> 2) % 2;
-        let neutralGuards: Squad;
-        if (dist >= outerThresh) {
-          switch (biome) {
-            case 'meadow': // Peepbow-heavy (weak to Stabnibs)
-              neutralGuards = { vanguard: extra, ranger: 2 + alt, arcanist: 0, raider: 0 };
-              break;
-            case 'crags': // Shellbasher-heavy (weak to Peepbows)
-              neutralGuards = { vanguard: 2 + alt, ranger: extra, arcanist: 0, raider: 0 };
-              break;
-            case 'peaks': // Fizzlewiz-heavy (weak to Stabnibs; peaks adds +20% def)
-              neutralGuards = { vanguard: 0, ranger: extra, arcanist: 2, raider: 0 };
-              break;
-            case 'marsh': // Stabnib-heavy (weak to Shellbashers)
-              neutralGuards = { vanguard: 0, ranger: extra, arcanist: 0, raider: 2 + (1 - extra) * alt };
-              break;
-            case 'ashlands': // Balanced Rift Horror mix
-            default:
-              neutralGuards = { vanguard: 1, ranger: extra, arcanist: alt, raider: 1 };
-              break;
-          }
-        } else if (dist >= midThresh) {
-          switch (biome) {
-            case 'meadow':
-              neutralGuards = { vanguard: 1, ranger: 3 + extra, arcanist: 1, raider: alt };
-              break;
-            case 'crags':
-              neutralGuards = { vanguard: 3 + extra, ranger: 1, arcanist: alt, raider: 1 };
-              break;
-            case 'peaks':
-              neutralGuards = { vanguard: 1, ranger: alt, arcanist: 3, raider: extra };
-              break;
-            case 'marsh':
-              neutralGuards = { vanguard: 1, ranger: 1, arcanist: 0, raider: 3 + extra };
-              break;
-            case 'ashlands':
-            default:
-              neutralGuards = {
-                vanguard: 1 + extra,
-                ranger: 1 + alt,
-                arcanist: 1,
-                raider: 1 + ((b >> 3) % 2),
-              };
-              break;
-          }
-        } else {
-          switch (biome) {
-            case 'meadow':
-              neutralGuards = { vanguard: 2, ranger: 4 + extra, arcanist: 1 + alt, raider: 1 };
-              break;
-            case 'crags':
-              neutralGuards = { vanguard: 4 + extra, ranger: 1 + alt, arcanist: 1, raider: 2 };
-              break;
-            case 'peaks':
-              neutralGuards = { vanguard: 1, ranger: 1, arcanist: 4, raider: 1 + alt };
-              break;
-            case 'marsh':
-              neutralGuards = { vanguard: 1 + extra, ranger: 1, arcanist: 1 + alt, raider: 4 };
-              break;
-            case 'ashlands':
-            default:
-              neutralGuards = { vanguard: 2, ranger: 2 + extra, arcanist: 2, raider: 2 + alt };
-              break;
-          }
-        }
-
-        this.tiles.push({
-          q,
-          r,
-          biome,
-          owner: null,
-          deedTokenId: null,
-          isStronghold: false,
-          structures: { keep: 0, barracks: 0, watchtower: 0, vault: 0 },
-          neutralGuards,
-          garrisonCommitment: null,
-          threatTier: 0,
-          reserveUnits: 0,
-          lastHarvestAt: now,
-          recruitQueue: [],
-          equippedRelicId: null,
-        });
-      }
-    }
+    this.tiles = generateRealmTiles({
+      seedHex: this.realmSeedHex(this.latestDrand.randomness),
+      gridSize: this.gridSize,
+    });
   }
 
   private notify(mutated = true): void {
@@ -551,7 +309,7 @@ export class WorldEngine {
   }
 
   private getScanEnergyRegenMs(maxWatchtowerLv: number): number {
-    return Math.max(2000, SCAN_ENERGY_REGEN_MS - maxWatchtowerLv * 800);
+    return getScanEnergyRegenMs(maxWatchtowerLv);
   }
 
   private computeEffectiveScanEnergy(
@@ -559,36 +317,7 @@ export class WorldEngine {
     maxWatchtowerLv: number,
     now = Date.now(),
   ): { scanEnergy: number; maxScanEnergy: number; scanEnergyUpdatedAt: number; regenMs: number } {
-    const maxScanEnergy = lord.maxScanEnergy ?? MAX_SCAN_ENERGY;
-    const regenMs = this.getScanEnergyRegenMs(maxWatchtowerLv);
-    const baseEnergy = typeof lord.scanEnergy === 'number' ? lord.scanEnergy : maxScanEnergy;
-    const baseUpdatedAt = typeof lord.scanEnergyUpdatedAt === 'number' ? lord.scanEnergyUpdatedAt : now;
-    if (baseEnergy >= maxScanEnergy) {
-      return {
-        scanEnergy: maxScanEnergy,
-        maxScanEnergy,
-        scanEnergyUpdatedAt: now,
-        regenMs,
-      };
-    }
-    const elapsed = Math.max(0, now - baseUpdatedAt);
-    const gained = Math.floor(elapsed / regenMs);
-    if (gained <= 0) {
-      return {
-        scanEnergy: baseEnergy,
-        maxScanEnergy,
-        scanEnergyUpdatedAt: baseUpdatedAt,
-        regenMs,
-      };
-    }
-    const nextEnergy = Math.min(maxScanEnergy, baseEnergy + gained);
-    const nextUpdatedAt = nextEnergy >= maxScanEnergy ? now : baseUpdatedAt + gained * regenMs;
-    return {
-      scanEnergy: nextEnergy,
-      maxScanEnergy,
-      scanEnergyUpdatedAt: nextUpdatedAt,
-      regenMs,
-    };
+    return computeEffectiveScanEnergy(lord, maxWatchtowerLv, now);
   }
 
   private syncScanEnergy(
@@ -746,18 +475,11 @@ export class WorldEngine {
   }
 
   private countDomainLinks(tile: TileState): number {
-    if (!tile.owner) return 0;
-    return hexNeighbors(tile.q, tile.r, this.gridSize).filter((n) => {
-      const neighbor = this.tiles[n.r * this.gridSize + n.q];
-      return Boolean(neighbor && neighbor.owner === tile.owner);
-    }).length;
+    return countDomainLinks(tile, this.tiles, this.gridSize);
   }
 
   private getTileEquippedRelic(tile: TileState | null | undefined): RelicNFT | null {
-    if (!tile || tile.equippedRelicId === null || !tile.owner) return null;
-    const relic = this.relics.find((r) => r.tokenId === tile.equippedRelicId);
-    if (!relic || relic.owner !== tile.owner) return null;
-    return relic;
+    return getTileEquippedRelic(tile, this.relics);
   }
 
   private getLordRelicBonusBps(
@@ -765,71 +487,33 @@ export class WorldEngine {
     mode: 'attack' | 'defense' | 'rift_attack',
     tile?: TileState | null,
   ): number {
-    let bps = 0;
-    const counted = new Set<number>();
-
-    // Equipped relic on the active launch/defend tile ALWAYS applies its full powerBonusBps!
-    const equipped = tile && tile.owner === address ? this.getTileEquippedRelic(tile) : null;
-    if (equipped) {
-      bps += equipped.powerBonusBps;
-      counted.add(equipped.tokenId);
-    }
-
-    for (const relic of this.relics) {
-      if (relic.owner !== address || counted.has(relic.tokenId)) continue;
-      if (mode === 'defense' && relic.kind === 'cloak_of_fog') {
-        bps += relic.powerBonusBps;
-      } else if (mode === 'attack' && relic.kind === 'rift_dagger') {
-        bps += relic.powerBonusBps;
-      } else if (mode === 'rift_attack') {
-        if (relic.kind === 'rift_dagger' || relic.kind === 'siege_horn') {
-          bps += relic.powerBonusBps;
-        }
-      }
-    }
-    return Math.min(3500, bps);
+    return getLordRelicBonusBps(address, mode, this.relics, tile);
   }
 
   private hasCrownOfShards(address: string, tile?: TileState | null): boolean {
-    if (this.getTileEquippedRelic(tile)?.kind === 'crown_of_shards') return true;
-    return this.relics.some((r) => r.owner === address && r.kind === 'crown_of_shards');
+    return hasCrownOfShards(address, this.relics, tile);
   }
 
   private getActiveTreatyPartnerBonus(lordAddress: string): number {
-    const partners = new Set<string>();
-    for (const treaty of this.treaties) {
-      if (treaty.status !== 'active') continue;
-      if (treaty.lordA === lordAddress) partners.add(treaty.lordB);
-      else if (treaty.lordB === lordAddress) partners.add(treaty.lordA);
-    }
-    return Math.min(0.2, partners.size * 0.1);
+    return getActiveTreatyPartnerBonus(lordAddress, this.treaties);
   }
 
   private computeTileEssencePerMin(tile: TileState, lordAddress: string): number {
-    let epm = 1.0;
-    if (tile.structures.keep >= 3) epm += 5.0;
-    else if (tile.structures.keep >= 2) epm += 3.0;
-    if (tile.structures.vault >= 3) epm += 5.0;
-    else if (tile.structures.vault >= 2) epm += 3.0;
-    if (tile.biome === 'marsh') epm *= 1.25;
-    if (this.hasCrownOfShards(lordAddress, tile)) epm *= 1.2;
-    return epm;
+    return computeTileEssencePerMin({
+      tile,
+      hasCrown: this.hasCrownOfShards(lordAddress, tile),
+    });
   }
 
   private computeTileGrossYieldPerMin(tile: TileState, lordAddress: string): number {
-    const domainLinks = this.countDomainLinks(tile);
-    const effectiveDomainLinks = Math.min(3, domainLinks);
-    const hasCrown = this.hasCrownOfShards(lordAddress, tile);
-    const treatyBonus = this.getActiveTreatyPartnerBonus(lordAddress);
-
-    let goldPerMin =
-      (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * this.yieldMultiplier;
-    if (tile.biome === 'meadow') goldPerMin *= 1.25;
-    if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
-    if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
-    if (treatyBonus > 0) goldPerMin *= 1 + treatyBonus;
-    if (hasCrown) goldPerMin *= 1.2;
-    return goldPerMin;
+    return computeTileGrossYieldPerMin({
+      tile,
+      yieldMultiplier: this.yieldMultiplier,
+      activeCataclysm: this.activeCataclysm,
+      domainLinks: this.countDomainLinks(tile),
+      treatyBonus: this.getActiveTreatyPartnerBonus(lordAddress),
+      hasCrown: this.hasCrownOfShards(lordAddress, tile),
+    });
   }
 
   private computeLordEconomy(address: string): {
@@ -839,30 +523,15 @@ export class WorldEngine {
     upkeepPerMin: number;
     netIncomePerMin: number;
   } {
-    let ownedTileCount = 0;
-    let totalReserveUnits = 0;
-    let grossYieldPerMin = 0;
-
-    for (const tile of this.tiles) {
-      if (tile.owner !== address) continue;
-      ownedTileCount += 1;
-      totalReserveUnits += tile.reserveUnits;
-      grossYieldPerMin += this.computeTileGrossYieldPerMin(tile, address);
-    }
-
-    const extraTiles = Math.max(0, ownedTileCount - 4);
-    const tileUpkeep = ownedTileCount * 2 + extraTiles * extraTiles * 4;
-    const upkeepPerMin = tileUpkeep + Math.round(totalReserveUnits * 0.4);
-    const roundedGross = Math.round(grossYieldPerMin);
-    const netIncomePerMin = roundedGross - upkeepPerMin;
-
-    return {
-      ownedTileCount,
-      totalReserveUnits,
-      grossYieldPerMin: roundedGross,
-      upkeepPerMin,
-      netIncomePerMin,
-    };
+    return computeLordEconomy({
+      address,
+      tiles: this.tiles,
+      gridSize: this.gridSize,
+      yieldMultiplier: this.yieldMultiplier,
+      activeCataclysm: this.activeCataclysm,
+      relics: this.relics,
+      treaties: this.treaties,
+    });
   }
 
   private pruneStalePinnedIntel(q: number, r: number, newCommitment: string | null): number {
@@ -1215,96 +884,16 @@ export class WorldEngine {
     }
 
     const now = Date.now();
-    // Pre-index tiles, treaties, relics, and max watchtower level in O(T + R + Tr) instead of O(L * T)
-    const ownedTilesByLord = new Map<string, HexTile[]>();
-    const maxWatchtowerByLord = new Map<string, number>();
-    for (const tile of this.tiles) {
-      if (!tile.owner) continue;
-      let list = ownedTilesByLord.get(tile.owner);
-      if (!list) {
-        list = [];
-        ownedTilesByLord.set(tile.owner, list);
-      }
-      list.push(tile);
-      const prevWt = maxWatchtowerByLord.get(tile.owner) ?? 0;
-      if (tile.structures.watchtower > prevWt) {
-        maxWatchtowerByLord.set(tile.owner, tile.structures.watchtower);
-      }
-    }
-
-    const treatyPartnersByLord = new Map<string, Set<string>>();
-    for (const treaty of this.treaties) {
-      if (treaty.status !== 'active') continue;
-      let setA = treatyPartnersByLord.get(treaty.lordA);
-      if (!setA) {
-        setA = new Set<string>();
-        treatyPartnersByLord.set(treaty.lordA, setA);
-      }
-      setA.add(treaty.lordB);
-      let setB = treatyPartnersByLord.get(treaty.lordB);
-      if (!setB) {
-        setB = new Set<string>();
-        treatyPartnersByLord.set(treaty.lordB, setB);
-      }
-      setB.add(treaty.lordA);
-    }
-
-    const crownOwners = new Set<string>();
-    const relicById = new Map<number, RelicNFT>();
-    for (const relic of this.relics) {
-      relicById.set(relic.tokenId, relic);
-      if (relic.kind === 'crown_of_shards') {
-        crownOwners.add(relic.owner);
-      }
-    }
-
-    const enrichedLords: Record<string, EngineLordProfile> = {};
-    for (const [address, lord] of Object.entries(this.lords)) {
-      const ownedTiles = ownedTilesByLord.get(address) ?? [];
-      const ownedTileCount = ownedTiles.length;
-      const treatyBonus = Math.min(0.2, (treatyPartnersByLord.get(address)?.size ?? 0) * 0.1);
-      const ownsCrown = crownOwners.has(address);
-      let totalReserveUnits = 0;
-      let grossYieldPerMin = 0;
-
-      for (const tile of ownedTiles) {
-        totalReserveUnits += tile.reserveUnits;
-        const domainLinks = this.countDomainLinks(tile);
-        const effectiveDomainLinks = Math.min(3, domainLinks);
-        const equippedRelic =
-          tile.equippedRelicId !== null ? relicById.get(tile.equippedRelicId) : undefined;
-        const hasCrown =
-          ownsCrown ||
-          (equippedRelic?.owner === address && equippedRelic.kind === 'crown_of_shards');
-
-        let goldPerMin =
-          (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * this.yieldMultiplier;
-        if (tile.biome === 'meadow') goldPerMin *= 1.25;
-        if (this.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
-        if (effectiveDomainLinks > 0) goldPerMin *= 1 + effectiveDomainLinks * 0.1;
-        if (treatyBonus > 0) goldPerMin *= 1 + treatyBonus;
-        if (hasCrown) goldPerMin *= 1.2;
-        grossYieldPerMin += goldPerMin;
-      }
-
-      const extraTiles = Math.max(0, ownedTileCount - 4);
-      const tileUpkeep = ownedTileCount * 2 + extraTiles * extraTiles * 4;
-      const upkeepPerMin = tileUpkeep + Math.round(totalReserveUnits * 0.4);
-      const roundedGross = Math.round(grossYieldPerMin);
-      const netIncomePerMin = roundedGross - upkeepPerMin;
-      const maxWt = maxWatchtowerByLord.get(address) ?? 0;
-      const energyState = this.computeEffectiveScanEnergy(lord, maxWt, now);
-
-      enrichedLords[address] = {
-        ...lord,
-        grossYieldPerMin: roundedGross,
-        upkeepPerMin,
-        netIncomePerMin,
-        scanEnergy: energyState.scanEnergy,
-        maxScanEnergy: energyState.maxScanEnergy,
-        scanEnergyUpdatedAt: energyState.scanEnergyUpdatedAt,
-      };
-    }
+    const enrichedLords = computeEnrichedLords({
+      lords: this.lords,
+      tiles: this.tiles,
+      gridSize: this.gridSize,
+      yieldMultiplier: this.yieldMultiplier,
+      activeCataclysm: this.activeCataclysm,
+      relics: this.relics,
+      treaties: this.treaties,
+      now,
+    });
 
     const snapshot: RealmSnapshot = {
       realmId: this.realmId,
@@ -1825,157 +1414,37 @@ export class WorldEngine {
     immediateOpen?: boolean;
     telegraphMs?: number;
   }): RiftDungeon | null {
-    const now = Date.now();
     const seedCounter = this.nextRiftSeedCounter++;
-    const occupied = new Set(
-      this.rifts.filter((rf) => rf.status !== 'collapsed').map((rf) => `${rf.q},${rf.r}`),
-    );
-
-    // STRICTLY unowned/neutral hexes without an active Rift (NEVER on Strongholds or owned tiles!)
-    const neutralFree = this.tiles.filter(
-      (tile) => tile.owner === null && !tile.isStronghold && !occupied.has(`${tile.q},${tile.r}`),
-    );
-    if (neutralFree.length === 0) {
+    const rift = createMechanicalRift({
+      tiles: this.tiles,
+      rifts: this.rifts,
+      lords: this.lords,
+      gridSize: this.gridSize,
+      realmId: this.realmId,
+      seasonNumber: this.seasonNumber,
+      riftTierBias: this.riftTierBias,
+      seedCounter,
+      pulse: opts.pulse,
+      tierOverride: opts.tierOverride,
+      immediateOpen: opts.immediateOpen,
+      telegraphMs: opts.telegraphMs,
+    });
+    if (!rift) {
       return null;
     }
-
-    const riftSeed = this.realmSeedHex(opts.pulse.randomness, `:rift:${seedCounter}`);
-    const tierRoll = deterministicByte(riftSeed, 3) % 100;
-    const tier: RiftTier =
-      opts.tierOverride ??
-      (this.riftTierBias === 'high_stakes'
-        ? tierRoll < 20
-          ? 1
-          : tierRoll < 65
-            ? 2
-            : 3
-        : tierRoll < 50
-          ? 1
-          : tierRoll < 85
-            ? 2
-            : 3);
-
-    const existingKeeps = this.tiles.filter((t) => t.owner !== null && t.isStronghold);
-    const awayFromKeeps = (tile: TileState): boolean =>
-      existingKeeps.every((keep) => hexDistance(tile.q, tile.r, keep.q, keep.r) > 1);
-    const isInterior = (tile: TileState): boolean =>
-      tile.q > 0 && tile.q < this.gridSize - 1 && tile.r > 0 && tile.r < this.gridSize - 1;
-
-    const preferredCandidates = neutralFree.filter(
-      (tile) => awayFromKeeps(tile) && (tier !== 1 || isInterior(tile)),
-    );
-    const keepSafeCandidates =
-      preferredCandidates.length > 0 ? preferredCandidates : neutralFree.filter(awayFromKeeps);
-    const spawnPool = keepSafeCandidates.length > 0 ? keepSafeCandidates : neutralFree;
-
-    // Underdog Rift Proximity Bias: when 2+ Lords exist and a Crown Leader has > 0 Essence,
-    // grant 1.8x spawn weight bonus to open neutral tiles within hex distance 2..4 of trailing Lords.
-    const lordList = Object.values(this.lords);
-    let maxEssence = 0;
-    let leaderCount = 0;
-    for (const l of lordList) {
-      if (l.essence > maxEssence) {
-        maxEssence = l.essence;
-        leaderCount = 1;
-      } else if (l.essence === maxEssence) {
-        leaderCount += 1;
-      }
-    }
-    const hasUnderdogBias = lordList.length >= 2 && maxEssence > 0 && leaderCount < lordList.length;
-    const trailingLordTiles = hasUnderdogBias
-      ? this.tiles.filter((t) => {
-          if (!t.owner) return false;
-          const ownerLord = this.lords[t.owner];
-          return Boolean(ownerLord && ownerLord.essence < maxEssence);
-        })
-      : [];
-
-    // Strongly prefer ashlands (4x weight), then borderland neutral hexes adjacent to owned tiles (2x weight)
-    const weighted: Array<{ tile: TileState; weight: number }> = [];
-    let totalWeight = 0;
-    for (const tile of spawnPool) {
-      let weight = 10;
-      if (tile.biome === 'ashlands') {
-        weight = 40;
-      } else {
-        const isBorderland = hexNeighbors(tile.q, tile.r, this.gridSize).some((n) => {
-          const neighbor = this.tiles[n.r * this.gridSize + n.q];
-          return Boolean(neighbor && neighbor.owner !== null);
-        });
-        if (isBorderland) {
-          weight = 20;
-        }
-      }
-
-      if (hasUnderdogBias && trailingLordTiles.length > 0) {
-        const nearTrailingLord = trailingLordTiles.some((lt) => {
-          const dist = hexDistance(tile.q, tile.r, lt.q, lt.r);
-          return dist >= 2 && dist <= 4;
-        });
-        if (nearTrailingLord) {
-          weight = Math.round(weight * 1.8);
-        }
-      }
-
-      weighted.push({ tile, weight });
-      totalWeight += weight;
-    }
-
-    const b1 = deterministicByte(riftSeed, 1);
-    const b2 = deterministicByte(riftSeed, 2);
-    let pick = (b1 * 257 + b2 + seedCounter * 17) % Math.max(1, totalWeight);
-    let chosenTile = weighted[0].tile;
-    for (const entry of weighted) {
-      pick -= entry.weight;
-      if (pick < 0) {
-        chosenTile = entry.tile;
-        break;
-      }
-    }
-
-    const names = RIFT_NAMES[tier];
-    const name = names[deterministicByte(riftSeed, 4) % names.length];
-
-    const guardians: Squad =
-      tier === 1
-        ? { vanguard: 2, ranger: 2, arcanist: 0, raider: 1 }
-        : tier === 2
-          ? { vanguard: 4, ranger: 3, arcanist: 2, raider: 2 }
-          : { vanguard: 6, ranger: 5, arcanist: 4, raider: 4 };
-
-    const immediateOpen = Boolean(opts.immediateOpen);
-    const telegraphMs = immediateOpen ? 0 : (opts.telegraphMs ?? 15_000);
-    const durationMs = tier === 1 ? 180_000 : tier === 2 ? 210_000 : 240_000;
-
-    const rift: RiftDungeon = {
-      id: makeId('rift'),
-      q: chosenTile.q,
-      r: chosenTile.r,
-      tier,
-      name,
-      drandRound: opts.pulse.round,
-      drandRandomness: opts.pulse.randomness,
-      spawnedAt: now,
-      opensAt: now + telegraphMs,
-      collapsesAt: now + telegraphMs + durationMs,
-      nextSurgeAt: now + telegraphMs + RIFT_SURGE_INTERVAL_MS,
-      surgeCount: 0,
-      guardians,
-      claimer: null,
-      claimerCommitment: null,
-      claimerThreatTier: 0,
-      accumulatedEssence: 0,
-      status: immediateOpen ? 'open' : 'telegraph',
-      delveChoice: null,
-      delveOutcome: null,
-      relicBonusBps: 0,
-    };
 
     this.rifts.push(rift);
     this.emit(
       'rift_spawned',
-      `${immediateOpen ? 'Open' : 'Telegraphed'} Tier ${tier} Rift "${name}" spawned at (${rift.q},${rift.r}) [drand #${opts.pulse.round}]`,
-      { riftId: rift.id, q: rift.q, r: rift.r, tier, status: rift.status, drandRound: opts.pulse.round },
+      `${Boolean(opts.immediateOpen) ? 'Open' : 'Telegraphed'} Tier ${rift.tier} Rift "${rift.name}" spawned at (${rift.q},${rift.r}) [drand #${opts.pulse.round}]`,
+      {
+        riftId: rift.id,
+        q: rift.q,
+        r: rift.r,
+        tier: rift.tier,
+        status: rift.status,
+        drandRound: opts.pulse.round,
+      },
     );
     return rift;
   }
@@ -2328,18 +1797,17 @@ export class WorldEngine {
       throw new ActionError('You do not own this tile', 403);
     }
 
-    const validStructures: StructureKind[] = ['keep', 'barracks', 'watchtower', 'vault'];
-    if (!validStructures.includes(body.structure)) {
+    if (!STRUCTURE_KINDS.includes(body.structure)) {
       throw new ActionError(`Invalid structure: ${String(body.structure)}`);
     }
 
     const currentLevel = tile.structures[body.structure];
-    if (currentLevel >= 3) {
-      throw new ActionError(`${body.structure} is already at max level 3`, 400);
+    if (currentLevel >= STRUCTURE_MAX_LEVEL) {
+      throw new ActionError(`${body.structure} is already at max level ${STRUCTURE_MAX_LEVEL}`, 400);
     }
 
     const nextLevel = currentLevel + 1;
-    const cost = 35 * nextLevel;
+    const cost = getStructureUpgradeCost(nextLevel);
     if (lord.gold < cost) {
       throw new ActionError(`Insufficient Gold: need ${cost}, have ${lord.gold}`, 400);
     }

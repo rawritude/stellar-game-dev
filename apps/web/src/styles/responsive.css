@@ -1,0 +1,206 @@
+/* ============================================================================
+   HEX & DAGGER — Responsive Breakpoints (Consolidated Cascade Order)
+   ============================================================================ */
+
+@media (min-width: 1400px) {
+  .battle-report-card {
+    width: 390px;
+  }
+}
+
+@media (max-width: 1200px) {
+  .hud-header,
+  .header-hud {
+    gap: 6px;
+    padding: 0 9px;
+  }
+  .hud-pills {
+    gap: 5px;
+  }
+  .wallet-name {
+    max-width: 88px;
+  }
+  .wallet-pill {
+    max-width: 132px;
+  }
+  .wallet-pill.onchain-active {
+    max-width: 190px;
+  }
+  .cataclysm-pill {
+    max-width: 175px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .left-dock {
+    width: 300px;
+  }
+  .right-drawer {
+    width: 330px;
+  }
+  .left-dock.collapsed,
+  .right-drawer.collapsed {
+    width: auto;
+    bottom: auto;
+  }
+  .center-top-dock {
+    left: 318px;
+    right: 350px;
+  }
+  .center-top-dock.right-collapsed {
+    right: 16px;
+  }
+  .battle-report-dock {
+    left: 320px;
+    right: auto;
+  }
+  .center-top-dock.left-collapsed,
+  .battle-report-dock.left-collapsed,
+  .map-controls.left-collapsed {
+    left: 74px;
+  }
+  .battle-report-card {
+    width: min(320px, calc(100vw - 340px));
+  }
+  .quest-steps-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .map-controls {
+    left: 320px;
+  }
+  .minimap-dock,
+  .minimap-pill {
+    right: 356px;
+    bottom: 68px;
+  }
+  .minimap-dock.right-collapsed,
+  .minimap-pill.right-collapsed {
+    right: 16px;
+  }
+  .minimap-canvas {
+    width: 132px;
+    height: 132px;
+  }
+}
+
+@media (max-width: 1120px) {
+  .hud-header,
+  .header-hud {
+    gap: 5px;
+    padding: 0 8px;
+  }
+  .brand-group {
+    gap: 5px;
+  }
+  .brand-emblem {
+    width: 28px;
+    height: 28px;
+  }
+  .brand-title {
+    font-size: 13.5px;
+  }
+  .shard-pill {
+    height: 28px;
+    padding: 0 7px;
+    font-size: 10.5px;
+    gap: 4px;
+  }
+  .shard-size-tag {
+    display: none;
+  }
+  .hud-pills {
+    gap: 4px;
+  }
+  .stat-pill {
+    height: 28px;
+    padding: 0 7px;
+    font-size: 11px;
+    gap: 4px;
+  }
+  .stat-pill .label {
+    display: none;
+  }
+  .cataclysm-pill {
+    max-width: 150px;
+  }
+  .relics-pill-trigger {
+    height: 22px;
+    padding: 0 3px;
+    font-size: 11px;
+    gap: 3px;
+  }
+  .treasury-pill {
+    padding-right: 4px;
+  }
+  .collect-pill-btn {
+    height: 20px;
+    padding: 0 6px;
+    font-size: 9.5px;
+  }
+  .hud-right-group {
+    gap: 4px;
+  }
+  .auto-reveal-pill {
+    height: 28px;
+    padding: 0 7px;
+    font-size: 10px;
+  }
+  .mute-icon-btn {
+    width: 28px;
+    height: 28px;
+  }
+  .wallet-name {
+    max-width: 78px;
+  }
+  .wallet-pill {
+    height: 28px;
+    max-width: 120px;
+    padding: 0 7px;
+    font-size: 10.5px;
+  }
+  .wallet-pill.onchain-active {
+    max-width: 170px;
+  }
+}
+
+@media (max-width: 900px) {
+  .center-top-dock {
+    left: 16px;
+    right: 16px;
+  }
+  .battle-report-dock,
+  .battle-report-dock.left-collapsed {
+    left: 12px;
+    right: auto;
+    bottom: 66px;
+  }
+  .battle-report-card {
+    width: min(340px, calc(100vw - 150px));
+  }
+  .onboarding-dock,
+  .onboarding-dock.left-collapsed {
+    left: 72px;
+    right: 12px;
+    bottom: 62px;
+  }
+  .field-guide-unit-grid,
+  .field-guide-trap-grid,
+  .field-guide-bottom-grid {
+    grid-template-columns: 1fr;
+  }
+  .map-controls,
+  .map-controls.left-collapsed {
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 12px;
+  }
+  .minimap-dock,
+  .minimap-pill {
+    right: 12px;
+    bottom: 66px;
+  }
+  .minimap-canvas {
+    width: 118px;
+    height: 118px;
+  }
+}
