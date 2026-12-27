@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
 
@@ -106,6 +107,41 @@ export function getActiveSessionKey(address: string): string | undefined {
     return undefined;
   }
   return session.sessionPublicKey;
+}
+
+const VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+// New on every start: clients simply ask for another token when theirs stops working.
+const viewTokenSecret = randomBytes(32);
+
+function signViewToken(address: string, expiresAt: number): Buffer {
+  return createHmac('sha256', viewTokenSecret).update(`view:${address}:${expiresAt}`).digest();
+}
+
+/** Proof that the holder signed in as `address`. It only unlocks reading that lord's map, never acting. */
+export function issueViewToken(address: string, now = Date.now()): { address: string; token: string; expiresAt: number } {
+  const expiresAt = now + VIEW_TOKEN_TTL_MS;
+  return { address, token: `${address}.${expiresAt}.${signViewToken(address, expiresAt).toString('base64url')}`, expiresAt };
+}
+
+/** The address a view token belongs to, or null when it is forged, expired or from before a restart. */
+export function verifyViewToken(token: unknown, now = Date.now()): string | null {
+  if (typeof token !== 'string') return null;
+  const [address, expiry, mac, ...rest] = token.trim().split('.');
+  const expiresAt = Number(expiry);
+  if (rest.length > 0 || !mac || !isValidStellarAddress(address) || !(expiresAt > now)) return null;
+  const given = Buffer.from(mac, 'base64url');
+  const expected = signViewToken(address, expiresAt);
+  return given.length === expected.length && timingSafeEqual(given, expected) ? address : null;
+}
+
+const MIN_OBSERVER_KEY_LENGTH = 16;
+
+/** Test suites and operators may read the whole map with HEX_OBSERVER_KEY. Without that variable nobody can. */
+export function isObserverKey(key: unknown): boolean {
+  const configured = process.env.HEX_OBSERVER_KEY ?? '';
+  if (typeof key !== 'string' || configured.length < MIN_OBSERVER_KEY_LENGTH) return false;
+  const digest = (value: string) => createHmac('sha256', viewTokenSecret).update(value).digest();
+  return timingSafeEqual(digest(key), digest(configured));
 }
 
 function decodeSignature(signature: string): Buffer | null {

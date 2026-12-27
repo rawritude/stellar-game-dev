@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import {
   UNIT_SPECS,
   hexDistance,
+  hexNeighbors,
   totalSquadUnits,
   type ProofReceipt,
   type RealmSnapshot,
@@ -268,10 +269,10 @@ export async function runArena(config: ArenaConfig): Promise<void> {
 
     // 2. Claim Strongholds in distinct quadrants with REAL Groth16 proofs
     const taken = new Set<string>();
-    let snap = await agents[0].agent.getRealm();
 
     for (const slot of agents) {
-      const tile = pickQuadrantTile(snap, slot.entry.anchorFrac, taken);
+      // Every agent settles in the clearing the fog shows it
+      const tile = pickQuadrantTile(await slot.agent.getRealm(), slot.entry.anchorFrac, taken);
       taken.add(`${tile.q},${tile.r}`);
       slot.homeQ = tile.q;
       slot.homeR = tile.r;
@@ -279,7 +280,6 @@ export async function runArena(config: ArenaConfig): Promise<void> {
       const starterSquad = buildBalancedSquad(10);
       const claim = await slot.agent.claimStronghold(tile.q, tile.r, starterSquad, slot.entry.trap);
       trackProof('garrison_commit');
-      snap = claim.snapshot;
       console.log(
         `  • ${slot.entry.callsign.padEnd(13)} claimed Stronghold (${tile.q},${tile.r}) [${tile.biome}] T${claim.tile.threatTier} (${claim.proveTimeMs}ms Groth16)`,
       );
@@ -563,6 +563,16 @@ export async function runArena(config: ArenaConfig): Promise<void> {
           }
         }
 
+        // Push the fog back: agents only see what they have explored
+        if ((me.scanEnergy ?? 0) > 0) {
+          const known = new Set(realm.tiles.map((t) => `${t.q},${t.r}`));
+          const edge = realm.tiles
+            .filter((t) => hexDistance(primaryTile.q, primaryTile.r, t.q, t.r) <= 4)
+            .flatMap((t) => hexNeighbors(t.q, t.r, realm.gridSize))
+            .find((c) => !known.has(`${c.q},${c.r}`));
+          if (edge) await slot.agent.exploreTile(edge.q, edge.r).catch(() => {});
+        }
+
         // 8. Scout a rival sealed tile periodically
         if (me.gold >= 30 && now - slot.lastScoutAt >= 9000) {
           const rivalTile = realm.tiles.find(
@@ -637,7 +647,9 @@ export async function runArena(config: ArenaConfig): Promise<void> {
       await sleep(800);
     }
 
-    const finalSnap = await agents[0].agent.getRealm();
+    // Rivals' purses and distant hexes are hidden, so every agent reports its own
+    const finalSnaps = await Promise.all(agents.map((slot) => slot.agent.getRealm()));
+    const finalSnap = finalSnaps[0];
 
     console.log('\n====================================================================');
     console.log('  ARENA SUMMARY — MULTI-WALLET AUTONOMOUS STRESS-TEST COMPLETE');
@@ -663,7 +675,8 @@ export async function runArena(config: ArenaConfig): Promise<void> {
     console.log('--------------------------------------------------------------------');
 
     const rows = agents
-      .map((slot) => {
+      .map((slot, i) => {
+        const finalSnap = finalSnaps[i];
         const lord = finalSnap.lords[slot.agent.address];
         const tilesOwned = finalSnap.tiles.filter((t) => t.owner === slot.agent.address).length;
         const relicsHeld = finalSnap.relics.filter((r) => r.owner === slot.agent.address).length;

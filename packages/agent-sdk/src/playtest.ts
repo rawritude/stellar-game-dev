@@ -66,10 +66,16 @@ function pickStrongholdTiles(
   return [first, second];
 }
 
+/**
+ * Two scripted wallets that must meet at the same Rift, so they read the whole map with the node's
+ * HEX_OBSERVER_KEY. Real agents only see what they have explored.
+ */
 export async function runPlaytest(
   nodeUrl = process.env.HEX_NODE_URL ?? 'http://localhost:3001',
   realmId = Number(process.env.HEX_REALM_ID) || 1,
 ): Promise<void> {
+  const observerKey = process.env.HEX_OBSERVER_KEY;
+  assert(observerKey, 'Set HEX_OBSERVER_KEY (16+ characters) here and on the World Node to run the playtest');
   console.log('====================================================================');
   console.log('  HEX & DAGGER — Multi-Wallet External Agent ZK Playtest');
   console.log(`  World Node: ${nodeUrl} | Realm #${realmId}`);
@@ -82,6 +88,7 @@ export async function runPlaytest(
     color: '#38bdf8',
     isAgent: true,
     signRequests: true,
+    observerKey,
   });
   const agentB = new HexDaggerAgent({
     nodeUrl,
@@ -90,6 +97,7 @@ export async function runPlaytest(
     color: '#f43f5e',
     isAgent: true,
     signRequests: true,
+    observerKey,
   });
 
   const proofLog: Array<{ circuit: string; prover: string; proveMs: number; verified: boolean }> = [];
@@ -118,7 +126,7 @@ export async function runPlaytest(
     );
 
     // Ensure there is an open Rift Dungeon to battle (prefer easiest open Rift)
-    let realm = regB.snapshot;
+    let realm = await agentB.getRealm();
     const allOpenRifts = realm.rifts.filter((r) => r.status === 'open');
     const riftGuardians = (r: (typeof allOpenRifts)[number]) =>
       r.guardians.vanguard + r.guardians.ranger + r.guardians.arcanist + r.guardians.raider;
@@ -126,9 +134,9 @@ export async function runPlaytest(
       .filter((r) => r.collapsesAt - Date.now() >= 45_000)
       .sort((a, b) => riftGuardians(a) - riftGuardians(b))[0];
     if (!openRift) {
-      const spawned = await agentA.spawnRift();
-      openRift = spawned.rift ?? allOpenRifts.sort((a, b) => b.collapsesAt - a.collapsesAt)[0];
-      realm = spawned.snapshot;
+      await agentA.spawnRift();
+      realm = await agentA.getRealm();
+      openRift = realm.rifts.filter((r) => r.status === 'open').sort((a, b) => b.collapsesAt - a.collapsesAt)[0];
     }
     assert(openRift && openRift.status === 'open', 'Expected an open Rift Dungeon');
     const guardianCount =

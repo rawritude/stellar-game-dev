@@ -122,9 +122,11 @@ import {
 } from '@hex-and-dagger/game-core';
 import { createMechanicalRift, generateRealmTiles } from './engine/mapGen.js';
 import {
+  SPECTATOR,
   filterEventsForViewer,
   getWarbandMemberSet,
   projectSnapshotForViewer,
+  redactRivalProfile,
 } from './fog.js';
 import type { PersistedRealmState } from './persistence.js';
 import {
@@ -170,6 +172,8 @@ const INBOX_EVENTS = new Set([
   'treaty_expired',
   'location_exposed',
 ]);
+
+const RANDOM_MAP_CHART_SECRET = randomBytes(32).toString('hex');
 
 export class WorldEngine {
   readonly realmId: number;
@@ -1186,21 +1190,21 @@ export class WorldEngine {
     }
   }
 
+  /** What one lord may see. Without an address this is the spectator view, never the whole map. */
   getSnapshotForViewer(
     viewerAddress?: string | null,
     options?: { sparse?: boolean; maxPublicLords?: number },
   ): RealmSnapshot {
     const snapshot = this.getSnapshot();
-    if (!viewerAddress) return snapshot;
     return {
       ...projectSnapshotForViewer(snapshot, viewerAddress, this.exploredByLord, options),
-      inbox: this.inboxes.get(viewerAddress) ?? [],
+      inbox: (viewerAddress && this.inboxes.get(viewerAddress)) || [],
     };
   }
 
-  getEventsForViewer(sinceId: number, viewerAddress?: string | null): GameEvent[] {
+  getEventsForViewer(sinceId: number, viewer?: string | null): GameEvent[] {
     const recent = this.getEventsSince(sinceId);
-    if (!viewerAddress) return recent;
+    const viewerAddress = viewer || SPECTATOR;
     const snapshot = this.getSnapshot();
     const warbandMembers = getWarbandMemberSet(snapshot, viewerAddress);
     const activeVision = computeActiveVisionSet(snapshot.tiles, viewerAddress, warbandMembers);
@@ -1234,7 +1238,6 @@ export class WorldEngine {
         isAgent: lord.isAgent,
         color: lord.color,
         essence: lord.essence,
-        gold: lord.gold,
         tiles: ownedCountByLord.get(lord.address) ?? 0,
         relics: relicCountByLord.get(lord.address) ?? 0,
         victories: lord.victories,
@@ -1250,7 +1253,7 @@ export class WorldEngine {
     return entries;
   }
 
-  getPaginatedLords(search = '', limit = 25, offset = 0): PaginatedLordsResult {
+  getPaginatedLords(search = '', limit = 25, offset = 0, viewer: string | null = null): PaginatedLordsResult {
     const safeLimit = Math.max(1, Math.min(100, Number.isFinite(limit) ? Math.floor(limit) : 25));
     const safeOffset = Math.max(0, Number.isFinite(offset) ? Math.floor(offset) : 0);
     const needle = search.trim().toLowerCase();
@@ -1261,8 +1264,9 @@ export class WorldEngine {
         tilesByLord.set(tile.owner, (tilesByLord.get(tile.owner) ?? 0) + 1);
       }
     }
+    const allies = viewer ? getWarbandMemberSet(base, viewer) : new Set<string>();
     const all = Object.values(base.lords).map((l) => ({
-      ...l,
+      ...(allies.has(l.address) ? l : redactRivalProfile(l)),
       tiles: tilesByLord.get(l.address) ?? 0,
     }));
     const filtered = needle
@@ -1274,8 +1278,7 @@ export class WorldEngine {
       : all;
     filtered.sort((a, b) => {
       if (b.essence !== a.essence) return b.essence - a.essence;
-      if (b.victories !== a.victories) return b.victories - a.victories;
-      return b.gold - a.gold;
+      return b.victories - a.victories;
     });
     return {
       lords: filtered.slice(safeOffset, safeOffset + safeLimit),
@@ -4600,8 +4603,10 @@ export class WorldEngine {
     if (process.env.MAP_CHART_SECRET) {
       return process.env.MAP_CHART_SECRET;
     }
+    // This repo is public, so a fixed fallback would let anyone forge a chart of the whole map
+    if (!process.env.DEPLOYER_SECRET) return RANDOM_MAP_CHART_SECRET;
     return createHash('sha256')
-      .update('hex-and-dagger-map-chart-v1:' + (process.env.DEPLOYER_SECRET || 'local-node-key'))
+      .update('hex-and-dagger-map-chart-v1:' + process.env.DEPLOYER_SECRET)
       .digest('hex');
   }
 

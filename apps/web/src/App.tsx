@@ -47,6 +47,7 @@ import {
   isRealmSocketOpen,
   realmApi,
   spawnRealm,
+  setViewDeniedHandler,
   switchRealmSubscription,
   type ArenaDemoAgentInfo,
   type BattleReportPayload,
@@ -713,6 +714,13 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    setViewDeniedHandler(() =>
+      pushToast('error', 'This wallet could not sign in, so you only see the public map. A Quick Play lord always works.'),
+    );
+    return () => setViewDeniedHandler(null);
+  }, [pushToast]);
 
   useEffect(() => {
     if (!bootRealmReady) return;
@@ -1436,7 +1444,6 @@ export function App() {
           q,
           r,
           scanHash,
-          fogView: true,
         });
         if (res.snapshot && activeRealmIdRef.current === realmId) {
           setSnapshot(res.snapshot);
@@ -2223,7 +2230,6 @@ export function App() {
           r,
           kind,
           ...(note ? { note } : {}),
-          fogView: true,
         };
         const auth = await signActionPayload(body);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2280,7 +2286,6 @@ export function App() {
           address: activeWallet.address,
           q,
           r,
-          fogView: true,
         };
         const auth = await signActionPayload(body);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };

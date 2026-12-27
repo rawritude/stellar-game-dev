@@ -13,8 +13,9 @@ test in `apps/node/src/mechanics.test.ts` (`pnpm test:mechanics`). Balance numbe
    uploading new keys to the deployed `zk_veil` contracts and shipping the matching `.zkey` files.
 2. **Fresh clones cannot prove anything.** `*.zkey` files are ignored by git, and rebuilding makes keys that
    do not match the deployed contracts. Publish the final `.zkey` files (about 0.5 MB each) with the new keys.
-3. **Fog of war can be bypassed.** `GET /api/realm` without `viewer` returns the whole map, and
-   `?viewer=<address>` is not authenticated. The SDK and test suites rely on the full view.
+3. **Extension wallets (Freighter, Varial) cannot play.** The web client registers their session key without the
+   wallet signature the server requires, so every action is refused. They see the public map and a message
+   saying so. Quick Play and imported keys work.
 4. **The contracts have their own combat and economy numbers.** They were not changed or redeployed.
 
 ## Fixed: exploits
@@ -31,6 +32,10 @@ test in `apps/node/src/mechanics.test.ts` (`pnpm test:mechanics`). Balance numbe
 | A besieged hex could be re-sealed with a counter | always |
 | Delve results were readable from public drand data before choosing | 60 of 60 predicted |
 | Trading a hex between two accounts minted Essence | 15 per trade |
+| `/api/realm`, `/api/events`, deed lookups and WebSockets showed the whole map, or any lord's view, to anyone | 256 of 256 hexes |
+| Action replies held the whole map unless the client asked for fog, and `fogView: false` skipped the fog rules | always |
+| Shared map charts were signed with a key found in this repo, so a chart of the whole map could be forged | always |
+| Lord search and the ladder showed every rival's Gold, and march proofs showed where the march left from | always |
 
 ## Fixed: broken behaviour
 
@@ -89,8 +94,16 @@ Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 h
 - Optional browser alerts for sieges, arrivals and full storage while the game is open in a background tab.
 - Upgrade prices are always visible, timers read "5h 12m", and the harvest preview uses the server's formula.
 
+## How the fog is enforced
+
+The server decides what each lord sees. A signed `view-token` action returns a token for reading that lord's map, and
+signed actions reply with the signer's own view. Everyone else gets one empty clearing. Tests and operators can read
+the whole map only if the node was started with `HEX_OBSERVER_KEY`. `pnpm test:dark-forest` check 11 tries the bypasses.
+
 ## Known gaps
 
+- Anyone can make many wallets. Each one shows a different unowned clearing of up to 19 hexes before settling, so a
+  patient player can still learn some terrain, but never another lord's hexes.
 - Turtle is still the weakest style in two-week seasons, and the Goofy Decoy Banner has no measurable value in the simulator,
   which does not model bluffing.
 - Peepbow is rarely worth fielding in defense behind a level 2 or 3 Keep.

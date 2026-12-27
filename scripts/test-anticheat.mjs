@@ -48,6 +48,13 @@ const {
 } = await import(path.join(ROOT_DIR, 'circuits/prover.mjs'));
 
 const NODE_URL = (process.env.HEX_NODE_URL ?? 'http://localhost:3001').replace(/\/+$/, '');
+
+// The suite compares what lords see with the real map, so the node must be started with the same key.
+const OBSERVER_KEY = process.env.HEX_OBSERVER_KEY ?? '';
+if (OBSERVER_KEY.length < 16) {
+  console.error('Set HEX_OBSERVER_KEY (16+ characters) here and on the World Node to run this suite.');
+  process.exit(1);
+}
 const REALM_ID = Number(process.env.HEX_REALM_ID) || 1;
 const WS_URL = NODE_URL.replace(/^http/, 'ws') + '/ws';
 
@@ -114,7 +121,9 @@ async function signedRealmPost(realmId, wallet, endpoint, body = {}, opts = {}) 
 }
 
 async function getRealm(realmId = REALM_ID) {
-  const res = await fetch(`${NODE_URL}/api/realm?realmId=${realmId}`);
+  const res = await fetch(`${NODE_URL}/api/realm?realmId=${realmId}`, {
+    headers: { 'x-hex-observer-key': OBSERVER_KEY },
+  });
   const data = await res.json();
   assert.equal(res.status, 200, `GET /api/realm failed (${res.status}): ${JSON.stringify(data)}`);
   return data;
@@ -354,11 +363,8 @@ async function runSuite() {
       'pending',
       `Expected proposed treaty status='pending', got ${propose.data.treaty?.status}`,
     );
-    assert.equal(
-      propose.data.snapshot.lords[victim.address].gold,
-      victimBefore,
-      `Victim Gold drained on proposal! Before=${victimBefore}g, After=${propose.data.snapshot.lords[victim.address].gold}g`,
-    );
+    const victimAfter = (await getRealm()).lords[victim.address].gold;
+    assert.equal(victimAfter, victimBefore, `Victim Gold drained on proposal! Before=${victimBefore}g, After=${victimAfter}g`);
     assert.equal(
       propose.data.snapshot.lords[treatyProposer.address].gold,
       proposerBefore - 200,
@@ -388,15 +394,11 @@ async function runSuite() {
       'declined',
       `Expected declined treaty status='declined', got ${decline.data.treaty?.status}`,
     );
-    assert.equal(
-      decline.data.snapshot.lords[treatyProposer.address].gold,
-      proposerBefore,
-      `Expected proposer Gold refunded to ${proposerBefore}g, got ${decline.data.snapshot.lords[treatyProposer.address].gold}g`,
-    );
-    assert.equal(
-      decline.data.snapshot.lords[victim.address].gold,
-      victimBefore,
-      `Expected victim Gold unchanged at ${victimBefore}g, got ${decline.data.snapshot.lords[victim.address].gold}g`,
+    const { lords } = await getRealm();
+    assert.deepEqual(
+      [lords[treatyProposer.address].gold, lords[victim.address].gold],
+      [proposerBefore, victimBefore],
+      'Declining must refund the proposer and leave the victim untouched',
     );
     return `pending preserved victim ${victimBefore}g, self-accept=${selfAccept.status}, declined refunded proposer ${proposerBefore}g`;
   });
@@ -409,8 +411,7 @@ async function runSuite() {
       const realmsRes = await fetch(`${NODE_URL}/api/realms`);
       const realmsData = await realmsRes.json();
       for (const summary of realmsData.realms ?? []) {
-        const rSnap = await fetch(`${NODE_URL}/api/realm?realmId=${summary.realmId}`);
-        const candidate = await rSnap.json();
+        const candidate = await getRealm(summary.realmId);
         if (!candidate.crownWinner) {
           targetRealmId = summary.realmId;
           snap = candidate;
@@ -668,12 +669,15 @@ async function runSuite() {
     });
     assert.equal(reg.status, 200, `register(poorLord) failed: ${reg.data.error}`);
     const bondCost = reg.data.snapshot.bondCost ?? 60;
-    const startGold = reg.data.lord.gold;
-    const targetSpend = Math.min(2000, startGold);
+    // Bounties need an explored hex, so scan one in the starting clearing first
+    const lit = reg.data.snapshot.tiles.find((t) => t.visibility === 'visible' && t.owner === null);
+    const scan = await signedPost(poorLord, 'explore-tile', { q: lit.q, r: lit.r });
+    assert.equal(scan.status, 200, `explore-tile(poorLord) failed (${scan.status}): ${scan.data.error}`);
+    const targetSpend = Math.min(2000, Math.floor(scan.data.snapshot.lords[poorLord.address].gold));
     const spend = await signedPost(poorLord, 'post-bounty', {
       kind: 'conquer_tile',
-      targetQ: victimTile.q,
-      targetR: victimTile.r,
+      targetQ: lit.q,
+      targetR: lit.r,
       rewardGold: targetSpend,
     });
     assert.equal(
@@ -954,9 +958,10 @@ async function runSuite() {
     );
 
     // 16c: Pick a tile strictly outside attacker's sparse fog vision/explored set
-    const attackerSparseRes = await fetch(
-      `${NODE_URL}/api/realm?realmId=${REALM_ID}&viewer=${encodeURIComponent(attacker.address)}&sparse=1`,
-    );
+    const attackerView = await signedPost(attacker, 'view-token');
+    const attackerSparseRes = await fetch(`${NODE_URL}/api/realm?realmId=${REALM_ID}&sparse=1`, {
+      headers: { 'x-hex-view-token': attackerView.data.token },
+    });
     assert.equal(attackerSparseRes.status, 200, `Sparse realm fetch failed (${attackerSparseRes.status})`);
     const attackerSparse = await attackerSparseRes.json();
     const attackerKnown = new Set((attackerSparse.tiles ?? []).map((t) => `${t.q},${t.r}`));

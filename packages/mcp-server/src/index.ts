@@ -1955,15 +1955,11 @@ server.tool(
   {
     q: z.number().int().min(0).max(31).describe('Hex axial q coordinate (0..31) to scan and uncover.'),
     r: z.number().int().min(0).max(31).describe('Hex axial r coordinate (0..31) to scan and uncover.'),
-    fogView: z
-      .boolean()
-      .optional()
-      .describe('If true, request the fog-projected snapshot in the response.'),
   },
-  async ({ q, r, fogView }) => {
+  async ({ q, r }) => {
     try {
       const me = await ensureReady();
-      const res = await me.exploreTile(q, r, { fogView: fogView ?? false });
+      const res = await me.exploreTile(q, r);
       const riftEcho = res.riftEcho ?? null;
       const riftEchoHint = riftEcho
         ? `${riftEcho.intensity.charAt(0).toUpperCase()}${riftEcho.intensity.slice(1)} Rift hum ${riftEcho.distance} ${riftEcho.distance === 1 ? 'hex' : 'hexes'} ${riftEcho.direction}`

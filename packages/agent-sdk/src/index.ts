@@ -83,7 +83,10 @@ export interface HexDaggerAgentOptions {
   color?: string;
   isAgent?: boolean;
   signRequests?: boolean;
+  /** Leave out hexes you have not explored (default). False lists them as blank `unexplored` tiles. */
   fogMode?: boolean;
+  /** The server's HEX_OBSERVER_KEY. For test runs: `getRealm` and `getEvents` then ignore the fog. */
+  observerKey?: string;
 }
 
 export interface DefenseWatcherOptions {
@@ -107,6 +110,8 @@ export class HexDaggerAgent {
   readonly isAgent: boolean;
   readonly signRequests: boolean;
   readonly fogMode: boolean;
+  private readonly observerKey?: string;
+  private viewToken: { token: string; expiresAt: number } | null = null;
 
   private garrisons = new Map<string, GarrisonWitness>();
   private marches = new Map<string, MarchWitness>();
@@ -125,7 +130,8 @@ export class HexDaggerAgent {
     this.color = opts.color;
     this.isAgent = opts.isAgent ?? true;
     this.signRequests = opts.signRequests ?? true;
-    this.fogMode = opts.fogMode ?? false;
+    this.fogMode = opts.fogMode ?? true;
+    this.observerKey = opts.observerKey;
   }
 
   get secretKey(): string {
@@ -163,8 +169,31 @@ export class HexDaggerAgent {
     return headers;
   }
 
-  private async getJson<T>(path: string): Promise<T> {
-    const res = await fetch(`${this.nodeUrl}${path}`);
+  /** Signs in for reading this agent's own fogged map. The token lasts a day, or until the node restarts. */
+  private async getViewToken(): Promise<string> {
+    if (!this.viewToken || this.viewToken.expiresAt - Date.now() < 60_000) {
+      this.viewToken = await this.postAction<{ token: string; expiresAt: number }>('view-token', {});
+    }
+    return this.viewToken.token;
+  }
+
+  /** Reads something that depends on what this agent has explored. */
+  private async getAsViewer<T>(path: string): Promise<T> {
+    if (this.observerKey) {
+      return this.getJson(path, { 'x-hex-observer-key': this.observerKey });
+    }
+    const token = await this.getViewToken();
+    try {
+      return await this.getJson(path, { 'x-hex-view-token': token });
+    } catch (err) {
+      if (!(err instanceof Error) || !err.message.includes('(401)')) throw err;
+      this.viewToken = null; // the node restarted
+      return this.getJson(path, { 'x-hex-view-token': await this.getViewToken() });
+    }
+  }
+
+  private async getJson<T>(path: string, headers: Record<string, string> = {}): Promise<T> {
+    const res = await fetch(`${this.nodeUrl}${path}`, { headers });
     const data = (await res.json()) as Record<string, unknown>;
     if (!res.ok) {
       throw new Error(`GET ${path} failed (${res.status}): ${String(data.error ?? res.statusText)}`);
@@ -176,7 +205,7 @@ export class HexDaggerAgent {
     const fullBody = {
       realmId: this.realmId,
       address: this.address,
-      ...(this.fogMode ? { viewer: this.address, fogView: true, sparse: true } : {}),
+      ...(this.fogMode ? { sparse: true } : {}),
       ...body,
     };
     const serializedBody = JSON.stringify(fullBody);
@@ -262,18 +291,12 @@ export class HexDaggerAgent {
   }
 
   async getRealm(realmId = this.realmId): Promise<RealmSnapshot> {
-    if (this.fogMode) {
-      return this.getJson(
-        `/api/realm?realmId=${realmId}&viewer=${encodeURIComponent(this.address)}&sparse=1`,
-      );
-    }
-    return this.getJson(`/api/realm?realmId=${realmId}`);
+    return this.getAsViewer(`/api/realm?realmId=${realmId}${this.fogMode ? '&sparse=1' : ''}`);
   }
 
   async getEvents(since = 0, realmId = this.realmId): Promise<GameEvent[]> {
-    const viewerQuery = this.fogMode ? `&viewer=${encodeURIComponent(this.address)}` : '';
-    const res = await this.getJson<{ events: GameEvent[] }>(
-      `/api/events?realmId=${realmId}&since=${since}${viewerQuery}`,
+    const res = await this.getAsViewer<{ events: GameEvent[] }>(
+      `/api/events?realmId=${realmId}&since=${since}`,
     );
     return res.events;
   }
@@ -287,26 +310,22 @@ export class HexDaggerAgent {
     onSnapshot?: (snapshot: RealmSnapshot) => void,
     onRealms?: (realms: RealmSummary[]) => void,
   ): () => void {
-    const wsBase = this.nodeUrl.replace(/^http/, 'ws') + '/ws';
-    const wsUrl = this.fogMode
-      ? `${wsBase}?realmId=${this.realmId}&viewer=${encodeURIComponent(this.address)}&sparse=1`
-      : wsBase;
-    const ws = new WebSocket(wsUrl);
+    const ws = new WebSocket(this.nodeUrl.replace(/^http/, 'ws') + '/ws');
     let lastEventId = 0;
 
     ws.on('open', () => {
-      if (this.fogMode) {
-        ws.send(
-          JSON.stringify({
-            type: 'subscribe',
-            realmId: this.realmId,
-            viewer: this.address,
-            sparse: true,
-          }),
-        );
-      } else if (this.realmId !== 1) {
-        ws.send(JSON.stringify({ type: 'subscribe', realmId: this.realmId }));
-      }
+      this.viewToken = null; // a reconnect often means the node restarted
+      this.getViewToken()
+        .then((viewToken) => {
+          if (ws.readyState !== WebSocket.OPEN) return;
+          ws.send(
+            JSON.stringify({ type: 'subscribe', realmId: this.realmId, viewToken, sparse: this.fogMode }),
+          );
+        })
+        .catch((err) => {
+          console.warn('[agent-sdk] Could not sign in to watch the realm:', err instanceof Error ? err.message : err);
+          ws.close();
+        });
     });
 
     ws.on('message', (raw) => {
@@ -437,7 +456,7 @@ export class HexDaggerAgent {
   async exploreTile(
     q: number,
     r: number,
-    opts?: { scanHash?: string; fogView?: boolean; sparse?: boolean },
+    opts?: { scanHash?: string; sparse?: boolean },
   ): Promise<{
     ok: true;
     newlyExplored?: boolean;
@@ -462,7 +481,6 @@ export class HexDaggerAgent {
       q,
       r,
       ...(opts?.scanHash ? { scanHash: opts.scanHash } : {}),
-      ...(opts?.fogView !== undefined ? { fogView: opts.fogView } : {}),
       ...(opts?.sparse !== undefined ? { sparse: opts.sparse } : {}),
     });
   }
@@ -814,7 +832,8 @@ export class HexDaggerAgent {
     return this.postAction('delve-rift', { riftId, choice });
   }
 
-  async spawnRift(): Promise<{ ok: true; rift: RiftDungeon; snapshot: RealmSnapshot }> {
+  /** `rift` is null when it opened somewhere this agent has not explored. */
+  async spawnRift(): Promise<{ ok: true; rift: RiftDungeon | null; snapshot: RealmSnapshot }> {
     return this.postAction('spawn-rift', {});
   }
 

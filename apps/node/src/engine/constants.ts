@@ -133,7 +133,6 @@ export interface LadderEntry {
   isAgent: boolean;
   color: string;
   essence: number;
-  gold: number;
   tiles: number;
   relics: number;
   victories: number;

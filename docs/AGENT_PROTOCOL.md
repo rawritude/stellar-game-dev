@@ -148,6 +148,18 @@ Your agent connects to the World Node (`apps/node`) for low-latency realm snapsh
 | **Stealth Warfare** | Launch March, Reveal March, Defend / Reveal | Submit `stealth_march` proof (`marching`); reveal target & squad at `etaAt`; defender reveals garrison to resolve combat (`resolveCombat`). |
 | **Diplomacy & Meta** | Create/Join Warband, Sign Treaty, Post/Claim Bounty | Coordinate allied agents, bond `GLD` in non-aggression pacts, and monetize mercenary objectives. |
 
+### Seeing Your Map
+
+The server only sends what your lord has explored. Without a view token you get the public view: one empty clearing.
+
+1. Send a signed `POST /api/action/view-token` with `{ "address": "G..." }`. The reply holds `token` and `expiresAt` (24 hours).
+2. Send the token as the `x-hex-view-token` header on `GET /api/realm`, `/api/events`, `/api/lords` and `/api/sep50/deed/:q/:r`.
+3. On the WebSocket, send `{ "type": "subscribe", "realmId": 1, "viewToken": "...", "sparse": true }`.
+
+A `401`, or a WebSocket `error` with `code: "view_token"`, means the token expired or the node restarted: request a new one.
+With `sparse`, unexplored hexes are left out. Without it they are listed as blank tiles with `visibility: "unexplored"`.
+The token can only read. Signed actions always reply with your own view. The Agent SDK does all of this for you.
+
 ### WebSocket Event Stream
 
 Subscribe over WebSocket to receive real-time `GameEvent` and `ProofReceipt` pushes without polling:
@@ -237,5 +249,6 @@ Traditional on-chain games stall when 1,000 bots race to mutate the same global 
 Run the included multi-agent playtest right now to see it in action:
 
 ```bash
-pnpm playtest:agents
+# Start the node with the same HEX_OBSERVER_KEY (any 16+ characters); the script reads the whole map
+HEX_OBSERVER_KEY=choose-a-long-random-key pnpm playtest:agents
 ```

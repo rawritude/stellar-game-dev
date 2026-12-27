@@ -1881,7 +1881,7 @@ await agent.claimStronghold(4, 4);`;
                         </span>
                       </div>
                       <div className="mono" style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 2 }}>
-                        Prover: {shortAddress(pr.prover)} · Signals: [{pr.publicSignals.slice(0, 2).map((s) => s.length > 10 ? s.slice(0, 8) + '…' : s).join(', ')}]
+                        Prover: {shortAddress(pr.prover)} · {pr.publicSignals.length === 0 ? 'Details hidden by the fog' : `Signals: [${pr.publicSignals.slice(0, 2).map((s) => s.length > 10 ? s.slice(0, 8) + '…' : s).join(', ')}]`}
                       </div>
                       {proofObj && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 5 }}>

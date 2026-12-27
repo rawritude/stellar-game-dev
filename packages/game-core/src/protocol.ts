@@ -123,7 +123,6 @@ export interface PlaceBeaconRequest {
   r: number;
   kind: BeaconKind;
   note?: string;
-  fogView?: boolean;
 }
 
 export interface PlaceBeaconResponse {
@@ -136,7 +135,6 @@ export interface PlaceBeaconResponse {
 export interface BroadcastLocationRequest {
   q: number;
   r: number;
-  fogView?: boolean;
 }
 
 export interface BroadcastLocationResponse {
@@ -150,7 +148,6 @@ export interface BroadcastLocationResponse {
 
 export interface ImportMapChartRequest {
   chart: CartographerChart;
-  fogView?: boolean;
 }
 
 export interface ImportMapChartResponse {

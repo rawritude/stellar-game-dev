@@ -168,7 +168,8 @@ pnpm dev:node
 pnpm dev:web
 
 # 5. Watch autonomous AI agents battle each other in real time!
-pnpm playtest:agents
+# Start the node with the same HEX_OBSERVER_KEY (any 16+ characters); the script reads the whole map
+HEX_OBSERVER_KEY=choose-a-long-random-key pnpm playtest:agents
 ```
 
 > **Note:** Use Node 22.15 or newer (`.nvmrc`). `pnpm build:circuits` is required on a fresh clone because proving keys (`*.zkey`) are not committed. It also regenerates the verification keys, which then no longer match the deployed contracts: see [docs/AUDIT.md](docs/AUDIT.md).
@@ -240,7 +241,7 @@ docker compose up --build
 Open `http://localhost:3001` once the healthcheck passes (`/api/health`).
 
 - **Persistence:** Active shard state is flushed atomically to the named volume `hex_dagger_data` (`/app/apps/node/data`).
-- **Optional environment variables:** `PORT` (default `3001`), `CORS_ORIGIN` (default `*`, supports comma-separated origins), `RESET_PERSISTENCE=1` (boot fresh shards), `DISABLE_RATE_LIMIT=1` (bypass built-in per-IP token-bucket rate limits during load tests).
+- **Optional environment variables:** `PORT` (default `3001`), `CORS_ORIGIN` (default `*`, supports comma-separated origins), `RESET_PERSISTENCE=1` (boot fresh shards), `DISABLE_RATE_LIMIT=1` (bypass built-in per-IP token-bucket rate limits during load tests), `MAP_CHART_SECRET` (keeps shared map charts valid across restarts; random by default), `HEX_OBSERVER_KEY` (16+ characters; whoever sends it as `x-hex-observer-key` reads the whole map, so set it only for the live test suites).
 - **Rate limits (default, per IP):** `20 req/min` on Testnet TX endpoints (`testnet-fund`, `testnet-build-tx`, `testnet-submit-tx`), `10 req/min` on `/api/realms/spawn`, and `240 req/min` on all other `/api/action/*` routes.
 
 ---
