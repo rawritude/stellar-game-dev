@@ -20,7 +20,7 @@ import type {
   UnitKey,
   SeasonPace,
 } from '@hex-and-dagger/game-core';
-import { signActionPayload, type ActionAuthHeaders } from './wallet';
+import { resendWalletApproval, signActionPayload, type ActionAuthHeaders } from './wallet';
 
 export type {
   ExploreTileDiscovery,
@@ -334,7 +334,7 @@ export function setViewDeniedHandler(handler: (() => void) | null): void {
   onViewDenied = handler;
 }
 
-async function requestViewToken(address: string): Promise<string | null> {
+async function requestViewToken(address: string, retry = true): Promise<string | null> {
   const body = { address };
   const auth = await signActionPayload(body);
   if (!auth) return null;
@@ -348,6 +348,7 @@ async function requestViewToken(address: string): Promise<string | null> {
     },
     body: JSON.stringify(body),
   });
+  if (res.status === 401 && retry && resendWalletApproval()) return requestViewToken(address, false);
   if (!res.ok) throw new Error(`Could not sign in to your map (${res.status})`);
   const data = (await res.json()) as { token: string; expiresAt: number };
   viewTokenCache = { address, token: data.token, expiresAt: data.expiresAt };
@@ -543,6 +544,21 @@ export function fetchCircuitArtifactViaWs(
 }
 
 async function postAction(
+  path: string,
+  body: Record<string, unknown>,
+  timeoutMs?: number,
+): Promise<ActionResponse> {
+  try {
+    return await sendAction(path, body, timeoutMs);
+  } catch (err) {
+    // Refused before anything happened, so sending the action again is safe
+    const unknownSigner = err instanceof Error && err.message === 'Invalid Stellar Ed25519 signature';
+    if (!unknownSigner || !resendWalletApproval()) throw err;
+    return sendAction(path, body, timeoutMs);
+  }
+}
+
+async function sendAction(
   path: string,
   body: Record<string, unknown>,
   timeoutMs = 5000,

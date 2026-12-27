@@ -150,7 +150,7 @@ export function buildAgenda(
   if (full.length > 0) {
     items.push({ id: 'storage', title: `${full.length} ${full.length === 1 ? 'hex is' : 'hexes are'} full: collect income`, tone: 'ready' });
   } else if (next) {
-    items.push({ id: 'storage', title: 'Storage is full', at: next.at, tone: 'wait' });
+    items.push({ id: 'storage', title: 'Storage fills up', at: next.at, tone: 'wait' });
   }
 
   const order = { danger: 0, ready: 1, wait: 2 };

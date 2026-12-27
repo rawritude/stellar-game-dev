@@ -47,10 +47,16 @@ export const TodayPanel: React.FC<TodayPanelProps> = ({
             <div><b>{deeds}</b><span>{deeds === 1 ? 'Deed' : 'Deeds'}</span></div>
           </div>
         )}
+        {snapshot.activeCataclysm && (
+          <p className="today-note">
+            <b style={{ color: '#fbcfe8' }}>{snapshot.activeCataclysm.name}</b>, {until(snapshot.activeCataclysm.endsAt, nowMs)} left:{' '}
+            {snapshot.activeCataclysm.desc}
+          </p>
+        )}
         <p className="today-note">
           Take the Crown with {goal.text}.
           {snapshot.seasonEndsAt ? ' If nobody does, the most Essence wins.' : ''}
-          {me && leader && leader.address !== myAddress
+          {me && leader && Math.floor(leader.essence - me.essence) > 0
             ? ` ${leader.callsign} leads by ${Math.max(0, Math.floor(leader.essence - me.essence)).toLocaleString()}.`
             : ''}
         </p>

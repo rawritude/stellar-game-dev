@@ -30,6 +30,7 @@ import {
   issueViewToken,
   isValidStellarAddress,
   registerSessionKey,
+  verifySessionApproval,
   requireStellarAuth,
   sanitizeDisplayText,
   verifySignedAction,
@@ -606,7 +607,12 @@ const ACTION_HANDLERS: Record<string, ActionHandler> = {
         ? body.signature.trim()
         : undefined;
 
-    if (headerSig) {
+    if (typeof body.walletSignature === 'string') {
+      const { walletSignature } = body as { walletSignature: string };
+      if (!verifySessionApproval({ address, sessionPublicKey, expiresAt, walletSignature })) {
+        throw new ActionError('This wallet signed in a way the game cannot check. Try another wallet or Quick Play.', 401);
+      }
+    } else if (headerSig) {
       const verified = verifySignedAction({
         address: authMeta?.address ?? address,
         timestamp: authMeta?.timestamp,

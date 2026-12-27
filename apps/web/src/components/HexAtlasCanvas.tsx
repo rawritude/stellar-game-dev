@@ -88,7 +88,6 @@ import { TileHoverTooltip, classifyTargetTile } from './TileHoverTooltip';
 import {
   ChevronRight,
   Compass,
-  Crosshair,
   Radar,
 } from 'lucide-react';
 
@@ -471,14 +470,15 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     return false;
   });
 
-  // Auto-collapse minimap in fog mode until player explores >= 18 hexes (unless toggled manually)
+  // Auto-collapse minimap in fog mode until player explores >= 60 hexes (unless toggled manually)
   useEffect(() => {
     if (typeof showMinimap === 'boolean') {
       setMinimapCollapsed(!showMinimap);
       return;
     }
     if (userToggledMinimapRef.current || !snapshot) return;
-    if (fogModeActive && exploredCountValue < 18) {
+    // A small explored patch already fits on screen, so the minimap would only repeat it
+    if (fogModeActive && exploredCountValue < 60) {
       setMinimapCollapsed(true);
     } else {
       setMinimapCollapsed(false);
@@ -3611,7 +3611,12 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             94,
             distHexes,
           );
-          if (ind.visible) {
+          const keepInView =
+            keepScreenX > layout.leftReserve &&
+            keepScreenX < rect.width - layout.rightReserve &&
+            keepScreenY > 60 &&
+            keepScreenY < rect.height - 60;
+          if (ind.visible && !keepInView) {
             if (!homePillVisibleRef.current) {
               pillEl.style.display = 'inline-flex';
               homePillVisibleRef.current = true;
@@ -3996,6 +4001,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       <button
         ref={homePillRef}
         type="button"
+        className="home-pill"
         onClick={focusMyStronghold}
         title="Glide back to Your Keep (H)"
         style={{
@@ -4048,7 +4054,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         />
       )}
 
-      {/* Sleek Bottom Map Bar: Close · Region · World | My Keep | Auto-Scan */}
+      {/* Sleek Bottom Map Bar: Near · Area · Full | My Keep | Auto-Scan */}
       <div
         className={`game-panel map-controls ${leftCollapsed ? 'left-collapsed' : ''}`}
         style={{ flexWrap: 'nowrap', whiteSpace: 'nowrap' }}
@@ -4068,7 +4074,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         >
           {(['close', 'region', 'world'] as const).map((tier) => {
             const active = zoomLod === tier;
-            const label = tier === 'close' ? 'Close' : tier === 'region' ? 'Region' : 'World';
+            const label = tier === 'close' ? 'Near' : tier === 'region' ? 'Area' : 'Full';
             return (
               <button
                 key={tier}
@@ -4143,13 +4149,6 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               {myScanEnergy !== null ? ` · ${myScanEnergy}/${myScanEnergyMax}` : ''}
             </span>
           </button>
-        )}
-
-        {selectedCoord && (
-          <span className="mono map-coord" style={{ fontSize: 12, color: '#c4b5fd', paddingLeft: 2, whiteSpace: 'nowrap' }}>
-            <Crosshair size={11} style={{ display: 'inline', verticalAlign: '-1.5px', marginRight: 2 }} />
-            ({selectedCoord.q},{selectedCoord.r})
-          </span>
         )}
       </div>
 

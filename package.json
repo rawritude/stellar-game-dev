@@ -12,7 +12,7 @@
     "test:circuits": "pnpm --filter @hex-and-dagger/circuits test",
     "build:contracts": "scripts/build-contracts.sh",
     "test:contracts": "cargo test --workspace",
-    "test:unit": "pnpm --filter @hex-and-dagger/game-core test && pnpm --filter @hex-and-dagger/node exec tsx src/fog.test.ts && pnpm test:mechanics",
+    "test:unit": "pnpm --filter @hex-and-dagger/game-core test && pnpm --filter @hex-and-dagger/node exec tsx src/fog.test.ts && pnpm --filter @hex-and-dagger/node exec tsx src/auth.test.ts && pnpm test:mechanics",
     "test:mechanics": "pnpm --filter @hex-and-dagger/node exec tsx src/mechanics.test.ts",
     "sim:balance": "pnpm --filter @hex-and-dagger/node exec tsx src/testkit/sim.ts",
     "test:dark-forest": "pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-dark-forest.mjs",

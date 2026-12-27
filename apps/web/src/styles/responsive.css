@@ -8,12 +8,7 @@
   }
 }
 
-/* Narrow desktops: lift the minimap clear of the map controls when both panels are open */
 @media (max-width: 1380px) {
-  .minimap-dock,
-  .minimap-pill {
-    bottom: 106px; /* above the march strip, which reaches this far when both panels are open */
-  }
   .battle-report-card {
     width: min(318px, calc(100vw - 384px));
   }
@@ -86,9 +81,7 @@
   .battle-report-card {
     width: min(320px, calc(100vw - 340px));
   }
-  .quest-steps-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+
   .map-controls {
     left: 320px;
   }
@@ -129,9 +122,7 @@
     font-size: 11.5px;
     gap: 4px;
   }
-  .shard-size-tag {
-    display: none;
-  }
+
   .hud-pills {
     gap: 4px;
   }
@@ -147,12 +138,7 @@
   .cataclysm-pill {
     max-width: 150px;
   }
-  .relics-pill-trigger {
-    height: 22px;
-    padding: 0 3px;
-    font-size: 12px;
-    gap: 3px;
-  }
+
   .treasury-pill {
     padding-right: 4px;
   }
@@ -164,11 +150,7 @@
   .hud-right-group {
     gap: 4px;
   }
-  .auto-reveal-pill {
-    height: 28px;
-    padding: 0 7px;
-    font-size: 11.5px;
-  }
+
   .mute-icon-btn {
     width: 28px;
     height: 28px;
@@ -214,8 +196,7 @@
   }
   .map-controls,
   .map-controls.left-collapsed {
-    left: 50%;
-    transform: translateX(-50%);
+    left: 12px;
     bottom: 12px;
   }
   .minimap-dock,
@@ -259,7 +240,6 @@
   }
   .stat-pill,
   .shard-pill,
-  .auto-reveal-pill,
   .wallet-pill {
     height: 36px;
     font-size: 13px;
@@ -268,14 +248,7 @@
     width: 36px;
     height: 36px;
   }
-  .goal-suffix,
-  .treasury-info-btn,
-  .treasury-pill svg.lucide-crown,
   .cataclysm-pill img,
-  .hud-right-group .bgm-on,
-  .hud-right-group .bgm-off,
-  .map-controls .map-coord,
-  .auto-reveal-pill span,
   .stat-pill .label,
   .wallet-name {
     display: none;
@@ -300,19 +273,13 @@
   }
 
   /* Popovers span the screen instead of hanging off their pill */
-  .shard-popover,
-  .relic-vault-popover,
-  .upkeep-tooltip,
-  .wallet-popover,
-  .hud-pills [role='dialog'] {
-    position: fixed !important;
-    top: calc(var(--header-h) + 6px) !important;
-    left: 10px !important;
-    right: 10px !important;
-    width: auto !important;
-    max-width: none;
-    max-height: 70dvh;
-    overflow-y: auto;
+  .hud-popover {
+    position: fixed;
+    top: calc(var(--header-h) + 6px);
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: calc(100dvh - var(--header-h) - var(--nav-h) - 16px);
   }
 
   /* Bottom navigation */
@@ -394,6 +361,10 @@
   .minimap-pill {
     display: none;
   }
+  /* What is left of the map above an open sheet belongs to the hexes */
+  .app-shell:has(.right-drawer:not(.collapsed), .left-dock:not(.collapsed)) :is(.map-controls, .home-pill) {
+    visibility: hidden;
+  }
   .center-top-dock,
   .center-top-dock.left-collapsed,
   .center-top-dock.right-collapsed {
@@ -423,9 +394,7 @@
     width: auto;
     max-width: none;
   }
-  .targeting-legend,
-  .tutorial-expect-box,
-  .tutorial-step-dots {
+  .targeting-legend {
     display: none;
   }
 

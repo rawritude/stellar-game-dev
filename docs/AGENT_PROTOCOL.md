@@ -24,6 +24,26 @@ const payload = JSON.stringify({ action: 'claim_tile', q: 4, r: 5, ts: Date.now(
 const signature = kp.sign(Buffer.from(payload)).toString('base64');
 ```
 
+### Playing for a wallet that signs elsewhere
+
+If the lord's key lives in a wallet app, let a throwaway key act for it. The wallet signs one message, then every action is
+signed with the throwaway key while `address` stays the lord's.
+
+```ts
+import { sessionApprovalMessage } from '@hex-and-dagger/game-core';
+
+const approval = { address: lord, sessionPublicKey: throwaway.publicKey(), expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+const { signedMessage } = await wallet.signMessage(sessionApprovalMessage(approval)); // SEP-53, base64
+await fetch(`${nodeUrl}/api/action/register-session`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ ...approval, walletSignature: signedMessage }),
+});
+```
+
+An approval lasts at most 24 hours. A lord can have five keys at once. The node forgets them when it restarts, so on
+`Invalid Stellar Ed25519 signature` send the same approval again. No new wallet signature is needed.
+
 When settling directly on Soroban, the same keypair satisfies `caller.require_auth()` inside `realm-core`, `realm-gold`, and `realm-assets`.
 
 ---

@@ -1,3 +1,5 @@
+import { sessionApprovalMessage, type SessionApproval } from '@hex-and-dagger/game-core';
+
 type StellarSdkModule = typeof import('@stellar/stellar-sdk');
 
 let stellarSdkPromise: Promise<StellarSdkModule> | null = null;
@@ -14,62 +16,34 @@ export interface WalletIdentity {
   secret?: string; // Present for local Quick Play Stellar Ed25519 keypair
   callsign: string;
   color: string;
+  /** 'freighter' means any connected wallet. The name is kept because it is saved in players' browsers. */
   mode: 'quickplay' | 'freighter';
+  /** Which wallet it is, as the Stellar Wallets Kit names it. */
+  walletId?: string;
 }
 
 export type WalletSession = WalletIdentity;
 
 export const TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015';
 
-interface FreighterWindowApi {
-  isConnected?: () => Promise<boolean | { isConnected: boolean }>;
-  requestAccess?: () => Promise<string | { address?: string; publicKey?: string; error?: string | { message?: string } }>;
-  getAddress?: () => Promise<string | { address?: string; error?: string | { message?: string } }>;
-  getPublicKey?: () => Promise<string>;
-  getNetworkDetails?: () => Promise<{ network?: string; networkPassphrase?: string }>;
-  signTransaction?: (
-    xdr: string,
-    opts?: { networkPassphrase?: string; address?: string; network?: string },
-  ) => Promise<string | { signedTxXdr?: string; signedXdr?: string; xdr?: string; error?: string | { message?: string } }>;
-}
+const loadWalletKit = async () => (await import('./walletKit')).StellarWalletsKit;
 
-interface ExtensionWindow {
-  freighterApi?: FreighterWindowApi;
-  varial?: FreighterWindowApi;
-  varialApi?: FreighterWindowApi;
-}
+/** Thrown when the player backs out, so callers can stay quiet instead of showing an error. */
+export class WalletCancelled extends Error {}
 
-function getExtensionWalletApi(): { api: FreighterWindowApi; label: string } | null {
-  if (typeof window === 'undefined') return null;
-  const w = window as unknown as ExtensionWindow;
-  if (w.freighterApi) return { api: w.freighterApi, label: 'Freighter' };
-  if (w.varialApi) return { api: w.varialApi, label: 'Varial' };
-  if (w.varial) return { api: w.varial, label: 'Varial' };
-  return null;
-}
-
-function extractExtensionError(err: unknown, label: string): string {
-  if (!err) return `${label} request was rejected.`;
-  if (typeof err === 'string') {
-    if (/declin|reject|cancel|denied/i.test(err)) {
-      return `${label} request was rejected in the wallet extension.`;
-    }
-    return err;
-  }
-  if (typeof err === 'object') {
-    const rec = err as { message?: unknown; error?: unknown };
-    if (typeof rec.message === 'string' && rec.message.trim()) {
-      return extractExtensionError(rec.message, label);
-    }
-    if (typeof rec.error === 'string' && rec.error.trim()) {
-      return extractExtensionError(rec.error, label);
-    }
-  }
-  return `${label} encountered an unexpected error.`;
+function walletError(err: unknown): Error {
+  if (err instanceof Error) return err;
+  const raw = typeof err === 'string' ? err : (err as { message?: unknown } | null)?.message;
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (/closed the modal/i.test(text)) return new WalletCancelled(text);
+  if (/declin|reject|cancel|denied/i.test(text)) return new Error('You declined the request in your wallet.');
+  return new Error(text || 'Your wallet did not answer. Unlock it and try again.');
 }
 
 const STORAGE_KEY = 'hex_dagger_wallet_v1';
-const SESSION_KEY_PREFIX = 'hex_dagger_session_v1_';
+const LORDS_KEY = 'hex_dagger_lords_v1';
+const BROWSER_KEY_PREFIX = 'hex_dagger_browser_key_v2_';
+const BROWSER_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 
 export interface ActionAuthHeaders {
   address: string;
@@ -83,12 +57,16 @@ interface SignableKeypair {
   sign: (data: Uint8Array) => Uint8Array;
 }
 
+/** A key made in this browser, plus the wallet's signature that lets it play for the lord until it expires. */
+interface BrowserKey extends SessionApproval {
+  secret: string;
+  walletSignature: string;
+}
+
 let cachedWalletSecret: string | null = null;
 let cachedWalletKeypair: SignableKeypair | null = null;
-let cachedSessionOwner: string | null = null;
-let cachedSessionKeypair: SignableKeypair | null = null;
-const registeredSessionKeys = new Set<string>();
-const pendingSessionRegistrations = new Map<string, Promise<void>>();
+let cachedBrowserKey: BrowserKey | null = null;
+let browserKeyRegistration: { publicKey: string; promise: Promise<void> } | null = null;
 let lastSignedTimestamp = 0;
 
 function invalidateSigningCache(): void {
@@ -110,82 +88,93 @@ function nextSignedTimestamp(): string {
   return String(lastSignedTimestamp);
 }
 
-function getSessionStorageKey(address: string): string {
-  return `${SESSION_KEY_PREFIX}${address}`;
-}
-
-async function getOrCreateSessionKeypair(ownerAddress: string): Promise<SignableKeypair> {
-  if (cachedSessionOwner === ownerAddress && cachedSessionKeypair) {
-    return cachedSessionKeypair;
-  }
-
-  const { Keypair } = await loadStellarSdk();
-  const storageKey = getSessionStorageKey(ownerAddress);
-  let kp: SignableKeypair | null = null;
-
-  try {
-    const raw = sessionStorage.getItem(storageKey);
-    if (raw) {
-      const parsed = JSON.parse(raw) as { secret?: string };
-      if (typeof parsed?.secret === 'string' && parsed.secret.startsWith('S')) {
-        kp = Keypair.fromSecret(parsed.secret) as unknown as SignableKeypair;
-      }
-    }
-  } catch {
-    kp = null;
-  }
-
-  if (!kp) {
-    const generated = Keypair.random();
-    kp = generated as unknown as SignableKeypair;
+function loadBrowserKey(address: string): BrowserKey | null {
+  let key = cachedBrowserKey?.address === address ? cachedBrowserKey : null;
+  if (!key) {
     try {
-      sessionStorage.setItem(storageKey, JSON.stringify({ secret: generated.secret() }));
+      key = JSON.parse(localStorage.getItem(BROWSER_KEY_PREFIX + address) ?? 'null') as BrowserKey | null;
     } catch {
-      // ignore storage errors
+      key = null;
     }
   }
-
-  cachedSessionOwner = ownerAddress;
-  cachedSessionKeypair = kp;
-  return kp;
+  cachedBrowserKey = key && key.address === address && key.expiresAt - Date.now() > 60_000 ? key : null;
+  return cachedBrowserKey;
 }
 
-async function ensureSessionKeyRegistered(
-  ownerAddress: string,
-  sessionPublicKey: string,
-): Promise<void> {
-  const regKey = `${ownerAddress}:${sessionPublicKey}`;
-  if (registeredSessionKeys.has(regKey)) return;
-
-  const existing = pendingSessionRegistrations.get(regKey);
-  if (existing) {
-    await existing;
-    return;
-  }
-
-  const promise = (async () => {
-    const res = await fetch('/api/action/register-session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        address: ownerAddress,
-        sessionPublicKey,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-      }),
-    });
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-      throw new Error(data.error || data.message || `Session key registration failed (${res.status})`);
-    }
-    registeredSessionKeys.add(regKey);
-  })();
-
-  pendingSessionRegistrations.set(regKey, promise);
+function forgetBrowserKey(address: string): void {
+  cachedBrowserKey = null;
+  browserKeyRegistration = null;
   try {
-    await promise;
-  } finally {
-    pendingSessionRegistrations.delete(regKey);
+    localStorage.removeItem(BROWSER_KEY_PREFIX + address);
+  } catch {
+    // ignore storage errors
   }
+}
+
+/** True when a connected wallet has not approved this browser yet, or its approval ran out. */
+export function needsWalletSignIn(wallet: WalletIdentity | null): boolean {
+  return Boolean(wallet && !wallet.secret && !loadBrowserKey(wallet.address));
+}
+
+/** Asks the wallet, once a day, to let a key made in this browser play for its lord. */
+async function approveBrowserKey(address: string): Promise<void> {
+  const [{ Keypair }, kit] = await Promise.all([loadStellarSdk(), loadWalletKit()]);
+  const pair = Keypair.random();
+  const approval: SessionApproval = {
+    address,
+    sessionPublicKey: pair.publicKey(),
+    expiresAt: Date.now() + BROWSER_KEY_TTL_MS,
+  };
+  // Asked of the wallet directly: the kit would add a network, and signing in works on any of them
+  const signed = await kit.selectedModule.signMessage(sessionApprovalMessage(approval), { address });
+  if (!signed.signedMessage) throw walletError(null);
+  if (signed.signerAddress && signed.signerAddress !== address) {
+    throw new Error('Your wallet signed with a different account. Switch to the account you connected and try again.');
+  }
+  const walletSignature = signed.signedMessage;
+  const key: BrowserKey = { ...approval, secret: pair.secret(), walletSignature };
+  await registerBrowserKey(key);
+  cachedBrowserKey = key;
+  try {
+    localStorage.setItem(BROWSER_KEY_PREFIX + address, JSON.stringify(key));
+  } catch {
+    // Without storage the wallet is asked again after a reload
+  }
+}
+
+function registerBrowserKey({ secret: _secret, ...approval }: BrowserKey): Promise<void> {
+  if (browserKeyRegistration?.publicKey !== approval.sessionPublicKey) {
+    const entry = {
+      publicKey: approval.sessionPublicKey,
+      promise: (async () => {
+        const res = await fetch('/api/action/register-session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(approval),
+        });
+        if (res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (res.status === 400 || res.status === 401) forgetBrowserKey(approval.address);
+        throw new Error(data.error || `The server refused this wallet sign-in (${res.status})`);
+      })(),
+    };
+    browserKeyRegistration = entry;
+    entry.promise.catch(() => {
+      if (browserKeyRegistration === entry) browserKeyRegistration = null;
+    });
+  }
+  return browserKeyRegistration!.promise;
+}
+
+/**
+ * A restarted server no longer knows this browser's key. Returns true when the wallet's approval can simply be
+ * sent again, so the caller should retry; a Quick Play lord signs directly and has nothing to resend.
+ */
+export function resendWalletApproval(): boolean {
+  const wallet = loadSavedWallet();
+  if (!wallet || wallet.secret || !loadBrowserKey(wallet.address)) return false;
+  browserKeyRegistration = null;
+  return true;
 }
 
 export async function signActionPayload(
@@ -206,8 +195,11 @@ export async function signActionPayload(
     }
     signer = cachedWalletKeypair;
   } else {
-    signer = await getOrCreateSessionKeypair(wallet.address);
-    await ensureSessionKeyRegistered(wallet.address, signer.publicKey());
+    const key = loadBrowserKey(wallet.address);
+    if (!key) throw new Error('Press Sign in at the top to play with your wallet.');
+    await registerBrowserKey(key);
+    const { Keypair } = await loadStellarSdk();
+    signer = Keypair.fromSecret(key.secret) as unknown as SignableKeypair;
   }
 
   const timestamp = nextSignedTimestamp();
@@ -289,13 +281,38 @@ export function loadSavedWallet(): WalletIdentity | null {
   }
 }
 
+/** Every lord this browser has played as, so connecting or importing another one never loses a key. */
+export function loadKnownLords(): WalletIdentity[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(LORDS_KEY) ?? '[]') as WalletIdentity[];
+    return Array.isArray(parsed) ? parsed.filter((lord) => lord?.address?.startsWith('G')) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function saveWallet(wallet: WalletIdentity): void {
   invalidateSigningCache();
+  const replaced = loadSavedWallet();
+  const lords = new Map(loadKnownLords().map((lord) => [lord.address, lord]));
+  for (const lord of [replaced, wallet]) {
+    // Connecting a lord through the extension must not drop a key that was imported before
+    if (lord) lords.set(lord.address, { ...lord, secret: lord.secret ?? lords.get(lord.address)?.secret });
+  }
   try {
+    localStorage.setItem(LORDS_KEY, JSON.stringify([...lords.values()]));
     localStorage.setItem(STORAGE_KEY, JSON.stringify(wallet));
   } catch {
     // ignore storage errors
   }
+}
+
+/** Finds the name a lord already plays under, so reconnecting does not rename them. */
+type FindLord = (address: string) => { callsign: string; color: string } | undefined;
+
+function describeLord(address: string, findLord?: FindLord): { callsign: string; color: string } {
+  const known = loadKnownLords().find((lord) => lord.address === address) ?? findLord?.(address);
+  return { callsign: known?.callsign || randomCallsign(), color: known?.color || randomColor() };
 }
 
 export async function createQuickPlayWallet(customCallsign?: string): Promise<WalletSession> {
@@ -314,7 +331,7 @@ export async function createQuickPlayWallet(customCallsign?: string): Promise<Wa
 
 export async function importSecretWallet(
   secret: string,
-  customCallsign?: string,
+  findLord?: FindLord,
 ): Promise<WalletSession> {
   const trimmed = secret.trim();
   if (!trimmed) {
@@ -335,61 +352,30 @@ export async function importSecretWallet(
   const wallet: WalletSession = {
     address: kp.publicKey(),
     secret: kp.secret(),
-    callsign: customCallsign?.trim() || randomCallsign(),
-    color: randomColor(),
+    ...describeLord(kp.publicKey(), findLord),
     mode: 'quickplay',
   };
   saveWallet(wallet);
   return wallet;
 }
 
-export function hasFreighterExtension(): boolean {
-  return Boolean(getExtensionWalletApi());
-}
-
-export async function connectFreighterWallet(customCallsign?: string): Promise<WalletSession> {
-  const detected = getExtensionWalletApi();
-  if (!detected) {
-    throw new Error('Freighter or Varial wallet extension not detected. Use Quick Play or import an S... Testnet key instead.');
-  }
-  const { api, label } = detected;
-
-  let address = '';
+/** Lets the player pick a wallet and account. Nothing is saved until the wallet approves this browser. */
+export async function connectWallet(findLord?: FindLord): Promise<WalletSession> {
   try {
-    if (api.requestAccess) {
-      const res = await api.requestAccess();
-      if (res && typeof res === 'object' && res.error) {
-        throw new Error(extractExtensionError(res.error, label));
-      }
-      address = typeof res === 'string' ? res : res?.address || res?.publicKey || '';
-    }
-    if (!address && api.getAddress) {
-      const res = await api.getAddress();
-      if (res && typeof res === 'object' && res.error) {
-        throw new Error(extractExtensionError(res.error, label));
-      }
-      address = typeof res === 'string' ? res : res?.address || '';
-    }
-    if (!address && api.getPublicKey) {
-      address = await api.getPublicKey();
-    }
+    const kit = await loadWalletKit();
+    const { address } = await kit.authModal();
+    if (!loadBrowserKey(address)) await approveBrowserKey(address);
+    const wallet: WalletSession = {
+      address,
+      ...describeLord(address, findLord),
+      mode: 'freighter',
+      walletId: kit.selectedModule.productId,
+    };
+    saveWallet(wallet);
+    return wallet;
   } catch (err) {
-    throw new Error(extractExtensionError(err, label));
+    throw walletError(err);
   }
-
-  if (!address || !address.startsWith('G')) {
-    throw new Error(`Could not read a valid Stellar public key (G...) from ${label}.`);
-  }
-
-  const existing = loadSavedWallet();
-  const wallet: WalletSession = {
-    address,
-    callsign: customCallsign?.trim() || existing?.callsign || randomCallsign(),
-    color: existing?.color || randomColor(),
-    mode: 'freighter',
-  };
-  saveWallet(wallet);
-  return wallet;
 }
 
 export async function signStellarXdr(
@@ -398,7 +384,7 @@ export async function signStellarXdr(
 ): Promise<string> {
   const wallet = loadSavedWallet();
   if (!wallet) {
-    throw new Error('No Stellar wallet connected — click Play, Import S..., or Connect Freighter first.');
+    throw new Error('No Stellar wallet connected — press Play or connect a wallet first.');
   }
 
   const resolvedPassphrase = networkPassphrase?.trim() || TESTNET_PASSPHRASE;
@@ -412,42 +398,16 @@ export async function signStellarXdr(
     return tx.toXDR();
   }
 
-  // Otherwise sign via Freighter / Varial browser extension
-  const detected = getExtensionWalletApi();
-  if (!detected) {
-    throw new Error('Freighter or Varial extension is not installed. Reconnect or switch to a Quick Play Lord.');
-  }
-  const { api, label } = detected;
-  if (!api.signTransaction) {
-    throw new Error(`${label} extension does not expose transaction signing. Update the extension or use Quick Play.`);
-  }
-
   try {
-    if (api.getNetworkDetails) {
-      const net = await api.getNetworkDetails().catch(() => null);
-      if (
-        net?.networkPassphrase &&
-        net.networkPassphrase !== resolvedPassphrase
-      ) {
-        throw new Error(
-          `${label} is set to ${net.network || 'another network'}. Switch ${label} to Stellar Testnet and retry.`,
-        );
-      }
-    }
-
-    const res = await api.signTransaction(unsignedXdr, {
+    const kit = await loadWalletKit();
+    if (wallet.walletId) kit.setWallet(wallet.walletId);
+    const signed = await kit.signTransaction(unsignedXdr, {
       networkPassphrase: resolvedPassphrase,
       address: wallet.address,
-      network: resolvedPassphrase === TESTNET_PASSPHRASE ? 'TESTNET' : undefined,
     });
-    if (typeof res === 'string' && res.length > 0) return res;
-    if (res && typeof res === 'object') {
-      if (res.error) throw new Error(extractExtensionError(res.error, label));
-      const signed = res.signedTxXdr || res.signedXdr || res.xdr;
-      if (signed) return signed;
-    }
-    throw new Error(`${label} did not return a signed transaction XDR.`);
+    if (!signed.signedTxXdr) throw walletError(null);
+    return signed.signedTxXdr;
   } catch (err) {
-    throw new Error(extractExtensionError(err, label));
+    throw walletError(err);
   }
 }

@@ -157,3 +157,25 @@ export interface ImportMapChartResponse {
   exportedByCallsign: string;
   snapshot?: RealmSnapshot;
 }
+
+export interface SessionApproval {
+  address: string;
+  sessionPublicKey: string;
+  expiresAt: number;
+}
+
+/**
+ * What an extension wallet shows its owner when they sign in. The wallet signs this text (SEP-53), so the
+ * browser key can play for that lord until it expires. The server rebuilds the text and checks the signature.
+ */
+export function sessionApprovalMessage({ address, sessionPublicKey, expiresAt }: SessionApproval): string {
+  return [
+    'Sign in to HEX & DAGGER',
+    '',
+    'This lets this browser play as your lord. It cannot sign transactions or move your funds.',
+    '',
+    `Lord: ${address}`,
+    `Browser key: ${sessionPublicKey}`,
+    `Until: ${new Date(expiresAt).toISOString()}`,
+  ].join('\n');
+}

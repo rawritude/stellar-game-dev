@@ -13,10 +13,7 @@ test in `apps/node/src/mechanics.test.ts` (`pnpm test:mechanics`). Balance numbe
    uploading new keys to the deployed `zk_veil` contracts and shipping the matching `.zkey` files.
 2. **Fresh clones cannot prove anything.** `*.zkey` files are ignored by git, and rebuilding makes keys that
    do not match the deployed contracts. Publish the final `.zkey` files (about 0.5 MB each) with the new keys.
-3. **Extension wallets (Freighter, Varial) cannot play.** The web client registers their session key without the
-   wallet signature the server requires, so every action is refused. They see the public map and a message
-   saying so. Quick Play and imported keys work.
-4. **The contracts have their own combat and economy numbers.** They were not changed or redeployed.
+3. **The contracts have their own combat and economy numbers.** They were not changed or redeployed.
 
 ## Fixed: exploits
 
@@ -79,6 +76,15 @@ Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 h
 - Season clocks, cooldowns and each lord's recent events survive a restart.
 - Rift Essence follows the clock instead of counting ticks.
 
+## Wallets
+
+- The game uses [Stellar Wallets Kit](https://github.com/Creit-Tech/Stellar-Wallets-Kit) for Varial (formerly Freighter),
+  xBull, LOBSTR and Hana. Connecting a wallet never worked before: the button looked for a page global the extension
+  does not add, and the browser's session key was registered without the signature the server asks for.
+- The wallet signs a plain-text approval ([SEP-53](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0053.md))
+  that lets a key made in this browser play for 24 hours. The game never asks for it in the background.
+- Connecting, importing or starting a new lord keeps the earlier ones under the lord menu. Their keys used to be overwritten.
+
 ## Changed: interface
 
 - Returning players land in the shard they live in. They used to be sent to the "recommended" one.
@@ -92,6 +98,11 @@ Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 h
 - The scan energy timer follows the season's pace. It ran 120 times too fast in two-week seasons, so the client
   kept trying scans the server refused.
 - Optional browser alerts for sieges, arrivals and full storage while the game is open in a background tab.
+- One header menu each for your realm, settings, shard and lord replaces five popovers and four toggle buttons.
+- Four side tabs instead of five. Proofs, contracts, randomness and agents sit folded under **More**.
+- Laptops show one side panel at a time, like phones. On a 1280x720 laptop with **Today** open, the map went from
+  37% to 64% of the window, and 42 visible controls became 20. On a phone with a hex open it went from 19% to 26%.
+- The guide says one thing per step, and the welcome card is one sentence and a button.
 - Upgrade prices are always visible, timers read "5h 12m", and the harvest preview uses the server's formula.
 
 ## How the fog is enforced
@@ -109,6 +120,8 @@ the whole map only if the node was started with `HEX_OBSERVER_KEY`. `pnpm test:d
 - Peepbow is rarely worth fielding in defense behind a level 2 or 3 Keep.
 - A sealed garrison can only be revealed by its owner's browser or agent. A lord who stays away longer than
   10 hours in a two-week season defends at 70%.
+- Only Varial's page protocol was tested, with a simulated extension. xBull, LOBSTR and Hana were not tried. A wallet that
+  signs messages in another format is refused with a message saying so.
 - Alerts only work while the game is open in a tab. There is no push or email for a closed browser, and Chrome
   on Android does not support this kind of alert.
 - Two-week balance is simulated with four lords, not played by people.

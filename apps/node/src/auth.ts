@@ -1,9 +1,12 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { Keypair, StrKey, hash } from '@stellar/stellar-sdk';
+import { sessionApprovalMessage } from '@hex-and-dagger/game-core';
 
 export const MAX_CLOCK_SKEW_MS = 120_000;
 const MAX_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+/** One lord may play from a few browsers at once. The oldest is dropped first. */
+const MAX_SESSIONS_PER_LORD = 5;
 export const MAX_NONCE_CACHE = 50_000;
 
 export const EXEMPT_ACTION_ROUTES = new Set<string>([
@@ -21,7 +24,7 @@ interface SessionDelegation {
 }
 
 const seenSignatures = new Map<string, number>();
-const delegatedSessions = new Map<string, SessionDelegation>();
+const delegatedSessions = new Map<string, SessionDelegation[]>();
 
 export function isValidStellarAddress(address: unknown): address is string {
   return typeof address === 'string' && StrKey.isValidEd25519PublicKey(address);
@@ -60,10 +63,10 @@ function pruneCaches(now = Date.now()): void {
     if (oldestKey === undefined) break;
     seenSignatures.delete(oldestKey);
   }
-  for (const [addr, session] of delegatedSessions) {
-    if (session.expiresAt <= now) {
-      delegatedSessions.delete(addr);
-    }
+  for (const [addr, sessions] of delegatedSessions) {
+    const live = sessions.filter((session) => session.expiresAt > now);
+    if (live.length === 0) delegatedSessions.delete(addr);
+    else if (live.length !== sessions.length) delegatedSessions.set(addr, live);
   }
 }
 
@@ -95,18 +98,41 @@ export function registerSessionKey(params: {
   }
   const cappedExpiresAt = Math.min(Math.trunc(expNum), now + MAX_SESSION_TTL_MS);
   pruneCaches(now);
-  delegatedSessions.set(address, { sessionPublicKey, expiresAt: cappedExpiresAt });
+  const others = (delegatedSessions.get(address) ?? []).filter((s) => s.sessionPublicKey !== sessionPublicKey);
+  delegatedSessions.set(address, [...others, { sessionPublicKey, expiresAt: cappedExpiresAt }].slice(-MAX_SESSIONS_PER_LORD));
   return { address, sessionPublicKey, expiresAt: cappedExpiresAt };
 }
 
-export function getActiveSessionKey(address: string): string | undefined {
-  const session = delegatedSessions.get(address);
-  if (!session) return undefined;
-  if (session.expiresAt <= Date.now()) {
-    delegatedSessions.delete(address);
-    return undefined;
-  }
-  return session.sessionPublicKey;
+function getActiveSessionKeys(address: string): string[] {
+  const now = Date.now();
+  return (delegatedSessions.get(address) ?? [])
+    .filter((session) => session.expiresAt > now)
+    .map((session) => session.sessionPublicKey);
+}
+
+/** SEP-53: wallets sign the SHA-256 of a fixed prefix plus the message, never the raw text. */
+function walletMessageHash(message: string): Buffer {
+  return hash(Buffer.from(`Stellar Signed Message:\n${message}`, 'utf8'));
+}
+
+/**
+ * True when the wallet at `address` approved this browser key until `expiresAt`. The approval can be sent
+ * again after a node restart: it only helps whoever holds the browser key it names.
+ */
+export function verifySessionApproval(params: {
+  address: string;
+  sessionPublicKey: string;
+  expiresAt: number;
+  walletSignature: string;
+}): boolean {
+  const { address, sessionPublicKey, expiresAt, walletSignature } = params;
+  const signature = decodeSignature(walletSignature);
+  if (!signature || !isValidStellarAddress(address) || !isValidStellarAddress(sessionPublicKey)) return false;
+  if (!Number.isSafeInteger(expiresAt) || Math.abs(expiresAt) > 8.64e15) return false;
+  return Keypair.fromPublicKey(address).verify(
+    walletMessageHash(sessionApprovalMessage({ address, sessionPublicKey, expiresAt })),
+    signature,
+  );
 }
 
 const VIEW_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
@@ -264,12 +290,13 @@ export function verifySignedAction(params: VerifySignedActionParams): VerifySign
     if (Keypair.fromPublicKey(address).verify(payload, sigBuf)) {
       signerAddress = address;
     } else if (allowDelegation) {
-      const candidateSession = sessionKey ?? getActiveSessionKey(address);
-      if (candidateSession && isValidStellarAddress(candidateSession)) {
-        if (Keypair.fromPublicKey(candidateSession).verify(payload, sigBuf)) {
-          signerAddress = candidateSession;
-          delegated = true;
-        }
+      const candidates = sessionKey ? [sessionKey] : getActiveSessionKeys(address);
+      const match = candidates.find(
+        (key) => isValidStellarAddress(key) && Keypair.fromPublicKey(key).verify(payload, sigBuf),
+      );
+      if (match) {
+        signerAddress = match;
+        delegated = true;
       }
     }
   } catch (err) {

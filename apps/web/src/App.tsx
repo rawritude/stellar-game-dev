@@ -61,10 +61,14 @@ import {
 import { sound } from './lib/sound';
 import { RELIC_ICONS } from './lib/sprites';
 import {
-  connectFreighterWallet,
+  connectWallet,
   createQuickPlayWallet,
   importSecretWallet,
+  loadKnownLords,
   loadSavedWallet,
+  needsWalletSignIn,
+  saveWallet,
+  WalletCancelled,
   signActionPayload,
   signStellarXdr,
   type WalletIdentity,
@@ -316,15 +320,16 @@ export function App() {
   const [rightCollapsed, setRightCollapsed] = useState(true);
   const [leftTab, setLeftTab] = useState<LeftTab>('today');
   const isPhone = useMediaQuery('(max-width: 760px)');
-  const isNarrow = useMediaQuery('(max-width: 1499px)');
 
-  // A phone has room for one sheet at a time: the one opened last wins.
+  const onePanel = useMediaQuery('(max-width: 1499px)');
+
+  // Phones and laptops have room for the map and one panel: the one opened last wins.
   useEffect(() => {
-    if (isPhone && !leftCollapsed) setRightCollapsed(true);
-  }, [isPhone, leftCollapsed]);
+    if (onePanel && !leftCollapsed) setRightCollapsed(true);
+  }, [onePanel, leftCollapsed]);
   useEffect(() => {
-    if (isPhone && !rightCollapsed) setLeftCollapsed(true);
-  }, [isPhone, rightCollapsed]);
+    if (onePanel && !rightCollapsed) setLeftCollapsed(true);
+  }, [onePanel, rightCollapsed]);
 
   // Dark Forest Auto-Explorer & Manual Tile Scanning state
   const [autoExplore, setAutoExplore] = useState(false);
@@ -352,6 +357,10 @@ export function App() {
   useEffect(() => {
     if (isPhone && !leftCollapsed) setActiveBattleReport(null);
   }, [isPhone, leftCollapsed, leftTab]);
+  // A result that just arrived makes room for itself the same way
+  useEffect(() => {
+    if (isPhone && activeBattleReport) setRightCollapsed(true);
+  }, [isPhone, activeBattleReport]);
   const [showFieldGuide, setShowFieldGuide] = useState(false);
   const [dismissedWinnerKey, setDismissedWinnerKey] = useState<string | null>(null);
 
@@ -717,7 +726,10 @@ export function App() {
 
   useEffect(() => {
     setViewDeniedHandler(() =>
-      pushToast('error', 'This wallet could not sign in, so you only see the public map. A Quick Play lord always works.'),
+      // The sign-in card already explains a wallet that has to approve this browser again
+      needsWalletSignIn(loadSavedWallet())
+        ? undefined
+        : pushToast('error', 'This lord could not sign in, so you only see the public map.'),
     );
     return () => setViewDeniedHandler(null);
   }, [pushToast]);
@@ -1071,25 +1083,57 @@ export function App() {
     }
   };
 
-  const handleConnectFreighter = async () => {
+  /** Uses the name a lord already has on this shard. */
+  const findLord = (address: string) => snapshotRef.current?.lords[address];
+
+  /** Starts playing as a lord that is already saved in this browser. */
+  const enterAsLord = async (lord: WalletIdentity) => {
+    setWallet(lord);
+    // Signing in again as the same lord changes no address, so ask for that lord's map explicitly
+    switchRealmSubscription(activeRealmIdRef.current, lord.address);
+    registeredAddrRef.current = lord.address;
+    const res = await realmApi.register({
+      address: lord.address,
+      callsign: lord.callsign,
+      isAgent: false,
+      color: lord.color,
+    });
+    if (res.snapshot) setSnapshot(res.snapshot);
+    sound.play('claim');
+  };
+
+  const handleConnectWallet = async () => {
     sound.play('click');
     setBusy(true);
     try {
-      const connected = await connectFreighterWallet();
-      setWallet(connected);
-      registeredAddrRef.current = null;
-      const res = await realmApi.register({
-        address: connected.address,
-        callsign: connected.callsign,
-        isAgent: false,
-        color: connected.color,
-      });
-      if (res.snapshot) setSnapshot(res.snapshot);
-      sound.play('claim');
-      pushToast('success', `Freighter connected as ${connected.callsign}!`);
+      const connected = await connectWallet(findLord);
+      await enterAsLord(connected);
+      pushToast('success', `Signed in as ${connected.callsign}. Your wallet will ask again in 24 hours.`);
+    } catch (err) {
+      if (err instanceof WalletCancelled) return;
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Your wallet could not connect');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchLord = async (address: string) => {
+    const lord = loadKnownLords().find((l) => l.address === address);
+    if (!lord) return;
+    if (needsWalletSignIn(lord)) {
+      await handleConnectWallet();
+      return;
+    }
+    sound.play('click');
+    setBusy(true);
+    try {
+      saveWallet(lord);
+      await enterAsLord(lord);
+      pushToast('success', `Playing as ${lord.callsign}`);
     } catch (err) {
       sound.play('error');
-      pushToast('error', err instanceof Error ? err.message : 'Freighter connection failed');
+      pushToast('error', err instanceof Error ? err.message : 'Could not switch lord');
     } finally {
       setBusy(false);
     }
@@ -1099,7 +1143,7 @@ export function App() {
     sound.play('click');
     setBusy(true);
     try {
-      const imported = await importSecretWallet(secret);
+      const imported = await importSecretWallet(secret, findLord);
       setWallet(imported);
       registeredAddrRef.current = null;
       const res = await realmApi.register({
@@ -2745,18 +2789,6 @@ export function App() {
     }
   }, [exploreMode, hasStronghold, tutorial.enabled, tutorial.dismissed, completeTutorialStep]);
 
-  const handleToggleTutorialEnabled = useCallback(() => {
-    sound.play('click');
-    setTutorial((prev) => {
-      const nextEnabled = !prev.enabled;
-      return {
-        ...prev,
-        enabled: nextEnabled,
-        dismissed: nextEnabled ? false : prev.dismissed,
-      };
-    });
-  }, []);
-
   const handleStartTutorial = useCallback(() => {
     sound.play('click');
     manualTutorialStartRef.current = true;
@@ -2956,8 +2988,14 @@ export function App() {
 
   const showTutorialCoach = Boolean(hasStronghold && tutorial.enabled && !tutorial.dismissed);
   // With the left panel open on a laptop, the full card would sit on top of the map's middle.
-  const coachCramped = isNarrow && !isPhone && !leftCollapsed;
+  const coachCramped = onePanel && !isPhone && !leftCollapsed;
   const coachMinimized = tutorial.minimized || coachCramped;
+  // Where Auto-Scan looks only matters while it runs, or while the guide points at it
+  const showScanMode = Boolean(
+    snapshot?.fogMode &&
+      hasStronghold &&
+      (autoExplore || (showTutorialCoach && !coachMinimized && tutorial.activeStep === 'hunt_rift')),
+  );
   const showTutorialSpotlight = Boolean(showTutorialCoach && !coachMinimized && !tutorialAllComplete);
 
   // 5-stage progression hint guiding players from Keep drop all the way to Crown Victory
@@ -3122,8 +3160,15 @@ export function App() {
           sound.play('click');
           setShowFieldGuide(true);
         }}
+        onOpenToday={() => {
+          sound.play('click');
+          setLeftTab('today');
+          setLeftCollapsed(false);
+        }}
         onQuickPlay={handleQuickPlay}
-        onConnectFreighter={handleConnectFreighter}
+        onConnectWallet={handleConnectWallet}
+        walletNeedsSignIn={needsWalletSignIn(wallet)}
+        onSwitchLord={(address) => void handleSwitchLord(address)}
         onImportSecret={handleImportSecret}
         onHarvestAll={() => void handleHarvestAll()}
         realms={realms}
@@ -3143,8 +3188,6 @@ export function App() {
         fundingTestnet={fundingTestnet}
         onFundTestnet={() => void handleFundTestnet()}
         onRefreshTestnetBalance={() => void refreshTestnetBalance()}
-        onAnchorDrandPulse={() => void handleAnchorDrandPulse()}
-        anchoringDrand={anchoringDrand}
         selectedCoord={selectedCoord}
         onEquipRelic={handleEquipRelic}
         onFocusTile={handleFocusTile}
@@ -3328,7 +3371,7 @@ export function App() {
       )}
 
       {/* Compact Floating Strip above bottom-left map bar: In-Flight March Pill + Explore Mode Cycle Pill */}
-      {(myActiveMarches.length > 0 || (Boolean(snapshot?.fogMode) && hasStronghold)) && (
+      {(myActiveMarches.length > 0 || showScanMode) && (
         <div
           className="status-strip"
           style={{
@@ -3344,7 +3387,7 @@ export function App() {
             transition: 'left 220ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
-          {Boolean(snapshot?.fogMode) && hasStronghold && (() => {
+          {showScanMode && (() => {
             const mMeta = EXPLORE_MODE_META[exploreMode];
             return (
               <button
@@ -3473,19 +3516,14 @@ export function App() {
           proving={isClaimingKeep}
           leftCollapsed={leftCollapsed}
           rightCollapsed={rightCollapsed}
-          suggestedCoord={suggestedSpawnCoord}
           onDropKeep={() => void handleDropBestKeep()}
-          tutorialEnabled={tutorial.enabled}
-          onToggleTutorial={handleToggleTutorialEnabled}
-          onOpenFieldGuide={() => {
-            sound.play('click');
-            setShowFieldGuide(true);
-          }}
+          signInAs={needsWalletSignIn(wallet) ? wallet!.callsign : null}
+          onSignIn={() => void handleConnectWallet()}
         />
       )}
 
       {/* Interactive 6-Step Play-By-Doing Tutorial Coach */}
-      {showTutorialCoach && !showVictoryModal && !(isPhone && (!leftCollapsed || !rightCollapsed || targetingFrom)) && (
+      {showTutorialCoach && !showVictoryModal && !(isPhone && (!leftCollapsed || !rightCollapsed || targetingFrom || activeBattleReport)) && (
         <TutorialCoach
           activeStep={tutorial.activeStep}
           completedSteps={tutorial.completedSteps}
@@ -3531,6 +3569,10 @@ export function App() {
         onClaimBounty={handleClaimBounty}
         onCancelBounty={handleCancelBounty}
         onAnchorProofOnChain={handleAnchorProofOnChain}
+        onAnchorDrandPulse={
+          onChainMode && Number(testnetXlmBalance ?? 0) > 0 ? () => void handleAnchorDrandPulse() : undefined
+        }
+        anchoringDrand={anchoringDrand}
         anchoringProofId={anchoringProofId}
         battleChronicle={battleChronicle}
         onOpenBattleReport={(report) => {
@@ -3567,7 +3609,7 @@ export function App() {
         onClaimStronghold={handleClaimStronghold}
         onUpgradeStructure={handleUpgradeStructure}
         onRecruit={handleRecruit}
-        onHarvest={handleHarvest}
+        onHarvest={onChainMode ? handleHarvest : undefined}
         onCommitGarrison={handleCommitGarrison}
         onLaunchStealthMarch={handleLaunchStealthMarch}
         onRequestScout={handleRequestScout}

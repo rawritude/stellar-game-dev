@@ -393,9 +393,9 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
       ? Math.max(0, Math.min(100, Math.round((exploredCount / Math.max(1, gridSize * gridSize)) * 100)))
       : null;
   const mapLabel =
-    exploredPct !== null ? `${gridSize}×${gridSize} · ${exploredPct}%` : `${gridSize}×${gridSize} Map`;
+    exploredPct !== null ? `${exploredPct}% explored` : 'Map';
   const headerLabel =
-    exploredPct !== null ? `${gridSize}×${gridSize} · ${exploredPct}%` : `${gridSize}×${gridSize} Atlas`;
+    exploredPct !== null ? `${exploredPct}% explored` : 'Map';
   const riftLabel =
     activeRiftCount > 0
       ? `${activeRiftCount} ${activeRiftCount === 1 ? 'Rift' : 'Rifts'}`
@@ -415,7 +415,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
         fontSize: 11.5,
       }}
     >
-      {hiddenRiftCount} Hidden
+      {hiddenRiftCount} hidden {hiddenRiftCount === 1 ? 'Rift' : 'Rifts'}
     </span>
   ) : null;
 
@@ -520,15 +520,8 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
         }}
       />
       {showChartRow && (
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 3,
-            width: '100%',
-            paddingTop: 1,
-          }}
-        >
+        <details className="fold minimap-share">
+          <summary>Share map</summary>
           <div style={{ display: 'flex', gap: 3, width: '100%', flexWrap: 'wrap' }}>
             {onExportMapChart && (
               <button
@@ -558,7 +551,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                 }}
               >
                 <Download size={9} strokeWidth={2.5} />
-                <span>{exportBusy ? 'Saving...' : 'Export Chart'}</span>
+                <span>{exportBusy ? 'Saving…' : 'Save chart'}</span>
               </button>
             )}
             {onImportMapChart && (
@@ -588,7 +581,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                 }}
               >
                 <Upload size={9} strokeWidth={2.5} />
-                <span>Import Chart</span>
+                <span>Load chart</span>
               </button>
             )}
           </div>
@@ -642,7 +635,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
               </button>
             </div>
           )}
-        </div>
+        </details>
       )}
     </div>
   );

@@ -391,7 +391,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   fontSize: 11.5,
                 }}
               >
-                <Radio size={10} /> Crit {critMult}× {report.drandRound ? `· #${report.drandRound}` : ''}
+                <Radio size={10} /> Luck {critMult}×
               </span>
             )}
 

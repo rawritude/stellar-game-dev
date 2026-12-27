@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  RELIC_CATALOG,
   type Bounty,
   type RealmSnapshot,
   type TileState,
@@ -11,7 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
-  Cpu,
+  Ellipsis,
   Crosshair,
   Crown,
   ExternalLink,
@@ -33,6 +32,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { crownGoal, until, type AgendaItem } from '../lib/season';
+import { FoldCard } from './FoldCard';
 import { TodayPanel } from './TodayPanel';
 import { shortAddress } from '../lib/wallet';
 import { verifyProofLiveBrowser } from '../lib/zkClient';
@@ -54,7 +54,6 @@ import {
   BADGE_WARBAND,
   FX_ZK_SHIELD,
   getRiftSprite,
-  LOOT_CHEST_SPRITE,
   RELIC_ICONS,
   TRAP_ICONS,
 } from '../lib/sprites';
@@ -76,7 +75,7 @@ function resolveChronicleTrapIcon(trapTriggered?: string | null): string | null 
 
 const RIFT_STATUS: Record<string, string> = { telegraph: 'opens in', open: 'open for', claimed: 'pays out in', collapsed: 'collapsed' };
 
-export type LeftTab = 'today' | 'feed' | 'pacts' | 'crypto' | 'agent';
+export type LeftTab = 'today' | 'feed' | 'pacts' | 'more';
 type ProofCircuit = 'garrison_commit' | 'scout_response' | 'stealth_march';
 type ProofVerifyState = {
   status: 'verifying' | 'valid' | 'invalid' | 'error';
@@ -176,6 +175,9 @@ interface LeftSidebarTabsProps {
     proof: Record<string, unknown>,
   ) => Promise<void>;
   anchoringProofId?: string | null;
+  /** Present only while the lord records on Stellar and can pay for it. */
+  onAnchorDrandPulse?: () => void;
+  anchoringDrand?: boolean;
   battleChronicle?: ChronicleEntry[];
   onOpenBattleReport?: (report: BattleReportPayload) => void;
   onStartArenaDemo?: () => Promise<void>;
@@ -208,6 +210,8 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   onCancelBounty,
   onAnchorProofOnChain,
   anchoringProofId,
+  onAnchorDrandPulse,
+  anchoringDrand = false,
   battleChronicle = [],
   onOpenBattleReport,
   onStartArenaDemo,
@@ -434,16 +438,6 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     }));
   }, [remotePartnerLords, otherLords, partnerSearch]);
 
-  const myDeeds = useMemo(
-    () => (snapshot && myAddress ? snapshot.tiles.filter((t) => t.owner === myAddress) : []),
-    [snapshot, myAddress],
-  );
-
-  const myRelics = useMemo(
-    () => (snapshot && myAddress ? snapshot.relics.filter((r) => r.owner === myAddress) : []),
-    [snapshot, myAddress],
-  );
-
   const copySnippet = (id: string, text: string) => {
     void navigator.clipboard?.writeText(text);
     setCopiedId(id);
@@ -459,6 +453,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     ).length;
   }, [snapshot, myAddress]);
 
+  const openBounties = (snapshot?.bounties ?? []).filter((b) => b.status === 'open').length;
   const inbox = snapshot?.inbox ?? [];
   const todayCount =
     agenda.filter((a) => a.tone === 'danger').length + inbox.filter((e) => e.id > lastSeenId).length;
@@ -483,7 +478,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     },
     {
       key: 'feed',
-      label: 'Rifts',
+      label: 'World',
       icon: <Flame size={17} color="#f472b6" />,
       activeIcon: <Flame size={17} color="#fde047" />,
       badge: activeRifts.length > 0 ? activeRifts.length : undefined,
@@ -498,16 +493,10 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
       badgeTone: 'mint',
     },
     {
-      key: 'crypto',
-      label: 'ZK Lab',
-      icon: <Cpu size={17} color="#c084fc" />,
-      activeIcon: <Cpu size={17} color="#fde047" />,
-    },
-    {
-      key: 'agent',
-      label: 'Agents',
-      icon: <Bot size={17} color="#38bdf8" />,
-      activeIcon: <Bot size={17} color="#fde047" />,
+      key: 'more',
+      label: 'More',
+      icon: <Ellipsis size={17} color="#c4b5fd" />,
+      activeIcon: <Ellipsis size={17} color="#fde047" />,
     },
   ];
 
@@ -550,7 +539,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     );
   }
 
-  const cliSnippet = `pnpm --filter @hex-and-dagger/agent-sdk playtest`;
+  const cliSnippet = `pnpm --filter @hex-and-dagger/agent-sdk arena`;
   const sdkSnippet = `import { HexDaggerAgent } from '@hex-and-dagger/agent-sdk';
 
 const agent = new HexDaggerAgent({
@@ -999,16 +988,7 @@ await agent.claimStronghold(4, 4);`;
             </div>
 
             {/* Battle Chronicle — Clickable Past Battle Reports */}
-            <div className="game-card chronicle-card" style={{ padding: 10 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 6 }}>
-                <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fde047', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                  <Swords size={13} color="#fb923c" />
-                  Battle Chronicle
-                </span>
-                <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a', fontSize: 11.5, padding: '1px 6px' }}>
-                  {battleChronicle.length}/15
-                </span>
-              </div>
+            <FoldCard title="Your battles" icon={<Swords size={13} />} color="#fde047" aside={battleChronicle.length}>
               {battleChronicle.length === 0 ? (
                 <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.35 }}>
                   No recorded clashes on this shard yet. Launch a Stealth March or raid a Rift to log full battle reports!
@@ -1068,14 +1048,10 @@ await agent.claimStronghold(4, 4);`;
                   })}
                 </div>
               )}
-            </div>
+            </FoldCard>
 
             {/* Live Event Log */}
-            <div className="game-card" style={{ padding: 10 }}>
-              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#5eead4', marginBottom: 6 }}>
-                <ScrollText size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
-                Live World Feed
-              </div>
+            <FoldCard title="World news" icon={<ScrollText size={13} />} color="#5eead4">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                 {(snapshot?.recentEvents ?? []).slice(0, 14).map((ev) => (
                   <div
@@ -1099,7 +1075,7 @@ await agent.claimStronghold(4, 4);`;
                   <div style={{ fontSize: 12, color: '#94a3b8' }}>No events yet — claim a Keep to kick off the realm!</div>
                 )}
               </div>
-            </div>
+            </FoldCard>
           </>
         )}
 
@@ -1176,11 +1152,12 @@ await agent.claimStronghold(4, 4);`;
             </div>
 
             {/* Staked Treaties */}
-            <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#c4b5fd', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Handshake size={14} color="#c4b5fd" />
-                Treaties
-              </div>
+            <FoldCard
+              title="Treaties"
+              icon={<Handshake size={14} />}
+              aside={pendingTreatyCount > 0 ? `${pendingTreatyCount} pending` : undefined}
+              defaultOpen={(snapshot?.treaties ?? []).some((t) => t.lordA === myAddress || t.lordB === myAddress)}
+            >
               <div className="partner-combobox">
                 <div className="partner-search-wrap">
                   <Search size={12} color="#94a3b8" className="partner-search-icon" />
@@ -1413,14 +1390,16 @@ await agent.claimStronghold(4, 4);`;
                     </div>
                   );
                 })}
-            </div>
+            </FoldCard>
 
             {/* Permissionless Bounties */}
-            <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
-              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fdba74' }}>
-                <Target size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
-                Bounties
-              </div>
+            <FoldCard
+              title="Bounties"
+              icon={<Target size={14} />}
+              color="#fdba74"
+              aside={openBounties || undefined}
+              defaultOpen={openBounties > 0}
+            >
               <div style={{ fontSize: 12, color: '#cbd5e1' }}>
                 Target Hex: <b>{selectedCoord ? `(${selectedCoord.q}, ${selectedCoord.r})` : 'Click a hex on map'}</b>
               </div>
@@ -1495,33 +1474,100 @@ await agent.claimStronghold(4, 4);`;
                   ) : null}
                 </div>
               ))}
-            </div>
+            </FoldCard>
           </>
         )}
 
-        {/* === TAB 3: CRYPTO & STANDARDS LAB === */}
-        {tab === 'crypto' && (
+        {/* === MORE: AGENTS, PROOFS AND CHAIN DETAILS === */}
+        {tab === 'more' && (
           <>
-            {/* Protocol Badges */}
-            <div className="game-card" style={{ padding: 11 }}>
-              <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fef08a', marginBottom: 7 }}>
-                Stellar Protocol 25 Stack
+            {onStartArenaDemo && (
+              <div className="arena-demo-box">
+                <button
+                  type="button"
+                  className="btn-chunky btn-orange arena-launch-btn"
+                  disabled={startingArenaDemo || busy}
+                  onClick={() => void onStartArenaDemo()}
+                >
+                  {startingArenaDemo ? (
+                    <Loader2 size={16} className="spin-slow" />
+                  ) : (
+                    <Swords size={16} />
+                  )}
+                  <span>
+                    {startingArenaDemo
+                      ? 'Adding rivals…'
+                      : 'Add 3 AI rivals'}
+                  </span>
+                </button>
+                <p className="today-note">Three bots join this shard and play by the same rules as you.</p>
+
+                {arenaAgents.length > 0 && (
+                  <div className="arena-agents-list">
+                    {arenaAgents.map((agent) => {
+                      const agentTile =
+                        snapshot?.tiles.find((t) => t.owner === agent.address && t.isStronghold) ??
+                        snapshot?.tiles.find((t) => t.owner === agent.address) ??
+                        null;
+                      return (
+                        <button
+                          key={agent.address}
+                          type="button"
+                          className="arena-agent-chip"
+                          onClick={() => {
+                            if (agentTile) onFocusTile(agentTile.q, agentTile.r);
+                            else onFocusLord?.(agent.address);
+                          }}
+                          title={
+                            agentTile
+                              ? `Jump to ${agent.callsign} (${agentTile.q},${agentTile.r})`
+                              : `${agent.callsign} (${shortAddress(agent.address)}) — proving initial Keep…`
+                          }
+                        >
+                          <span
+                            style={{
+                              width: 8,
+                              height: 8,
+                              borderRadius: 99,
+                              background: agent.color || '#38bdf8',
+                              flexShrink: 0,
+                            }}
+                          />
+                          <span className="font-display" style={{ fontWeight: 700, fontSize: 11.5, color: '#fff9f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {agent.callsign}
+                          </span>
+                          <span className="mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: '#94a3b8' }}>
+                            {agentTile ? `(${agentTile.q},${agentTile.r})` : shortAddress(agent.address)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                <span className="badge" style={{ background: '#854d0e', color: '#fef08a' }}>
-                  SEP-41 RealmGold
-                </span>
-                <span className="badge" style={{ background: '#0f766e', color: '#99f6e4' }}>
-                  SEP-50 OZ NFTs
-                </span>
-                <span className="badge" style={{ background: '#6b21a8', color: '#e9d5ff' }}>
-                  CAP-74/75 BN254 + Poseidon
-                </span>
-                <span className="badge" style={{ background: '#075985', color: '#bae6fd' }}>
-                  CAP-59 BLS12-381 drand
-                </span>
-              </div>
-            </div>
+            )}
+
+            <FoldCard title="Connect your own AI agent" icon={<Bot size={14} />} color="#7dd3fc">
+              {(
+                [
+                  ['cli', 'Run a few bots', cliSnippet],
+                  ['sdk', 'Write one with the SDK', sdkSnippet],
+                  ['mcp', 'Plug in an AI assistant (MCP)', mcpSnippet],
+                ] as const
+              ).map(([id, label, code]) => (
+                <div key={id} style={{ minWidth: 0 }}>
+                  <div className="menu-row">
+                    <span className="menu-label">{label}</span>
+                    <button type="button" className="btn-chunky btn-slate btn-sm" onClick={() => copySnippet(id, code)}>
+                      {copiedId === id ? <Check size={11} /> : <Copy size={11} />} Copy
+                    </button>
+                  </div>
+                  <pre className="agent-code-block">
+                    <code>{code}</code>
+                  </pre>
+                </div>
+              ))}
+            </FoldCard>
 
             {/* Live on Stellar Deployed Contracts Card (Testnet / Futurenet Switcher) */}
             {(() => {
@@ -1547,47 +1593,10 @@ await agent.claimStronghold(4, 4);`;
                   : 'https://stellar.expert/explorer/testnet')
               ).replace(/\/$/, '');
               const accentColor = activeNet === 'futurenet' ? '#c4b5fd' : '#5eead4';
-              const borderColor = activeNet === 'futurenet' ? '#a855f7' : '#2dd4bf';
-              const cardBg =
-                activeNet === 'futurenet'
-                  ? 'linear-gradient(135deg, rgba(168, 85, 247, 0.16) 0%, rgba(21, 17, 44, 0.92) 72%)'
-                  : 'linear-gradient(135deg, rgba(20, 184, 166, 0.14) 0%, rgba(21, 17, 44, 0.92) 72%)';
               const v = deployed.verifications;
               return (
-                <div
-                  className="game-card"
-                  style={{
-                    padding: 11,
-                    borderColor,
-                    background: cardBg,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                      marginBottom: 7,
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <span
-                      className="font-display"
-                      style={{
-                        fontSize: 13.5,
-                        fontWeight: 700,
-                        color: accentColor,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                      }}
-                    >
-                      <ShieldCheck size={14} color={accentColor} />
-                      Live on Stellar {netTitle}
-                    </span>
-
-                    {hasTestnet && hasFuturenet ? (
+                <FoldCard title={`Contracts on ${netTitle}`} icon={<ShieldCheck size={14} />} color={accentColor}>
+                    {hasTestnet && hasFuturenet && (
                       <div className="net-switcher" role="tablist" aria-label="Stellar network">
                         <button
                           type="button"
@@ -1608,20 +1617,7 @@ await agent.claimStronghold(4, 4);`;
                           Futurenet
                         </button>
                       </div>
-                    ) : (
-                      <span
-                        className="badge"
-                        style={{
-                          background: activeNet === 'futurenet' ? '#581c87' : '#065f46',
-                          color: activeNet === 'futurenet' ? '#e9d5ff' : '#6ee7b7',
-                          fontSize: 11.5,
-                          padding: '1px 6px',
-                        }}
-                      >
-                        {deployed.network || activeNet}
-                      </span>
                     )}
-                  </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     {TESTNET_CONTRACT_META.map((meta) => {
@@ -1727,16 +1723,12 @@ await agent.claimStronghold(4, 4);`;
                         ))}
                     </div>
                   )}
-                </div>
+                </FoldCard>
               );
             })()}
 
             {/* Live drand Beacon Inspector */}
-            <div className="game-card" style={{ padding: 11 }}>
-              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#7dd3fc', marginBottom: 5 }}>
-                <Radio size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
-                Live drand Quicknet Pulse
-              </div>
+            <FoldCard title="Randomness (drand)" icon={<Radio size={13} />} color="#7dd3fc">
               <div className="mono" style={{ fontSize: 12, color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <div>Round: <b style={{ color: '#fef08a' }}>#{snapshot?.latestDrand.round ?? '—'}</b></div>
                 <div>Source: <span style={{ color: '#5eead4' }}>{snapshot?.latestDrand.source ?? '—'}</span></div>
@@ -1744,119 +1736,26 @@ await agent.claimStronghold(4, 4);`;
                   Rand: {snapshot?.latestDrand.randomness ?? '—'}
                 </div>
               </div>
-            </div>
-
-            {/* Owned SEP-50 Deeds & Relics */}
-            <div className="game-card" style={{ padding: 11 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 7 }}>
-                <img
-                  src={LOOT_CHEST_SPRITE}
-                  alt="Relic Loot Chest"
-                  className="pixel-art float-bob"
-                  style={{ width: 38, height: 38, flexShrink: 0, filter: 'drop-shadow(0 2px 0 #0e0a20)' }}
-                />
-                <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#d8b4fe' }}>
-                  My SEP-50 Deeds ({myDeeds.length}) &amp; Relics ({myRelics.length})
-                </div>
-              </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                {myDeeds.map((d) => (
-                  <button
-                    key={`${d.q},${d.r}`}
-                    className="badge"
-                    style={{ background: '#1e1640', color: '#5eead4', cursor: 'pointer' }}
-                    onClick={() => onFocusTile(d.q, d.r)}
-                  >
-                    Deed #{d.deedTokenId ?? '?'} ({d.q},{d.r})
-                  </button>
-                ))}
-                {myDeeds.length === 0 && (
-                  <span style={{ fontSize: 12, color: '#94a3b8' }}>No Deeds yet — claim a Stronghold!</span>
-                )}
-              </div>
-
-              {myRelics.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 9 }}>
-                  {myRelics.map((rel) => (
-                    <div
-                      key={rel.tokenId}
-                      style={{
-                        padding: '6px 8px',
-                        borderRadius: 10,
-                        background: 'rgba(168,85,247,0.2)',
-                        border: '1.5px solid rgba(216,180,254,0.35)',
-                        fontSize: 12,
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 8,
-                      }}
-                    >
-                      <img
-                        src={RELIC_ICONS[rel.kind]}
-                        alt={rel.name}
-                        className="relic-icon"
-                      />
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ color: '#fef08a', fontWeight: 700 }}>
-                          #{rel.tokenId} {rel.name}
-                        </div>
-                        <div style={{ fontSize: 11.5, color: '#e9d5ff' }}>{rel.bonusText}</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+              <p className="today-note">Every battle roll comes from this public beacon, so nobody can rig a fight.</p>
+              {onAnchorDrandPulse && (
+                <button
+                  type="button"
+                  className="btn-chunky btn-sky btn-sm"
+                  disabled={anchoringDrand || busy}
+                  onClick={onAnchorDrandPulse}
+                >
+                  {anchoringDrand ? 'Recording…' : 'Record this round on Stellar'}
+                </button>
               )}
-
-              {/* Relic Vault Showcase (all 4 pixel Relic icons visible!) */}
-              <div style={{ marginTop: 9, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#b8b0d8', marginBottom: 6 }}>
-                  Rift Relic Drop Pool
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
-                  {RELIC_CATALOG.map((cat) => {
-                    const ownedCount = myRelics.filter((r) => r.kind === cat.kind).length;
-                    return (
-                      <div
-                        key={cat.kind}
-                        title={`${cat.name} — ${cat.bonusText}`}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 6,
-                          padding: '5px 7px',
-                          borderRadius: 9,
-                          background: ownedCount > 0 ? 'rgba(250,204,21,0.14)' : 'rgba(12,9,28,0.55)',
-                          border: ownedCount > 0 ? '1px solid rgba(250,204,21,0.5)' : '1px solid rgba(255,255,255,0.06)',
-                          opacity: ownedCount > 0 ? 1 : 0.78,
-                        }}
-                      >
-                        <img
-                          src={RELIC_ICONS[cat.kind]}
-                          alt={cat.name}
-                          className="relic-icon"
-                          style={{ width: 24, height: 24 }}
-                        />
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 11.5, fontWeight: 700, color: ownedCount > 0 ? '#fde047' : '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {cat.name.replace('Cloak of ', '').replace('Sparkly ', '').replace('Crown of ', '').replace('Honk-o-Matic ', '')}
-                          </div>
-                          <div style={{ fontSize: 11.5, color: ownedCount > 0 ? '#5eead4' : '#94a3b8' }}>
-                            {ownedCount > 0 ? `Owned ×${ownedCount}` : `+${Math.round(cat.powerBonusBps / 100)}%`}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
+            </FoldCard>
 
             {/* Verified Groth16 Proof Receipts */}
-            <div className="game-card" style={{ padding: 11 }}>
-              <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#86efac', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <img src={FX_ZK_SHIELD} alt="ZK Shield" className="pixel-art" style={{ width: 20, height: 20 }} />
-                Verified Groth16 Proof Receipts ({snapshot?.recentProofs.length ?? 0})
-              </div>
+            <FoldCard
+              title="Zero-knowledge proofs"
+              icon={<img src={FX_ZK_SHIELD} alt="" className="pixel-art" width={18} height={18} />}
+              color="#86efac"
+              aside={snapshot?.recentProofs.length ?? 0}
+            >
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {(snapshot?.recentProofs ?? []).slice(0, 12).map((pr) => {
                   const proofObj = (pr as { proof?: Record<string, unknown> }).proof;
@@ -1969,38 +1868,17 @@ await agent.claimStronghold(4, 4);`;
                   </div>
                 )}
               </div>
-            </div>
+            </FoldCard>
 
             {/* Live On-Chain Stellar Testnet TX Receipts */}
             {(() => {
               const extSnap = snapshot as ExtendedRealmSnapshot | null;
               const onChainTxs = extSnap?.recentOnChainTxs ?? [];
               return (
-                <div className="game-card onchain-receipts-card" style={{ padding: 11 }}>
-                  <div
-                    className="font-display"
-                    style={{
-                      fontSize: 13.5,
-                      fontWeight: 700,
-                      color: '#67e8f9',
-                      marginBottom: 6,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                    }}
-                  >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      <ShieldCheck size={14} color="#22d3ee" />
-                      Live On-Chain TX Receipts
-                    </span>
-                    <span className="badge" style={{ background: '#0e7490', color: '#cffafe', fontSize: 11.5, padding: '1px 6px' }}>
-                      {onChainTxs.length}
-                    </span>
-                  </div>
+                <FoldCard title="Your Stellar transactions" icon={<ShieldCheck size={14} />} color="#67e8f9" aside={onChainTxs.length}>
                   {onChainTxs.length === 0 ? (
                     <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.4 }}>
-                      No anchored Testnet transactions yet. Fund via Friendbot in your Wallet pill, then enable <b>On-Chain Testnet Mode</b> or click <b>Anchor On-Chain</b> on any proof!
+                      None yet. Open your lord menu and turn on Stellar testnet to record what you do.
                     </div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -2034,153 +1912,12 @@ await agent.claimStronghold(4, 4);`;
                       ))}
                     </div>
                   )}
-                </div>
+                </FoldCard>
               );
             })()}
           </>
         )}
 
-        {/* === TAB 4: CONNECT YOUR OWN AGENT === */}
-        {tab === 'agent' && (
-          <div className="game-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0, overflow: 'hidden' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <Bot size={22} color="#38bdf8" style={{ flexShrink: 0 }} />
-              <div style={{ minWidth: 0 }}>
-                <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#7dd3fc' }}>
-                  Open Agent &amp; DAO Arena
-                </div>
-                <div style={{ fontSize: 12, color: '#b8b0d8' }}>
-                  No privileged bots — every human, AI agent, or DAO uses the exact same Stellar keys &amp; Groth16 proofs!
-                </div>
-              </div>
-            </div>
-
-            {onStartArenaDemo && (
-              <div className="arena-demo-box">
-                <button
-                  type="button"
-                  className="btn-chunky btn-orange arena-launch-btn"
-                  disabled={startingArenaDemo || busy}
-                  onClick={() => void onStartArenaDemo()}
-                >
-                  {startingArenaDemo ? (
-                    <Loader2 size={16} className="spin-slow" />
-                  ) : (
-                    <Swords size={16} />
-                  )}
-                  <span>
-                    {startingArenaDemo
-                      ? 'Spawning Live AI Agents…'
-                      : 'Launch 3 Live AI Agents'}
-                  </span>
-                </button>
-                <div style={{ fontSize: 11.5, color: '#fde68a', lineHeight: 1.35, marginTop: 6 }}>
-                  Spawns 3 real external Ed25519 wallets proving local Groth16 ZK proofs live on this shard — zero fake NPC shortcuts.
-                </div>
-
-                {arenaAgents.length > 0 && (
-                  <div className="arena-agents-list">
-                    {arenaAgents.map((agent) => {
-                      const agentTile =
-                        snapshot?.tiles.find((t) => t.owner === agent.address && t.isStronghold) ??
-                        snapshot?.tiles.find((t) => t.owner === agent.address) ??
-                        null;
-                      return (
-                        <button
-                          key={agent.address}
-                          type="button"
-                          className="arena-agent-chip"
-                          onClick={() => {
-                            if (agentTile) onFocusTile(agentTile.q, agentTile.r);
-                            else onFocusLord?.(agent.address);
-                          }}
-                          title={
-                            agentTile
-                              ? `Jump to ${agent.callsign} (${agentTile.q},${agentTile.r})`
-                              : `${agent.callsign} (${shortAddress(agent.address)}) — proving initial Keep…`
-                          }
-                        >
-                          <span
-                            style={{
-                              width: 8,
-                              height: 8,
-                              borderRadius: 99,
-                              background: agent.color || '#38bdf8',
-                              flexShrink: 0,
-                            }}
-                          />
-                          <span className="font-display" style={{ fontWeight: 700, fontSize: 11.5, color: '#fff9f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {agent.callsign}
-                          </span>
-                          <span className="mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: '#94a3b8' }}>
-                            {agentTile ? `(${agentTile.q},${agentTile.r})` : shortAddress(agent.address)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#fde047' }}>1. Launch Autonomous Rival Agents</span>
-                <button
-                  className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 11.5, flexShrink: 0 }}
-                  onClick={() => copySnippet('cli', cliSnippet)}
-                >
-                  {copiedId === 'cli' ? <Check size={11} /> : <Copy size={11} />} Copy
-                </button>
-              </div>
-              <pre className="agent-code-block" style={{ color: '#5eead4' }}>
-                <code>{cliSnippet}</code>
-              </pre>
-            </div>
-
-            <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#d8b4fe' }}>2. Plug In Your Own Agent SDK</span>
-                <button
-                  className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 11.5, flexShrink: 0 }}
-                  onClick={() => copySnippet('sdk', sdkSnippet)}
-                >
-                  {copiedId === 'sdk' ? <Check size={11} /> : <Copy size={11} />} Copy
-                </button>
-              </div>
-              <pre className="agent-code-block" style={{ color: '#e9d5ff' }}>
-                <code>{sdkSnippet}</code>
-              </pre>
-            </div>
-
-            <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                <span style={{ fontSize: 12, fontWeight: 700, color: '#7dd3fc' }}>3. Plug In Any AI Agent via MCP</span>
-                <button
-                  className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 11.5, flexShrink: 0 }}
-                  onClick={() => copySnippet('mcp', mcpSnippet)}
-                >
-                  {copiedId === 'mcp' ? <Check size={11} /> : <Copy size={11} />} Copy
-                </button>
-              </div>
-              <pre className="agent-code-block" style={{ color: '#7dd3fc' }}>
-                <code>{mcpSnippet}</code>
-              </pre>
-              <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 3 }}>
-                Works with Claude Desktop · Cursor · Antigravity · OpenClaw (16 stdio tools)
-              </div>
-            </div>
-
-            <div style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
-              <b>Live World API:</b> <span className="mono" style={{ color: '#fde047' }}>GET /api/realm</span> ·{' '}
-              <span className="mono" style={{ color: '#5eead4' }}>WS /ws</span> ·{' '}
-              <span className="mono" style={{ color: '#f9a8d4' }}>POST /api/action/*</span>
-            </div>
-          </div>
-        )}
       </div>
     </aside>
   );
