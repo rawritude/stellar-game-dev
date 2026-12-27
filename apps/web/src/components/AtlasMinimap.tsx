@@ -412,7 +412,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
         border: '1px solid rgba(192, 132, 252, 0.45)',
         borderRadius: 999,
         padding: '0 6px',
-        fontSize: 10.5,
+        fontSize: 11.5,
       }}
     >
       {hiddenRiftCount} Hidden
@@ -549,7 +549,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   background: 'rgba(56, 189, 248, 0.16)',
                   color: '#bae6fd',
                   fontFamily: 'var(--font-display)',
-                  fontSize: 8.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   lineHeight: 1.1,
                   whiteSpace: 'nowrap',
@@ -580,7 +580,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   background: importOpen ? 'rgba(168, 85, 247, 0.28)' : 'rgba(168, 85, 247, 0.16)',
                   color: '#e9d5ff',
                   fontFamily: 'var(--font-display)',
-                  fontSize: 8.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   lineHeight: 1.1,
                   whiteSpace: 'nowrap',
@@ -616,7 +616,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   border: '1px solid rgba(192, 132, 252, 0.5)',
                   background: 'rgba(9, 11, 29, 0.94)',
                   color: '#f1f5f9',
-                  fontSize: 9.5,
+                  fontSize: 11.5,
                   outline: 'none',
                 }}
               />
@@ -631,7 +631,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   background: importText.trim() ? '#9333ea' : 'rgba(75, 67, 118, 0.6)',
                   color: '#faf5ff',
                   fontFamily: 'var(--font-display)',
-                  fontSize: 8.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   cursor: importBusy || !importText.trim() ? 'not-allowed' : 'pointer',
                   opacity: importBusy || !importText.trim() ? 0.65 : 1,

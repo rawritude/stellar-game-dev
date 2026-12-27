@@ -1,8 +1,6 @@
 import React from 'react';
 import {
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
+  STRUCTURE_ESSENCE_PER_MIN,
 } from '@hex-and-dagger/game-core';
 import {
   ArrowRight,
@@ -48,7 +46,7 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     whatToDo:
       'Click any lit Outer Rim clearing hex or press the button below to plant your starting Stronghold.',
     whatToExpect:
-      'Your Keep opens with a 90s Spawn Veil against raids, and your browser runs a ~1s local ZK proof to cloak your starting garrison.',
+      'Your Keep starts shielded from raids, and your browser runs a ~1s local ZK proof to cloak your starting garrison.',
     actionLabel: 'Drop Your Keep',
   },
   {
@@ -70,7 +68,7 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     whatToDo:
       'Aim a march from your Keep onto a nearby neutral clearing to claim your second Land Deed.',
     whatToExpect:
-      'Preview live flight-arc & ETA before launching. Adjacent hexes form +10% Gold Domain Links, and neutral captures preserve your 90s Spawn Veil.',
+      'Preview live flight-arc & ETA before launching. Adjacent hexes form +10% Gold Domain Links, and neutral captures keep your new-player shield.',
     actionLabel: 'Aim March from Keep',
   },
   {
@@ -81,7 +79,7 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     whatToDo:
       'Open Recruit & Build on your Keep, hire a monster squad, and upgrade your Keep or Vault when you have the Gold.',
     whatToExpect:
-      'Monsters follow RPS counters (check Field Guide for matchups). Upgrading your Keep or Vault to Lv.2 unlocks +5E/m Essence income.',
+      `Recruits join one shared reserve; you choose their class in secret when you fight. A Lv.2 Keep or Vault adds +${STRUCTURE_ESSENCE_PER_MIN[2]}E/m Essence income.`,
     actionLabel: 'Open Recruit & Build',
   },
   {
@@ -102,7 +100,7 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     title: 'Hunt Rifts & Crown',
     whatToDo:
       'Chase Rift Seismic Echoes or push Auto-Scan into the Abyssal Core to delve Rifts and rally allies.',
-    whatToExpect: `Abyssal Core hexes yield +30%g +2E/m and Rift Delves burst Essence + Relics. First Lord to ${CROWN_ESSENCE_TARGET}E or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E claims the Crown!`,
+    whatToExpect: `Abyssal Core hexes yield +30%g +2E/m and Rift Delves burst Essence + Relics. The goal bar in the header shows how close you are to the Crown.`,
     actionLabel: 'Find Rift / Push Core',
   },
 ];

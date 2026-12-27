@@ -1,13 +1,11 @@
 import React from 'react';
-import {
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
-} from '@hex-and-dagger/game-core';
+import { formatDuration, getPaceRules, type RealmSnapshot } from '@hex-and-dagger/game-core';
+import { crownGoal } from '../lib/season';
 import { BookOpen, Castle, Compass, Crown, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
 import { getKeepSprite } from '../lib/sprites';
 
 interface OnboardingOverlayProps {
+  snapshot: RealmSnapshot | null;
   busy: boolean;
   proving?: boolean;
   leftCollapsed: boolean;
@@ -20,6 +18,7 @@ interface OnboardingOverlayProps {
 }
 
 export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
+  snapshot,
   busy,
   proving = false,
   leftCollapsed,
@@ -46,7 +45,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
           <div className="onboarding-copy">
             <h2 className="font-display onboarding-title">Enter the Frontier</h2>
             <p className="onboarding-subtitle">
-              Drop your Keep to claim your clearing, scout the mist for Rifts, and race to the Crown!
+              Drop your Keep, explore the mist, and grow the strongest realm.
             </p>
           </div>
         </div>
@@ -57,7 +56,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
               <ShieldCheck size={14} color="#5eead4" />
             </span>
             <p>
-              <b>Safe 90s Start &amp; Mist:</b> Protected in the Outer Rim — scan glowing mist edges to uncover hexes &amp; Rift Seismic Echoes.
+              <b>Safe start:</b> nobody can attack your Keep for {formatDuration(getPaceRules(snapshot?.pace).spawnShieldMs)}. Scan the glowing mist to explore.
             </p>
           </div>
           <div className="onboarding-expect-item">
@@ -65,7 +64,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
               <EyeOff size={14} color="#d8b4fe" />
             </span>
             <p>
-              <b>Cloaked ZK Armies:</b> Your browser proves your hidden defense (~1s) so rivals can&apos;t see your traps or march target.
+              <b>Hidden armies:</b> rivals never see your squad, trap or march target until the fight.
             </p>
           </div>
           <div className="onboarding-expect-item">
@@ -73,7 +72,7 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
               <Crown size={14} color="#fde047" />
             </span>
             <p>
-              <b>Race for the Crown:</b> Claim linked hexes &amp; Rift Dungeons ({CROWN_ESSENCE_TARGET}E or {CROWN_DEEDS_TARGET} Deeds + {CROWN_DEEDS_ESSENCE_TARGET}E wins!).
+              <b>Win the Crown</b> with {crownGoal(snapshot).text}.{snapshot?.seasonEndsAt ? ' A visit or two a day is enough for this two-week season.' : ''}
             </p>
           </div>
         </div>

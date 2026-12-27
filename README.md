@@ -10,26 +10,29 @@
 
 Every hex tile hides a secret squad of up to 4 goofy monster classes—committed on-chain via `Poseidon(6)` so rivals only see your proven **Threat Tier** (`0..3`), never your exact roster.
 
-| Monster | Class Key | Role | Cost | Power | Speed | Counters | Weak To | Vibe |
-| :--- | :--- | :--- | :---: | :---: | :---: | :--- | :--- | :--- |
-| **Shellbasher** | `vanguard` | Armored Tank | 12 | 14 | 1.00 | Stabnib | Peepbow | Grumpy tortoise-goblin with an absurdly huge shield. Crushes Stabnibs & tanks traps. |
-| **Peepbow** | `ranger` | Sneaky Archer | 14 | 13 | 1.15 | Shellbasher | Stabnib | Wide-eyed leafy owl-gremlin lobbing glowing berry arrows. Melts Shellbashers & boosts recon. |
-| **Fizzlewiz** | `arcanist` | Chaos Siege Mage | 18 | 16 | 0.90 | Shellbasher | Stabnib | Bubblegum puff-imp in an oversized hat. Blasts enemy Keeps (reduces fort defense) & disarms traps. |
-| **Stabnib** | `raider` | Turbo Assassin | 15 | 15 | 1.60 | Peepbow & Fizzlewiz | Shellbasher | Cheeky fiery fox-goblin with twin sparkly daggers. Zooms fast & ambushes backlines. |
+| Monster | Class Key | Role | Attack | Defense | Beats | Weak To |
+| :--- | :--- | :--- | :---: | :---: | :--- | :--- |
+| **Shellbasher** | `vanguard` | Armored Tank | 14 | 14 | Stabnib | Fizzlewiz |
+| **Peepbow** | `ranger` | Sneaky Archer | 14 | 14 | Fizzlewiz | Stabnib |
+| **Fizzlewiz** | `arcanist` | Chaos Siege Mage | 16 | 15 | Shellbasher | Peepbow |
+| **Stabnib** | `raider` | Turbo Assassin | 16 | 14 | Peepbow | Shellbasher |
 
-### Tactical RPS Triangle
+Every recruit costs **14 Gold** and joins a hex's shared reserve. You choose classes in secret when you seal a garrison or launch a march.
+
+### Counter Cycle
 
 ```mermaid
 flowchart LR
-    SB["Shellbasher\n(Armored Tank)"] -->|"Crushes (+25% bonus)"| SN["Stabnib\n(Turbo Assassin)"]
-    SN -->|"Ambushes (+25% bonus)"| PB["Peepbow\n(Sneaky Archer)"]
-    PB -->|"Melts (+25% bonus)"| SB
-    FW["Fizzlewiz\n(Chaos Siege Mage)"] -.->|"Sieges Keeps & melts armor"| SB
-    SN -.->|"Shreds backline"| FW
+    SB["Shellbasher"] -->|"+30%"| SN["Stabnib"]
+    SN -->|"+30%"| PB["Peepbow"]
+    PB -->|"+30%"| FW["Fizzlewiz"]
+    FW -->|"+30%"| SB
 ```
 
+- **Seal before a siege lands:** an unsealed hex defends at `85%` power with a default squad, and a missed reveal at `70%`. A besieged hex cannot be re-sealed.
+- **Storage:** a hex stores `10 + 2 × Vault level` minutes of income, so harvest regularly.
 - **Fortifications & Biomes:** Keeps (`Lv 1–3`) grant `+18%` defense per level (reduced up to `60%` by attacking **Fizzlewizzes**). **Cobalt Peaks** add another `+20%` defense.
-- **Verifiable `drand` Combat Variance:** Every battle rolls a deterministic `±12%` multiplier (`0.88x`–`1.12x`) from the latest `drand` quicknet pulse.
+- **Verifiable `drand` Combat Variance:** Every battle rolls a `±12%` multiplier (`0.88x`–`1.12x`) from `sha256(secret:drand randomness:march id)`. The secret's hash is published at launch and the secret in the battle report, so anyone can check the roll but nobody can predict it.
 
 ### 3 Hidden Traps (Zero-Knowledge Armed)
 
@@ -37,15 +40,33 @@ Each garrison commitment includes a secret `trap` field (`0..3`). Rivals can onl
 
 | ID | Trap | Cost | Effect |
 | :---: | :--- | :---: | :--- |
-| `1` | **Spiky Pit** | 25 | Shreds attacking **Stabnibs** (`-35%` Raider power on impact). |
-| `2` | **Fizzle Snare** | 30 | Zaps attacking **Fizzlewizzes** (`-35%` Arcanist power on impact). |
-| `3` | **Goofy Decoy Banner** | 20 | Spoofs your publicly proven ZK **Threat Tier** by `+1` (up to Tier 3) to bluff rivals! |
+| `1` | **Spiky Pit** | 25 | Shreds attacking **Stabnibs** (`-35%` Raider power). Paid only when it springs. |
+| `2` | **Fizzle Snare** | 30 | Zaps attacking **Fizzlewizzes** (`-35%` Arcanist power). Paid only when it springs. |
+| `3` | **Goofy Decoy Banner** | 20 | Spoofs your publicly proven ZK **Threat Tier** by `+1` (up to Tier 3) to bluff rivals! Paid when besieged. |
+
+---
+
+## Two Season Paces
+
+The rules are the same; only the clock changes. Rates live in `PACE_RULES` (`packages/game-core`).
+
+| | Blitz | Two-week season |
+| :--- | :--- | :--- |
+| Ends | When a lord takes the Crown (about 10 minutes) | Crown, or most Essence after 14 days |
+| Crown | 600 Essence, or 12 Deeds + 500 | 4,500 Essence, or 18 Deeds + 4,000 |
+| March | 6–10 seconds | About an hour |
+| Rift | 3–4 minutes | A day or more |
+| Time to answer a siege | 14 seconds | 10 hours |
+| Income stored per hex | 10+ minutes | 20+ hours |
+| New-player shield | 90 seconds | 24 hours |
+
+The World Node keeps one two-week shard open next to the Blitz shards. Open more with `{ "pace": "campaign" }` on `POST /api/realms/spawn`, or from the shard menu.
 
 ---
 
 ## World Biomes & Rift Dungeons
 
-The realm is a `10×10` axial-coordinate hex grid `(q, r)` with 5 vibrant biomes:
+Realms are `16×16` or `24×24` hex grids `(q, r)` with 5 vibrant biomes:
 
 | Biome | Bonus |
 | :--- | :--- |
@@ -143,14 +164,14 @@ pnpm test:contracts
 pnpm build:contracts
 
 # 4. Run the live World Node & interactive Pixel Hex Atlas
-pnpm dev:node   # (or pnpm --filter @hex-and-dagger/node dev / pnpm dev:relay)
+pnpm dev:node
 pnpm dev:web
 
 # 5. Watch autonomous AI agents battle each other in real time!
 pnpm playtest:agents
 ```
 
-> **Note:** `package.json` currently maps `dev:relay` to `@hex-and-dagger/relay`. Run the live World Node with `pnpm --filter @hex-and-dagger/node dev` (or add a `dev:node` alias in your local workspace scripts).
+> **Note:** Use Node 22.15 or newer (`.nvmrc`). `pnpm build:circuits` is required on a fresh clone because proving keys (`*.zkey`) are not committed. It also regenerates the verification keys, which then no longer match the deployed contracts: see [docs/AUDIT.md](docs/AUDIT.md).
 
 ---
 

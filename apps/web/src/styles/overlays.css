@@ -59,7 +59,7 @@
   padding: 1px 5px 1px 2px;
   border-radius: 99px;
   background: rgba(255, 255, 255, 0.07);
-  font-size: 10.5px;
+  font-size: 11.5px;
 }
 
 .battle-power-track {
@@ -281,7 +281,7 @@
   border: 1.5px solid rgba(94, 234, 212, 0.45);
   box-shadow: 0 2px 0 var(--ink-border);
   color: #5eead4;
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 700;
   flex-shrink: 0;
   white-space: nowrap;
@@ -344,7 +344,7 @@
 }
 
 .victory-stat-label {
-  font-size: 9.5px;
+  font-size: 11.5px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
@@ -373,7 +373,7 @@
   justify-content: center;
   padding: 1px 6px;
   border-radius: 99px;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 700;
   color: #140f2b;
   flex-shrink: 0;
@@ -391,7 +391,7 @@
   background: rgba(8, 51, 68, 0.9);
   border: 1px solid #22d3ee;
   color: #67e8f9;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 700;
   text-decoration: none;
   white-space: nowrap;
@@ -464,7 +464,7 @@
 }
 
 .onboarding-subtitle {
-  font-size: 11.5px;
+  font-size: 12px;
   color: #cbd5e1;
   line-height: 1.32;
   margin-top: 3px;
@@ -500,7 +500,7 @@
 }
 
 .onboarding-expect-item p {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.32;
   color: #cbd5e1;
 }
@@ -522,7 +522,7 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   color: #99f6e4;
 }
 
@@ -546,7 +546,7 @@
   background: rgba(15, 23, 42, 0.72);
   color: #cbd5e1;
   font-family: var(--font-display);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   cursor: pointer;
   transition: all 140ms ease;
@@ -584,7 +584,7 @@
   background: transparent;
   color: #fde047;
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
   padding: 3px 4px;
@@ -674,7 +674,7 @@
   background: transparent;
   color: #b8b0d8;
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   transition: all 120ms ease;
@@ -711,7 +711,7 @@
   width: 100%;
   padding-left: 28px !important;
   padding-right: 26px !important;
-  font-size: 11.5px !important;
+  font-size: 12px !important;
 }
 
 .partner-clear-btn {
@@ -764,7 +764,7 @@
   border: 1px solid transparent;
   background: transparent;
   color: #f3e8ff;
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   text-align: left;
 }
@@ -781,7 +781,7 @@
   justify-content: center;
   gap: 6px;
   padding: 10px 8px;
-  font-size: 11px;
+  font-size: 12px;
   color: #94a3b8;
 }
 
@@ -794,7 +794,7 @@
   background: linear-gradient(180deg, rgba(161, 98, 7, 0.45) 0%, rgba(113, 63, 18, 0.55) 100%);
   border: 1px solid rgba(253, 224, 71, 0.72);
   color: #fef08a;
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: 700;
   box-shadow: 0 0 10px rgba(251, 191, 36, 0.22);
 }
@@ -809,7 +809,7 @@
   background: rgba(15, 118, 110, 0.24);
   border: 1px solid rgba(45, 212, 191, 0.5);
   color: #99f6e4;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -878,7 +878,7 @@
   align-items: center;
   gap: 6px;
   font-family: var(--font-display);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: #99f6e4;
   letter-spacing: 0.01em;
@@ -926,7 +926,7 @@
   background: rgba(15, 23, 42, 0.72);
   color: #94a3b8;
   font-family: var(--font-display);
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   display: inline-flex;
   align-items: center;
@@ -1002,12 +1002,12 @@
   border: 1px solid rgba(52, 211, 153, 0.55);
   color: #6ee7b7;
   font-family: var(--font-display);
-  font-size: 9.5px;
+  font-size: 11.5px;
   font-weight: 700;
 }
 
 .tutorial-what-to-do {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.36;
   color: #f1f5f9;
 }
@@ -1022,7 +1022,7 @@
   border-radius: 10px;
   background: rgba(15, 23, 42, 0.65);
   border: 1.5px solid rgba(148, 163, 184, 0.2);
-  font-size: 10.75px;
+  font-size: 11.5px;
   line-height: 1.35;
   color: #cbd5e1;
 }
@@ -1043,7 +1043,7 @@
   flex: 1;
   min-width: 0;
   padding: 6px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1052,7 +1052,7 @@
 .tutorial-next-btn {
   flex-shrink: 0;
   padding: 6px 9px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .tutorial-pill-minimized {
@@ -1065,7 +1065,7 @@
   border: 2px solid rgba(45, 212, 191, 0.78);
   background: linear-gradient(180deg, rgba(29, 24, 62, 0.96) 0%, rgba(15, 13, 36, 0.98) 100%);
   color: #fef08a;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   box-shadow:
@@ -1132,7 +1132,7 @@
 }
 
 .tutorial-celebration-copy {
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.35;
   color: #d1fae5;
   margin-top: 3px;

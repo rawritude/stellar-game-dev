@@ -11,6 +11,7 @@ import {
   type RealmSnapshot,
   type RiftDungeon,
   type TileState,
+  formatDuration,
 } from '@hex-and-dagger/game-core';
 import { getTileVisibility, type FogAwareSnapshotLike, type FogAwareTileLike } from '../lib/fogRenderer';
 import {
@@ -128,11 +129,11 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
             >
               Uncharted Mist
             </span>
-            <span className="mono" style={{ fontSize: 11, color: '#94a3b8' }}>
+            <span className="mono" style={{ fontSize: 12, color: '#94a3b8' }}>
               ({liveTile.q}, {liveTile.r})
             </span>
           </div>
-          <div style={{ fontSize: 11, color: liveIsFrontier ? '#5eead4' : '#94a3b8', marginTop: 2 }}>
+          <div style={{ fontSize: 12, color: liveIsFrontier ? '#5eead4' : '#94a3b8', marginTop: 2 }}>
             {liveIsFrontier ? 'Click to scan & reveal' : 'Explore an adjacent tile first'}
           </div>
         </div>
@@ -161,7 +162,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
   const spaceZoneMeta = SPACE_ZONE_META[spaceZone];
   const spaceZoneLabel =
     spaceZone === 'core'
-      ? `${spaceZoneMeta.name} · +${spaceZoneMeta.goldBonusPct}%g · +${spaceZoneMeta.essencePerMin}E/m`
+      ? `${spaceZoneMeta.name} · +${spaceZoneMeta.goldBonusPct}% Gold${spaceZoneMeta.essencePerMin > 0 ? ' · extra Essence' : ''}`
       : spaceZone === 'mid'
         ? `${spaceZoneMeta.name} · +${spaceZoneMeta.goldBonusPct}%g`
         : spaceZoneMeta.name;
@@ -224,11 +225,11 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
           >
             {BIOME_META[liveTile.biome].name}
           </span>
-          <span className="mono" style={{ fontSize: 11, color: '#b8b0d8' }}>
+          <span className="mono" style={{ fontSize: 12, color: '#b8b0d8' }}>
             ({liveTile.q}, {liveTile.r})
           </span>
         </div>
-        <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2 }}>
+        <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
           {BIOME_META[liveTile.biome].bonus}
         </div>
         <div style={{ marginTop: 4, display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
@@ -236,7 +237,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
             style={{
               ...spaceZoneStyle,
               display: 'inline-block',
-              fontSize: 10,
+              fontSize: 11.5,
               fontWeight: 700,
               lineHeight: '14px',
               padding: '1px 6px',
@@ -256,7 +257,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
                 color: '#fecdd3',
                 background: 'linear-gradient(90deg, rgba(190, 18, 60, 0.48) 0%, rgba(217, 119, 6, 0.3) 100%)',
                 border: '1px solid rgba(251, 113, 133, 0.78)',
-                fontSize: 10,
+                fontSize: 11.5,
                 fontWeight: 700,
                 lineHeight: '14px',
                 padding: '1px 6px',
@@ -267,14 +268,14 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
             >
               <Radio size={10} color="#fda4af" />
               <span>
-                EXPOSED TO REALM · {exposedSecsRem}s
+                EXPOSED TO REALM · {formatDuration(exposedSecsRem * 1000)}
                 {activeExposed.exposedByCallsign ? ` by ${activeExposed.exposedByCallsign}` : ''}
               </span>
             </span>
           )}
         </div>
         {liveTile.owner ? (
-          <div style={{ marginTop: 4, fontSize: 11.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
+          <div style={{ marginTop: 4, fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4 }}>
             <img
               src={UNIT_PORTRAITS[hoverUnit]}
               alt={hoverUnit}
@@ -287,7 +288,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
             <span>• Lv{liveTile.structures.keep} • T{liveTile.threatTier}</span>
           </div>
         ) : (
-          <div style={{ marginTop: 4, fontSize: 11, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 4 }}>
+          <div style={{ marginTop: 4, fontSize: 12, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 4 }}>
             <img
               src={UNIT_PORTRAITS[hoverUnit]}
               alt={hoverUnit}
@@ -298,7 +299,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
           </div>
         )}
         {liveRift && (
-          <div style={{ marginTop: 4, fontSize: 11.5, color: '#f472b6', fontWeight: 700 }}>
+          <div style={{ marginTop: 4, fontSize: 12, color: '#f472b6', fontWeight: 700 }}>
             {liveRift.name} ({liveRift.status.toUpperCase()})
           </div>
         )}
@@ -306,7 +307,7 @@ export const TileHoverTooltip: React.FC<TileHoverTooltipProps> = ({
           <div
             style={{
               marginTop: 4,
-              fontSize: 11,
+              fontSize: 12,
               fontWeight: 700,
               color: !targetInRange
                 ? '#94a3b8'

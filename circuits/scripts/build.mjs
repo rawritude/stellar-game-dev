@@ -3,11 +3,15 @@
  * Build pipeline for HEX & DAGGER BN254 Groth16 + Poseidon circuits:
  *   1. Compiles all 3 Circom circuits (--r1cs --wasm --sym)
  *   2. Generates a local Powers of Tau (pot12, 2^12 = 4096 constraints)
- *   3. Runs Groth16 setup + beacon contribution + exports verification keys
+ *   3. Runs Groth16 setup + secret contribution + beacon + exports verification keys
  *   4. Copies browser artifacts (.wasm, _final.zkey, _vk.json) into apps/web/public/circuits/
+ *
+ * Every run produces NEW verification keys. Contracts that hold the previous ones reject the new
+ * proofs until `zk-veil` is given the new keys, so upload them whenever you deploy a fresh build.
  */
 
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -84,9 +88,25 @@ function ensureDirs() {
   }
 }
 
+function hasCircom() {
+  try {
+    execFileSync("circom", ["--version"], { env: ENV, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function compileCircuits(circuits = TARGET_CIRCUITS) {
   console.log(`\n=== 1. Compiling Circom circuits (BN254): ${circuits.join(", ")} ===`);
   const stats = {};
+
+  if (!hasCircom()) {
+    console.log("  [skip] circom not installed: using the committed .r1cs/.wasm (edits to src/*.circom are ignored)");
+    const known = JSON.parse(fs.readFileSync(path.join(BUILD_DIR, "manifest.json"), "utf8")).circuits;
+    for (const name of circuits) stats[name] = known[name];
+    return stats;
+  }
 
   for (const name of circuits) {
     const srcFile = path.join(SRC_DIR, `${name}.circom`);
@@ -148,16 +168,24 @@ function setupGroth16(circuits = TARGET_CIRCUITS) {
   for (const name of circuits) {
     const r1csPath = path.join(BUILD_DIR, `${name}.r1cs`);
     const zkey0 = path.join(ZKEY_DIR, `${name}_0000.zkey`);
+    const zkey1 = path.join(ZKEY_DIR, `${name}_0001.zkey`);
     const zkeyFinal = path.join(ZKEY_DIR, `${name}_final.zkey`);
     const vkeyPath = path.join(VKEY_DIR, `${name}_vk.json`);
 
     run(SNARKJS_BIN, ["groth16", "setup", r1csPath, PTAU_FINAL, zkey0], `groth16 setup ${name}`);
+    // The beacon below is public, so on its own it would leave the trapdoor public and let anyone
+    // forge proofs. This contribution is what makes the keys sound: its randomness is never stored.
+    run(
+      SNARKJS_BIN,
+      ["zkey", "contribute", zkey0, zkey1, `--name=HEX & DAGGER ${name} Phase 2`, `-e=${randomBytes(64).toString("hex")}`],
+      `zkey contribute ${name}`,
+    );
     run(
       SNARKJS_BIN,
       [
         "zkey",
         "beacon",
-        zkey0,
+        zkey1,
         zkeyFinal,
         "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
         "10",
@@ -166,6 +194,8 @@ function setupGroth16(circuits = TARGET_CIRCUITS) {
       `zkey beacon ${name}`,
     );
     run(SNARKJS_BIN, ["zkey", "export", "verificationkey", zkeyFinal, vkeyPath], `export vkey ${name}`);
+    fs.rmSync(zkey0, { force: true });
+    fs.rmSync(zkey1, { force: true });
   }
 }
 

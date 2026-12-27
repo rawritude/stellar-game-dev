@@ -1,7 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
   RELIC_CATALOG,
   type Bounty,
   type RealmSnapshot,
@@ -32,7 +30,10 @@ import {
   Target,
   Trophy,
   X,
+  Sun,
 } from 'lucide-react';
+import { crownGoal, until, type AgendaItem } from '../lib/season';
+import { TodayPanel } from './TodayPanel';
 import { shortAddress } from '../lib/wallet';
 import { verifyProofLiveBrowser } from '../lib/zkClient';
 import {
@@ -73,7 +74,9 @@ function resolveChronicleTrapIcon(trapTriggered?: string | null): string | null 
   return TRAP_ICONS[1] ?? null;
 }
 
-type LeftTab = 'feed' | 'pacts' | 'crypto' | 'agent';
+const RIFT_STATUS: Record<string, string> = { telegraph: 'opens in', open: 'open for', claimed: 'pays out in', collapsed: 'collapsed' };
+
+export type LeftTab = 'today' | 'feed' | 'pacts' | 'crypto' | 'agent';
 type ProofCircuit = 'garrison_commit' | 'scout_response' | 'stealth_march';
 type ProofVerifyState = {
   status: 'verifying' | 'valid' | 'invalid' | 'error';
@@ -180,6 +183,10 @@ interface LeftSidebarTabsProps {
   arenaAgents?: ArenaDemoAgentInfo[];
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
+  tab: LeftTab;
+  onTabChange: (tab: LeftTab) => void;
+  agenda: AgendaItem[];
+  lastSeenId: number;
 }
 
 export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
@@ -208,6 +215,10 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   arenaAgents = [],
   collapsed: controlledCollapsed,
   onCollapsedChange,
+  tab,
+  onTabChange: setTab,
+  agenda,
+  lastSeenId,
 }) => {
   const [internalCollapsed, setInternalCollapsed] = useState(true);
   const collapsed = controlledCollapsed ?? internalCollapsed;
@@ -215,7 +226,6 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     setInternalCollapsed(next);
     onCollapsedChange?.(next);
   };
-  const [tab, setTab] = useState<LeftTab>('feed');
 
   // Pacts form state
   const [warbandName, setWarbandName] = useState('');
@@ -449,6 +459,12 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     ).length;
   }, [snapshot, myAddress]);
 
+  const inbox = snapshot?.inbox ?? [];
+  const todayCount =
+    agenda.filter((a) => a.tone === 'danger').length + inbox.filter((e) => e.id > lastSeenId).length;
+  const maxRifts = snapshot?.maxActiveRifts ?? 5;
+  const goal = crownGoal(snapshot);
+
   const railItems: Array<{
     key: LeftTab;
     label: string;
@@ -457,6 +473,14 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     badge?: number;
     badgeTone?: 'pink' | 'mint';
   }> = [
+    {
+      key: 'today',
+      label: 'Today',
+      icon: <Sun size={17} color="#fde047" />,
+      activeIcon: <Sun size={17} color="#fde047" />,
+      badge: todayCount > 0 ? todayCount : undefined,
+      badgeTone: 'pink',
+    },
     {
       key: 'feed',
       label: 'Rifts',
@@ -593,37 +617,48 @@ await agent.claimStronghold(4, 4);`;
 
       {/* Scrollable Tab Body */}
       <div className="sidebar-scroll" style={{ flex: 1, overflowY: 'auto', overflowX: 'hidden', minWidth: 0, padding: '9px 10px 11px', display: 'flex', flexDirection: 'column', gap: 9 }}>
+        {tab === 'today' && snapshot && (
+          <TodayPanel
+            snapshot={snapshot}
+            myAddress={myAddress}
+            nowMs={nowMs}
+            agenda={agenda}
+            inbox={inbox}
+            lastSeenId={lastSeenId}
+            onFocusTile={onFocusTile}
+          />
+        )}
+
         {/* === TAB 1: WORLD FEED & RIFTS === */}
         {tab === 'feed' && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#f9a8d4', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <img src={getRiftSprite(2)} alt="Rifts" className="pixel-art" style={{ width: 20, height: 20 }} />
-                Active Rifts ({activeRifts.length}/5)
+                Active Rifts ({activeRifts.length}/{maxRifts})
               </span>
               <button
                 className="btn-chunky btn-pink btn-sm"
-                disabled={busy || activeRifts.length >= 5}
+                disabled={busy || activeRifts.length >= maxRifts}
                 onClick={() => onSpawnRift()}
                 title={
-                  activeRifts.length >= 5
-                    ? 'Max 5 active Rifts on shard'
+                  activeRifts.length >= maxRifts
+                    ? `This shard holds at most ${maxRifts} Rifts`
                     : 'Trigger a fresh drand-seeded Rift Dungeon on the map!'
                 }
               >
-                <Sparkles size={12} /> + drand Rift
+                <Sparkles size={12} /> Open a Rift
               </button>
             </div>
 
             {activeRifts.length === 0 ? (
               <div className="game-card" style={{ padding: 11, fontSize: 12, color: '#b8b0d8', textAlign: 'center' }}>
-                No active Rifts right now — hit <b>+ drand Rift</b> to tear open a Jelly-Void portal!
+                No Rifts in sight. Scan the mist to find one, or open one yourself.
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {activeRifts.map((rf) => {
                   const targetTime = rf.status === 'telegraph' ? rf.opensAt : rf.collapsesAt;
-                  const secs = Math.max(0, Math.ceil((targetTime - nowMs) / 1000));
                   return (
                     <button
                       key={rf.id}
@@ -657,9 +692,10 @@ await agent.claimStronghold(4, 4);`;
                             ))}
                           </span>
                         </div>
-                        <div style={{ fontSize: 11, color: '#cbd5e1', marginTop: 2 }}>
-                          ({rf.q},{rf.r}) • <b style={{ color: rf.status === 'claimed' ? '#5eead4' : '#fbbf24' }}>{rf.status.toUpperCase()}</b>{' '}
-                          • {secs}s • {Math.floor(rf.accumulatedEssence)} Ess
+                        <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
+                          ({rf.q},{rf.r}) · <b style={{ color: rf.status === 'claimed' ? '#5eead4' : '#fbbf24' }}>{RIFT_STATUS[rf.status]}</b>{' '}
+                          {until(targetTime, nowMs)}
+                          {rf.accumulatedEssence >= 1 && ` · ${Math.floor(rf.accumulatedEssence)} Essence`}
                         </div>
                       </div>
                     </button>
@@ -675,7 +711,7 @@ await agent.claimStronghold(4, 4);`;
                   <Trophy size={13} />
                   <span>Rankings</span>
                 </div>
-                <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a', fontSize: 9.5, padding: '1px 6px' }}>
+                <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a', fontSize: 11.5, padding: '1px 6px' }}>
                   {ladderMode === 'shard'
                     ? `Top ${Math.min(20, sortedLords.length)} of ${totalLordCount.toLocaleString()} Lords`
                     : `${ladderTotal.toLocaleString()} Galactic`}
@@ -710,7 +746,7 @@ await agent.claimStronghold(4, 4);`;
 
               {(() => {
                 const extSnap = snapshot as ExtendedRealmSnapshot | null;
-                const crownTarget = Math.max(1, extSnap?.crownTargetEssence ?? 200);
+                const crownTarget = goal.essence;
                 const seasonNum = extSnap?.seasonNumber ?? 1;
                 const winner = extSnap?.crownWinner ?? null;
                 const winnerWarbandName = winner
@@ -742,19 +778,19 @@ await agent.claimStronghold(4, 4);`;
                       </span>
                       <span className="mono crown-race-metric">
                         {winner
-                          ? `${Math.floor(winner.essence)} Ess`
-                          : `${leader ? `${leader.callsign.slice(0, 10)} ` : ''}${leaderEss} / ${crownTarget} Ess`}
+                          ? `${Math.floor(winner.essence).toLocaleString()} Essence`
+                          : `${leader ? `${leader.callsign.slice(0, 10)} ` : ''}${leaderEss.toLocaleString()} / ${crownTarget.toLocaleString()}`}
                       </span>
                     </div>
                     <div className="crown-race-track">
                       <div className="crown-race-fill" style={{ width: `${pct}%` }} />
                     </div>
-                    <div style={{ fontSize: 9.5, color: winner ? '#fde68a' : '#94a3b8', marginTop: 3 }}>
+                    <div style={{ fontSize: 11.5, color: winner ? '#fde68a' : '#94a3b8', marginTop: 3 }}>
                       {winner
                         ? winnerWarbandName
                           ? `Crowned with ${winnerWarbandName}`
                           : 'Reigning Shard Champion'
-                        : `Target: ${crownTarget} Ess (or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET} Ess)`}
+                        : goal.text}
                     </div>
                   </div>
                 );
@@ -762,7 +798,7 @@ await agent.claimStronghold(4, 4);`;
 
               {ladderMode === 'shard' ? (
                 sortedLords.length === 0 ? (
-                  <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Waiting for first Lord to enter…</div>
+                  <div style={{ fontSize: 12, color: '#94a3b8' }}>Waiting for first Lord to enter…</div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                     {sortedLords.slice(0, 20).map((lord, idx) => {
@@ -801,7 +837,7 @@ await agent.claimStronghold(4, 4);`;
                             <span
                               className="mono"
                               style={{
-                                fontSize: 10.5,
+                                fontSize: 11.5,
                                 color: isCrownWinner ? '#fde047' : '#94a3b8',
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -850,8 +886,8 @@ await agent.claimStronghold(4, 4);`;
                                 <Crosshair size={10} /> Focus
                               </span>
                             )}
-                            <span className="mono" style={{ fontSize: 11, color: '#f9a8d4' }}>
-                              {Math.floor(lord.essence)}E · {deedsCount}T
+                            <span className="mono" style={{ fontSize: 12, color: '#f9a8d4' }}>
+                              {Math.floor(lord.essence).toLocaleString()} · {deedsCount} {deedsCount === 1 ? 'Deed' : 'Deeds'}
                             </span>
                           </div>
                         </button>
@@ -874,16 +910,16 @@ await agent.claimStronghold(4, 4);`;
                     />
                   </div>
                   {ladderLoading ? (
-                    <div style={{ fontSize: 11.5, color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: 6, padding: '8px 4px' }}>
+                    <div style={{ fontSize: 12, color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: 6, padding: '8px 4px' }}>
                       <Loader2 size={13} className="spin-slow" color="#5eead4" />
                       <span>Loading Galaxy Ladder…</span>
                     </div>
                   ) : ladderError ? (
-                    <div style={{ fontSize: 11, color: '#fda4af', padding: '6px 4px' }}>
+                    <div style={{ fontSize: 12, color: '#fda4af', padding: '6px 4px' }}>
                       {ladderError}
                     </div>
                   ) : ladderEntries.length === 0 ? (
-                    <div style={{ fontSize: 11.5, color: '#94a3b8', padding: '6px 4px' }}>
+                    <div style={{ fontSize: 12, color: '#94a3b8', padding: '6px 4px' }}>
                       No matching Lords across active shards.
                     </div>
                   ) : (
@@ -899,7 +935,7 @@ await agent.claimStronghold(4, 4);`;
                               style={{ cursor: 'default' }}
                             >
                               <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                <span className="mono" style={{ fontSize: 10.5, color: displayRank <= 3 ? '#fde047' : '#94a3b8', flexShrink: 0 }}>
+                                <span className="mono" style={{ fontSize: 11.5, color: displayRank <= 3 ? '#fde047' : '#94a3b8', flexShrink: 0 }}>
                                   #{displayRank}
                                 </span>
                                 <span
@@ -919,13 +955,13 @@ await agent.claimStronghold(4, 4);`;
                                       <Crown size={11} color="#facc15" fill="#facc15" style={{ flexShrink: 0 }} />
                                     )}
                                   </span>
-                                  <span style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                                  <span style={{ fontSize: 11.5, color: '#94a3b8' }}>
                                     {entry.shardName || entry.realmName || (entry.realmId ? `Shard ${entry.realmId}` : 'Galaxy')}
                                   </span>
                                 </div>
                               </div>
-                              <span className="mono" style={{ fontSize: 10.5, color: '#f9a8d4', flexShrink: 0 }}>
-                                {Math.floor(entry.essence)}E · {entry.tiles ?? entry.deeds ?? 0}T
+                              <span className="mono" style={{ fontSize: 11.5, color: '#f9a8d4', flexShrink: 0 }}>
+                                {Math.floor(entry.essence).toLocaleString()} · {entry.tiles ?? entry.deeds ?? 0} Deeds
                               </span>
                             </div>
                           );
@@ -936,19 +972,19 @@ await agent.claimStronghold(4, 4);`;
                           <button
                             type="button"
                             className="btn-chunky btn-slate btn-sm"
-                            style={{ padding: '3px 7px', fontSize: 10 }}
+                            style={{ padding: '3px 7px', fontSize: 11.5 }}
                             disabled={ladderOffset <= 0}
                             onClick={() => setLadderOffset((prev) => Math.max(0, prev - LADDER_PAGE_SIZE))}
                           >
                             <ChevronLeft size={12} /> Prev
                           </button>
-                          <span className="mono" style={{ fontSize: 10, color: '#cbd5e1' }}>
+                          <span className="mono" style={{ fontSize: 11.5, color: '#cbd5e1' }}>
                             {ladderOffset + 1}–{Math.min(ladderTotal, ladderOffset + ladderEntries.length)} / {ladderTotal}
                           </span>
                           <button
                             type="button"
                             className="btn-chunky btn-slate btn-sm"
-                            style={{ padding: '3px 7px', fontSize: 10 }}
+                            style={{ padding: '3px 7px', fontSize: 11.5 }}
                             disabled={ladderOffset + LADDER_PAGE_SIZE >= ladderTotal}
                             onClick={() => setLadderOffset((prev) => prev + LADDER_PAGE_SIZE)}
                           >
@@ -969,28 +1005,24 @@ await agent.claimStronghold(4, 4);`;
                   <Swords size={13} color="#fb923c" />
                   Battle Chronicle
                 </span>
-                <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a', fontSize: 9.5, padding: '1px 6px' }}>
+                <span className="badge" style={{ background: '#3b1c7a', color: '#fef08a', fontSize: 11.5, padding: '1px 6px' }}>
                   {battleChronicle.length}/15
                 </span>
               </div>
               {battleChronicle.length === 0 ? (
-                <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.35 }}>
+                <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.35 }}>
                   No recorded clashes on this shard yet. Launch a Stealth March or raid a Rift to log full battle reports!
                 </div>
               ) : (
                 <div className="chronicle-list">
                   {battleChronicle.map((entry, idx) => {
                     const trapIcon = resolveChronicleTrapIcon(entry.trapTriggered);
-                    const outcomeLabel = entry.riftClaimed
-                      ? 'RIFT'
-                      : entry.attackerWins
-                        ? 'WIN'
-                        : 'LOSS';
-                    const outcomeClass = entry.riftClaimed
-                      ? 'rift'
-                      : entry.attackerWins
-                        ? 'win'
-                        : 'loss';
+                    // Judge the result from the reader's side, not the attacker's.
+                    const myName = myAddress ? snapshot?.lords[myAddress]?.callsign : undefined;
+                    const defending = Boolean(myName) && entry.defenderName === myName;
+                    const won = defending ? !entry.attackerWins : entry.attackerWins;
+                    const outcomeLabel = entry.riftClaimed ? 'Rift' : defending ? (won ? 'Held' : 'Lost') : won ? 'Won' : 'Lost';
+                    const outcomeClass = entry.riftClaimed ? 'rift' : won ? 'win' : 'loss';
                     return (
                       <button
                         type="button"
@@ -1049,7 +1081,7 @@ await agent.claimStronghold(4, 4);`;
                   <div
                     key={ev.id}
                     style={{
-                      fontSize: 11.5,
+                      fontSize: 12,
                       padding: '6px 8px',
                       borderRadius: 8,
                       background: 'rgba(12,9,28,0.6)',
@@ -1058,13 +1090,13 @@ await agent.claimStronghold(4, 4);`;
                     }}
                   >
                     <div style={{ color: '#f8fafc' }}>{ev.summary}</div>
-                    <div className="mono" style={{ fontSize: 9.5, color: '#8279a8', marginTop: 2 }}>
-                      {new Date(ev.timestamp).toLocaleTimeString()} · {ev.type}
+                    <div className="mono" style={{ fontSize: 11.5, color: '#8279a8', marginTop: 2 }}>
+                      {until(nowMs, ev.timestamp)} ago
                     </div>
                   </div>
                 ))}
                 {(snapshot?.recentEvents?.length ?? 0) === 0 && (
-                  <div style={{ fontSize: 11.5, color: '#94a3b8' }}>No events yet — claim a Keep to kick off the realm!</div>
+                  <div style={{ fontSize: 12, color: '#94a3b8' }}>No events yet — claim a Keep to kick off the realm!</div>
                 )}
               </div>
             </div>
@@ -1120,7 +1152,7 @@ await agent.claimStronghold(4, 4);`;
                         <div className="font-display" style={{ fontWeight: 700, color: '#fef08a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {wb.name}
                         </div>
-                        <div style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                        <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
                           {wb.members.length} members • Chest {wb.warChestGold}g
                         </div>
                       </div>
@@ -1231,7 +1263,7 @@ await agent.claimStronghold(4, 4);`;
                               </span>
                               {l.isAgent && <Bot size={11} color="#38bdf8" style={{ flexShrink: 0 }} />}
                             </span>
-                            <span className="mono" style={{ fontSize: 10, color: '#94a3b8', flexShrink: 0 }}>
+                            <span className="mono" style={{ fontSize: 11.5, color: '#94a3b8', flexShrink: 0 }}>
                               {shortAddress(l.address)}
                             </span>
                           </button>
@@ -1262,7 +1294,7 @@ await agent.claimStronghold(4, 4);`;
                   Propose Treaty ({treatyBond}g)
                 </button>
               </div>
-              <div style={{ fontSize: 10.5, color: '#a5b4fc', marginTop: -2 }}>
+              <div style={{ fontSize: 11.5, color: '#a5b4fc', marginTop: -2 }}>
                 Active treaties grant +10% Trade Gold; betraying slashes your bond!
               </div>
               {[...(snapshot?.treaties ?? [])]
@@ -1302,7 +1334,7 @@ await agent.claimStronghold(4, 4);`;
                     <div
                       key={tr.id}
                       style={{
-                        fontSize: 11,
+                        fontSize: 12,
                         padding: '7px 8px',
                         borderRadius: 8,
                         background: isIncomingOffer
@@ -1364,7 +1396,7 @@ await agent.claimStronghold(4, 4);`;
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                           <span
                             className="badge"
-                            style={{ background: 'rgba(251,191,36,0.2)', color: '#fde047', fontSize: 10 }}
+                            style={{ background: 'rgba(251,191,36,0.2)', color: '#fde047', fontSize: 11.5 }}
                           >
                             Awaiting partner…
                           </span>
@@ -1389,7 +1421,7 @@ await agent.claimStronghold(4, 4);`;
                 <Target size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
                 Permissionless Bounties
               </div>
-              <div style={{ fontSize: 11, color: '#cbd5e1' }}>
+              <div style={{ fontSize: 12, color: '#cbd5e1' }}>
                 Target Hex: <b>{selectedCoord ? `(${selectedCoord.q}, ${selectedCoord.r})` : 'Click a hex on map'}</b>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 78px', gap: 6 }}>
@@ -1426,7 +1458,7 @@ await agent.claimStronghold(4, 4);`;
                 <div
                   key={b.id}
                   style={{
-                    fontSize: 11.5,
+                    fontSize: 12,
                     padding: '6px 8px',
                     borderRadius: 9,
                     background: 'rgba(12,9,28,0.65)',
@@ -1440,7 +1472,7 @@ await agent.claimStronghold(4, 4);`;
                     <div style={{ fontWeight: 700, color: '#fde047' }}>
                       {b.kind.replace('_', ' ')} ({b.targetQ},{b.targetR}) · {b.rewardGold}g
                     </div>
-                    <div style={{ fontSize: 10, color: '#94a3b8' }}>Status: {b.status}</div>
+                    <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Status: {b.status}</div>
                   </div>
                   {b.status === 'open' && myAddress && b.poster === myAddress ? (
                     <button
@@ -1582,7 +1614,7 @@ await agent.claimStronghold(4, 4);`;
                         style={{
                           background: activeNet === 'futurenet' ? '#581c87' : '#065f46',
                           color: activeNet === 'futurenet' ? '#e9d5ff' : '#6ee7b7',
-                          fontSize: 9.5,
+                          fontSize: 11.5,
                           padding: '1px 6px',
                         }}
                       >
@@ -1601,7 +1633,7 @@ await agent.claimStronghold(4, 4);`;
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
                             <span
                               className="mono"
-                              style={{ fontSize: 10.5, fontWeight: 700, color: meta.color }}
+                              style={{ fontSize: 11.5, fontWeight: 700, color: meta.color }}
                             >
                               {meta.label}
                             </span>
@@ -1610,7 +1642,7 @@ await agent.claimStronghold(4, 4);`;
                               style={{
                                 background: 'rgba(14,10,32,0.85)',
                                 color: '#cbd5e1',
-                                fontSize: 8.5,
+                                fontSize: 11.5,
                                 padding: '0 5px',
                                 borderColor: 'rgba(255,255,255,0.12)',
                               }}
@@ -1705,10 +1737,10 @@ await agent.claimStronghold(4, 4);`;
                 <Radio size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
                 Live drand Quicknet Pulse
               </div>
-              <div className="mono" style={{ fontSize: 11, color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <div className="mono" style={{ fontSize: 12, color: '#cbd5e1', display: 'flex', flexDirection: 'column', gap: 3 }}>
                 <div>Round: <b style={{ color: '#fef08a' }}>#{snapshot?.latestDrand.round ?? '—'}</b></div>
                 <div>Source: <span style={{ color: '#5eead4' }}>{snapshot?.latestDrand.source ?? '—'}</span></div>
-                <div style={{ wordBreak: 'break-all', fontSize: 10, color: '#a5b4fc' }}>
+                <div style={{ wordBreak: 'break-all', fontSize: 11.5, color: '#a5b4fc' }}>
                   Rand: {snapshot?.latestDrand.randomness ?? '—'}
                 </div>
               </div>
@@ -1739,7 +1771,7 @@ await agent.claimStronghold(4, 4);`;
                   </button>
                 ))}
                 {myDeeds.length === 0 && (
-                  <span style={{ fontSize: 11.5, color: '#94a3b8' }}>No Deeds yet — claim a Stronghold!</span>
+                  <span style={{ fontSize: 12, color: '#94a3b8' }}>No Deeds yet — claim a Stronghold!</span>
                 )}
               </div>
 
@@ -1753,7 +1785,7 @@ await agent.claimStronghold(4, 4);`;
                         borderRadius: 10,
                         background: 'rgba(168,85,247,0.2)',
                         border: '1.5px solid rgba(216,180,254,0.35)',
-                        fontSize: 11.5,
+                        fontSize: 12,
                         display: 'flex',
                         alignItems: 'center',
                         gap: 8,
@@ -1768,7 +1800,7 @@ await agent.claimStronghold(4, 4);`;
                         <div style={{ color: '#fef08a', fontWeight: 700 }}>
                           #{rel.tokenId} {rel.name}
                         </div>
-                        <div style={{ fontSize: 10.5, color: '#e9d5ff' }}>{rel.bonusText}</div>
+                        <div style={{ fontSize: 11.5, color: '#e9d5ff' }}>{rel.bonusText}</div>
                       </div>
                     </div>
                   ))}
@@ -1777,7 +1809,7 @@ await agent.claimStronghold(4, 4);`;
 
               {/* Relic Vault Showcase (all 4 pixel Relic icons visible!) */}
               <div style={{ marginTop: 9, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-                <div style={{ fontSize: 10.5, fontWeight: 700, color: '#b8b0d8', marginBottom: 6 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 700, color: '#b8b0d8', marginBottom: 6 }}>
                   Rift Relic Drop Pool
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
@@ -1805,10 +1837,10 @@ await agent.claimStronghold(4, 4);`;
                           style={{ width: 24, height: 24 }}
                         />
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 10.5, fontWeight: 700, color: ownedCount > 0 ? '#fde047' : '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <div style={{ fontSize: 11.5, fontWeight: 700, color: ownedCount > 0 ? '#fde047' : '#e2e8f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {cat.name.replace('Cloak of ', '').replace('Sparkly ', '').replace('Crown of ', '').replace('Honk-o-Matic ', '')}
                           </div>
-                          <div style={{ fontSize: 9.5, color: ownedCount > 0 ? '#5eead4' : '#94a3b8' }}>
+                          <div style={{ fontSize: 11.5, color: ownedCount > 0 ? '#5eead4' : '#94a3b8' }}>
                             {ownedCount > 0 ? `Owned ×${ownedCount}` : `+${Math.round(cat.powerBonusBps / 100)}%`}
                           </div>
                         </div>
@@ -1838,7 +1870,7 @@ await agent.claimStronghold(4, 4);`;
                         borderRadius: 9,
                         background: 'rgba(12,9,28,0.7)',
                         borderLeft: '3px solid #2dd4bf',
-                        fontSize: 11,
+                        fontSize: 12,
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>
@@ -1848,31 +1880,31 @@ await agent.claimStronghold(4, 4);`;
                           {pr.provingMs ? `${pr.provingMs}ms` : 'BN254'}
                         </span>
                       </div>
-                      <div className="mono" style={{ fontSize: 10, color: '#94a3b8', marginTop: 2 }}>
+                      <div className="mono" style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 2 }}>
                         Prover: {shortAddress(pr.prover)} · Signals: [{pr.publicSignals.slice(0, 2).map((s) => s.length > 10 ? s.slice(0, 8) + '…' : s).join(', ')}]
                       </div>
                       {proofObj && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 5 }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 5 }}>
                             {vState?.status === 'valid' ? (
-                              <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 9.5, padding: '2px 6px' }}>
+                              <span className="badge" style={{ background: '#065f46', color: '#6ee7b7', fontSize: 11.5, padding: '2px 6px' }}>
                                 <Check size={10} strokeWidth={3} /> Verified in {vState.ms}ms
                               </span>
                             ) : vState?.status === 'invalid' ? (
-                              <span className="badge" style={{ background: '#881337', color: '#fda4af', fontSize: 9.5, padding: '2px 6px' }}>
+                              <span className="badge" style={{ background: '#881337', color: '#fda4af', fontSize: 11.5, padding: '2px 6px' }}>
                                 <X size={10} strokeWidth={3} /> Invalid ({vState.ms}ms)
                               </span>
                             ) : vState?.status === 'error' ? (
-                              <span style={{ fontSize: 9.5, color: '#fda4af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={vState.error}>
+                              <span style={{ fontSize: 11.5, color: '#fda4af', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={vState.error}>
                                 Verify error
                               </span>
                             ) : (
-                              <span style={{ fontSize: 9.5, color: '#94a3b8' }}>Proof attached</span>
+                              <span style={{ fontSize: 11.5, color: '#94a3b8' }}>Proof attached</span>
                             )}
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
                               <button
                                 className="btn-chunky btn-mint btn-sm"
-                                style={{ padding: '2px 7px', fontSize: 9.5 }}
+                                style={{ padding: '2px 7px', fontSize: 11.5 }}
                                 disabled={vState?.status === 'verifying'}
                                 onClick={() =>
                                   void handleVerifyProof(pr.id, pr.circuit, pr.publicSignals, proofObj)
@@ -1882,7 +1914,7 @@ await agent.claimStronghold(4, 4);`;
                               </button>
                               <button
                                 className="btn-chunky btn-purple btn-sm"
-                                style={{ padding: '2px 7px', fontSize: 9.5 }}
+                                style={{ padding: '2px 7px', fontSize: 11.5 }}
                                 disabled={rState?.status === 'verifying'}
                                 title="Simulate zk_veil::verify_proof live on Soroban Testnet RPC"
                                 onClick={() => void handleVerifyOnTestnet(pr.id)}
@@ -1893,7 +1925,7 @@ await agent.claimStronghold(4, 4);`;
                                 <button
                                   type="button"
                                   className="btn-chunky btn-sky btn-sm"
-                                  style={{ padding: '2px 7px', fontSize: 9.5 }}
+                                  style={{ padding: '2px 7px', fontSize: 11.5 }}
                                   disabled={Boolean(anchoringProofId)}
                                   title="Build, sign, and submit zk_veil::verify_proof LIVE to Stellar Testnet"
                                   onClick={() =>
@@ -1932,7 +1964,7 @@ await agent.claimStronghold(4, 4);`;
                   );
                 })}
                 {(snapshot?.recentProofs.length ?? 0) === 0 && (
-                  <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
+                  <div style={{ fontSize: 12, color: '#94a3b8' }}>
                     Claim a Stronghold or Seal a ZK Garrison to generate your first live BN254 proof receipt!
                   </div>
                 )}
@@ -1962,12 +1994,12 @@ await agent.claimStronghold(4, 4);`;
                       <ShieldCheck size={14} color="#22d3ee" />
                       Live On-Chain TX Receipts
                     </span>
-                    <span className="badge" style={{ background: '#0e7490', color: '#cffafe', fontSize: 9.5, padding: '1px 6px' }}>
+                    <span className="badge" style={{ background: '#0e7490', color: '#cffafe', fontSize: 11.5, padding: '1px 6px' }}>
                       {onChainTxs.length}
                     </span>
                   </div>
                   {onChainTxs.length === 0 ? (
-                    <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.4 }}>
+                    <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.4 }}>
                       No anchored Testnet transactions yet. Fund via Friendbot in your Wallet pill, then enable <b>On-Chain Testnet Mode</b> or click <b>Anchor On-Chain</b> on any proof!
                     </div>
                   ) : (
@@ -1975,15 +2007,15 @@ await agent.claimStronghold(4, 4);`;
                       {onChainTxs.slice(0, 10).map((tx) => (
                         <div key={tx.id || tx.txHash} className="onchain-tx-row">
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                            <span className="mono" style={{ fontSize: 10.5, fontWeight: 700, color: '#67e8f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <span className="mono" style={{ fontSize: 11.5, fontWeight: 700, color: '#67e8f9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {tx.action}
                             </span>
-                            <span className="mono" style={{ fontSize: 9.5, color: '#fde68a', flexShrink: 0 }}>
+                            <span className="mono" style={{ fontSize: 11.5, color: '#fde68a', flexShrink: 0 }}>
                               #{tx.ledger}
                             </span>
                           </div>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                            <span className="mono" style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                            <span className="mono" style={{ fontSize: 11.5, color: '#94a3b8' }}>
                               {shortAddress(tx.address)} · {new Date(tx.timestamp).toLocaleTimeString()}
                             </span>
                             <a
@@ -1991,7 +2023,7 @@ await agent.claimStronghold(4, 4);`;
                               target="_blank"
                               rel="noreferrer"
                               className="mono testnet-contract-link"
-                              style={{ fontSize: 9.5 }}
+                              style={{ fontSize: 11.5 }}
                               title={`Inspect TX ${tx.txHash} on Stellar Expert`}
                             >
                               <span>{tx.txHash.slice(0, 6)}…{tx.txHash.slice(-4)}</span>
@@ -2017,7 +2049,7 @@ await agent.claimStronghold(4, 4);`;
                 <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#7dd3fc' }}>
                   Open Agent &amp; DAO Arena
                 </div>
-                <div style={{ fontSize: 11, color: '#b8b0d8' }}>
+                <div style={{ fontSize: 12, color: '#b8b0d8' }}>
                   No privileged bots — every human, AI agent, or DAO uses the exact same Stellar keys &amp; Groth16 proofs!
                 </div>
               </div>
@@ -2042,7 +2074,7 @@ await agent.claimStronghold(4, 4);`;
                       : 'Launch 3 Live AI Agents'}
                   </span>
                 </button>
-                <div style={{ fontSize: 10.5, color: '#fde68a', lineHeight: 1.35, marginTop: 6 }}>
+                <div style={{ fontSize: 11.5, color: '#fde68a', lineHeight: 1.35, marginTop: 6 }}>
                   Spawns 3 real external Ed25519 wallets proving local Groth16 ZK proofs live on this shard — zero fake NPC shortcuts.
                 </div>
 
@@ -2077,10 +2109,10 @@ await agent.claimStronghold(4, 4);`;
                               flexShrink: 0,
                             }}
                           />
-                          <span className="font-display" style={{ fontWeight: 700, fontSize: 10.5, color: '#fff9f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <span className="font-display" style={{ fontWeight: 700, fontSize: 11.5, color: '#fff9f0', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                             {agent.callsign}
                           </span>
-                          <span className="mono" style={{ marginLeft: 'auto', fontSize: 9, color: '#94a3b8' }}>
+                          <span className="mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: '#94a3b8' }}>
                             {agentTile ? `(${agentTile.q},${agentTile.r})` : shortAddress(agent.address)}
                           </span>
                         </button>
@@ -2093,10 +2125,10 @@ await agent.claimStronghold(4, 4);`;
 
             <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: '#fde047' }}>1. Launch Autonomous Rival Agents</span>
+                <span style={{ fontSize: 12, fontWeight: 700, color: '#fde047' }}>1. Launch Autonomous Rival Agents</span>
                 <button
                   className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 10, flexShrink: 0 }}
+                  style={{ padding: '2px 7px', fontSize: 11.5, flexShrink: 0 }}
                   onClick={() => copySnippet('cli', cliSnippet)}
                 >
                   {copiedId === 'cli' ? <Check size={11} /> : <Copy size={11} />} Copy
@@ -2109,10 +2141,10 @@ await agent.claimStronghold(4, 4);`;
 
             <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: '#d8b4fe' }}>2. Plug In Your Own Agent SDK</span>
+                <span style={{ fontSize: 12, fontWeight: 700, color: '#d8b4fe' }}>2. Plug In Your Own Agent SDK</span>
                 <button
                   className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 10, flexShrink: 0 }}
+                  style={{ padding: '2px 7px', fontSize: 11.5, flexShrink: 0 }}
                   onClick={() => copySnippet('sdk', sdkSnippet)}
                 >
                   {copiedId === 'sdk' ? <Check size={11} /> : <Copy size={11} />} Copy
@@ -2125,10 +2157,10 @@ await agent.claimStronghold(4, 4);`;
 
             <div style={{ minWidth: 0, width: '100%', maxWidth: '100%', boxSizing: 'border-box' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 }}>
-                <span style={{ fontSize: 11, fontWeight: 700, color: '#7dd3fc' }}>3. Plug In Any AI Agent via MCP</span>
+                <span style={{ fontSize: 12, fontWeight: 700, color: '#7dd3fc' }}>3. Plug In Any AI Agent via MCP</span>
                 <button
                   className="btn-chunky btn-slate btn-sm"
-                  style={{ padding: '2px 7px', fontSize: 10, flexShrink: 0 }}
+                  style={{ padding: '2px 7px', fontSize: 11.5, flexShrink: 0 }}
                   onClick={() => copySnippet('mcp', mcpSnippet)}
                 >
                   {copiedId === 'mcp' ? <Check size={11} /> : <Copy size={11} />} Copy
@@ -2137,12 +2169,12 @@ await agent.claimStronghold(4, 4);`;
               <pre className="agent-code-block" style={{ color: '#7dd3fc' }}>
                 <code>{mcpSnippet}</code>
               </pre>
-              <div style={{ fontSize: 10, color: '#94a3b8', marginTop: 3 }}>
+              <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 3 }}>
                 Works with Claude Desktop · Cursor · Antigravity · OpenClaw (16 stdio tools)
               </div>
             </div>
 
-            <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
+            <div style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 1.45, overflowWrap: 'anywhere' }}>
               <b>Live World API:</b> <span className="mono" style={{ color: '#fde047' }}>GET /api/realm</span> ·{' '}
               <span className="mono" style={{ color: '#5eead4' }}>WS /ws</span> ·{' '}
               <span className="mono" style={{ color: '#f9a8d4' }}>POST /api/action/*</span>

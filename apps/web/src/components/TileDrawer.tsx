@@ -2,14 +2,21 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   BIOME_META,
   BROADCAST_LOCATION_COST,
+  DELVE,
+  RECRUIT_COST,
   SPACE_ZONE_META,
   TRAP_SPECS,
   UNIT_SPECS,
   computeMarchLogistics,
   computeThreatTier,
+  formatDuration,
+  fortificationMultiplier,
+  getPaceRules,
   getMaxMarchRange,
   getSpaceZone,
   hexDistance,
+  previewHoldings,
+  squadPower,
   totalSquadUnits,
   type BeaconKind,
   type RealmSnapshot,
@@ -55,6 +62,7 @@ import {
 } from 'lucide-react';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
 import { shortAddress } from '../lib/wallet';
+import { until } from '../lib/season';
 import type { PinnedZkIntel, ScaledLordProfile, ScaledTileState } from '../lib/api';
 import {
   BADGE_OATHBREAKER,
@@ -144,12 +152,6 @@ function getRelicRarity(relic: { kind: string; powerBonusBps: number }): {
   return { label: 'Rare', bg: '#0c4a6e', color: '#bae6fd', border: '#38bdf8' };
 }
 
-function getCounterUnit(target: UnitKey): UnitKey {
-  if (target === 'ranger' || target === 'arcanist') return 'raider';
-  if (target === 'vanguard') return 'ranger';
-  return 'vanguard';
-}
-
 function getPackCounterTip(squad: Squad): { dominant: UnitKey; counter: UnitKey; tip: string } {
   const keys: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
   let dominant: UnitKey = 'vanguard';
@@ -160,7 +162,7 @@ function getPackCounterTip(squad: Squad): { dominant: UnitKey; counter: UnitKey;
       dominant = k;
     }
   }
-  const counter = getCounterUnit(dominant);
+  const counter = UNIT_SPECS[dominant].weakTo;
   return {
     dominant,
     counter,
@@ -211,17 +213,20 @@ function estimateCombatOdds(params: {
   } = params;
   const safeLogistics = Math.max(0.5, Math.min(1, logisticsMultiplier));
 
-  const baseAtk =
-    attacker.vanguard * UNIT_SPECS.vanguard.power +
-    attacker.ranger * UNIT_SPECS.ranger.power +
-    attacker.arcanist * UNIT_SPECS.arcanist.power +
-    attacker.raider * UNIT_SPECS.raider.power;
-
   if (isHiddenRival || !defender) {
     // Hidden ZK garrison: estimate roughly from public Threat Tier
     const tierMidUnits = defenderThreatTier >= 3 ? 28 : defenderThreatTier === 2 ? 16 : defenderThreatTier === 1 ? 6 : 0;
-    const estDef = Math.round(tierMidUnits * 14.2 * (1 + defenderKeepLevel * 0.18 + (defenderBiome === 'peaks' ? 0.2 : 0)));
-    const atkPow = Math.round(baseAtk * safeLogistics);
+    const n = tierMidUnits / 4;
+    const guess: Squad = { vanguard: n, ranger: n, arcanist: n, raider: n };
+    const estDef = Math.round(
+      squadPower(guess, attacker, 'defense') *
+        fortificationMultiplier({
+          keepLevel: defenderKeepLevel,
+          biome: defenderBiome,
+          attackingArcanists: attacker.arcanist,
+        }),
+    );
+    const atkPow = Math.round(squadPower(attacker, guess, 'attack') * safeLogistics);
     const tier =
       estDef === 0 ? 'strong' : atkPow >= estDef * 1.2 ? 'strong' : atkPow >= estDef * 0.85 ? 'close' : 'risky';
     return {
@@ -232,31 +237,14 @@ function estimateCombatOdds(params: {
     };
   }
 
-  const defTotal = Math.max(1, totalSquadUnits(defender));
-  const atkTotal = Math.max(1, totalSquadUnits(attacker));
-
-  let atkPow =
-    baseAtk +
-    (attacker.vanguard * (defender.raider / defTotal) +
-      attacker.ranger * (defender.vanguard / defTotal) +
-      attacker.raider * ((defender.ranger + defender.arcanist) / defTotal)) *
-      4.5;
-  atkPow *= safeLogistics;
-
-  let defPow =
-    defender.vanguard * UNIT_SPECS.vanguard.power +
-    defender.ranger * UNIT_SPECS.ranger.power +
-    defender.arcanist * UNIT_SPECS.arcanist.power +
-    defender.raider * UNIT_SPECS.raider.power +
-    (defender.vanguard * (attacker.raider / atkTotal) +
-      defender.ranger * (attacker.vanguard / atkTotal) +
-      defender.raider * ((attacker.ranger + attacker.arcanist) / atkTotal)) *
-      4.5;
-
-  const arcanistSiegeReduction = Math.min(0.6, attacker.arcanist * 0.04);
-  const fortBonus = Math.max(0, defenderKeepLevel * 0.18 * (1 - arcanistSiegeReduction));
-  const biomeDefBonus = defenderBiome === 'peaks' ? 0.2 : 0;
-  defPow *= 1 + fortBonus + biomeDefBonus;
+  const atkPow = squadPower(attacker, defender, 'attack') * safeLogistics;
+  const defPow =
+    squadPower(defender, attacker, 'defense') *
+    fortificationMultiplier({
+      keepLevel: defenderKeepLevel,
+      biome: defenderBiome,
+      attackingArcanists: attacker.arcanist,
+    });
 
   const rAtk = Math.round(atkPow);
   const rDef = Math.round(defPow);
@@ -271,15 +259,25 @@ function estimateCombatOdds(params: {
 }
 
 const STRUCTURE_META: Array<{ key: StructureKind; name: string; desc: string; tooltip?: string }> = [
-  { key: 'keep', name: 'Critter Keep', desc: '+18% Def · +5E/m Lv2+' },
+  {
+    key: 'keep',
+    name: 'Critter Keep',
+    desc: '+18% defense',
+    tooltip: '+18% defense per level, plus Essence income from Lv2',
+  },
   {
     key: 'barracks',
     name: 'Monster Barracks',
-    desc: '+Supply & Long March',
+    desc: 'Army size',
     tooltip: '+Supply Cap, faster recruit speed & offsets Long March fatigue (+5%/Lv)',
   },
-  { key: 'watchtower', name: 'Peep Watchtower', desc: 'Scout & Stealth Radar' },
-  { key: 'vault', name: 'Shiny Vault', desc: '+Gold · +5E/m Lv2+' },
+  { key: 'watchtower', name: 'Peep Watchtower', desc: 'Sight, scouts' },
+  {
+    key: 'vault',
+    name: 'Shiny Vault',
+    desc: 'Income',
+    tooltip: '+Gold income and longer harvest storage per level, plus Essence income from Lv2',
+  },
 ];
 
 const MarchLogisticsNote: React.FC<{ dist: number; barracksLevel: number }> = ({
@@ -301,7 +299,7 @@ const MarchLogisticsNote: React.FC<{ dist: number; barracksLevel: number }> = ({
           background: 'rgba(120, 53, 15, 0.36)',
           border: '1px solid rgba(251, 191, 36, 0.45)',
           color: '#fde68a',
-          fontSize: 10,
+          fontSize: 11.5,
           fontWeight: 700,
           lineHeight: 1.25,
         }}
@@ -326,7 +324,7 @@ const MarchLogisticsNote: React.FC<{ dist: number; barracksLevel: number }> = ({
         background: 'rgba(6, 78, 59, 0.38)',
         border: '1px solid rgba(52, 211, 153, 0.45)',
         color: '#a7f3d0',
-        fontSize: 10,
+        fontSize: 11.5,
         fontWeight: 700,
         lineHeight: 1.25,
       }}
@@ -394,8 +392,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
   // Local Garrison Editor state
   const [garrisonSquad, setGarrisonSquad] = useState<Squad>({
     vanguard: 3,
-    ranger: 2,
-    arcanist: 1,
+    ranger: 3,
+    arcanist: 2,
     raider: 2,
   });
   const [garrisonTrap, setGarrisonTrap] = useState<TrapType>(0);
@@ -762,25 +760,12 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     return rows;
   }, [tilePinnedIntel, tileScoutHistory, myAddress]);
 
-  // Accrued harvestable RealmGold preview for the selected owned tile (matches HeaderHUD formula)
+  const { timeScale } = getPaceRules(snapshot?.pace);
+
+  // Gold waiting in the selected hex
   const selectedTileAccruedGold = useMemo(() => {
     if (!selectedTile || !snapshot || !isMine) return 0;
-    const refNow = nowMs ?? snapshot.serverTime ?? Date.now();
-    const hasCrown = Boolean(
-      myAddress && snapshot.relics.some((r) => r.owner === myAddress && r.kind === 'crown_of_shards'),
-    );
-    const isHighStakes = Boolean(snapshot.stakesLabel && /high/i.test(snapshot.stakesLabel));
-    const yieldMult = isHighStakes ? 1.35 : 1;
-    let goldPerMin =
-      (24 + selectedTile.structures.vault * 12 + (selectedTile.isStronghold ? 10 : 0)) * yieldMult;
-    if (selectedTile.biome === 'meadow') goldPerMin *= 1.25;
-    if (snapshot.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
-    if (hasCrown) goldPerMin *= 1.2;
-
-    const elapsedSec = Math.max(0, (refNow - selectedTile.lastHarvestAt) / 1000);
-    if (elapsedSec < 2) return 0;
-    const netTilePerMin = Math.max(6, goldPerMin - selectedTile.reserveUnits * 0.15);
-    return Math.floor((netTilePerMin * elapsedSec) / 60);
+    return previewHoldings(snapshot, myAddress!, nowMs, selectedTile).gold;
   }, [selectedTile, snapshot, isMine, myAddress, nowMs]);
 
   const adjustUnit = (
@@ -858,7 +843,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
             <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 4 }}>
               Query: <b>{SCOUT_LABELS[req.queryType]} {req.queryType === 4 ? '' : req.threshold}</b>
               <span style={{ color: '#94a3b8', marginLeft: 6 }}>
-                ({Math.max(0, Math.ceil((req.deadlineAt - nowMs) / 1000))}s left)
+                ({until(req.deadlineAt, nowMs)} left)
               </span>
             </div>
             <button
@@ -908,16 +893,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 <span style={{ display: 'flex', alignItems: 'center', gap: 5, color: '#fef08a' }}>
                   <Swords size={14} /> Your Stealth March ({m.squadSize} critters)
                 </span>
-                <span className="mono" style={{ fontSize: 11, color: '#fdba74' }}>
+                <span className="mono" style={{ fontSize: 12, color: '#fdba74' }}>
                   {m.status === 'marching'
                     ? secsToImpact > 0
-                      ? `ETA ${secsToImpact}s`
+                      ? `Arrives in ${until(m.etaAt, nowMs)}`
                       : 'READY!'
-                    : `Def ${defenderDeadlineSecs}s`}
+                    : `Defender has ${until(m.revealDeadlineAt ?? nowMs, nowMs)}`}
                 </span>
               </div>
               {w && (
-                <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 2 }}>
+                <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2 }}>
                   Secret Target: ({w.targetQ},{w.targetR}) from ({m.fromQ},{m.fromR})
                 </div>
               )}
@@ -1024,7 +1009,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       {curEnergy}/{maxEnergy} Energy
                     </span>
                     <span style={{ opacity: 0.72 }}>·</span>
-                    <span>+1 every {regenSec}s</span>
+                    <span>+1 every {formatDuration(regenSec * 1000)}</span>
                   </div>
                 )}
                 <button
@@ -1087,7 +1072,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     >
                       {BIOME_META[selectedTile.biome].name}
                     </span>
-                    <span className="badge" style={{ background: '#140f2b', color: '#c4b5fd', fontSize: 10, padding: '1px 6px' }}>
+                    <span className="badge" style={{ background: '#140f2b', color: '#c4b5fd', fontSize: 11.5, padding: '1px 6px' }}>
                       ({selectedTile.q}, {selectedTile.r})
                     </span>
                     {(() => {
@@ -1113,7 +1098,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             background: bg,
                             color: zMeta.accent,
                             borderColor: `${zMeta.accent}88`,
-                            fontSize: 9.5,
+                            fontSize: 11.5,
                             padding: '1px 6px',
                           }}
                         >
@@ -1123,7 +1108,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       );
                     })()}
                   </div>
-                  <div style={{ fontSize: 11, color: '#e2e8f0', marginTop: 2 }}>
+                  <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 2 }}>
                     Bonus: <b>{BIOME_META[selectedTile.biome].bonus}</b>
                   </div>
                 </div>
@@ -1153,7 +1138,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   marginTop: 4,
                   paddingTop: 4,
                   borderTop: '1px solid rgba(255,255,255,0.1)',
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                 }}
               >
                 {selectedTile.owner ? (
@@ -1213,10 +1198,10 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         <span
                           className="spawn-veil-pill"
                           title="PvP protected — attacking a rival or Rift drops your shield"
-                          aria-label={`Spawn Veil ${secsLeft}s remaining: PvP protected, attacking a rival or Rift drops your shield`}
+                          aria-label={`Spawn Veil ${formatDuration(secsLeft * 1000)} remaining: PvP protected, attacking a rival or Rift drops your shield`}
                         >
                           <Shield size={11} color="#fde047" />
-                          <span>Spawn Veil · {secsLeft}s</span>
+                          <span>Shielded · {formatDuration(secsLeft * 1000)}</span>
                         </span>
                       );
                     })()}
@@ -1398,7 +1383,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               border: '1px solid rgba(251, 113, 133, 0.72)',
                               background: 'rgba(159, 18, 57, 0.62)',
                               color: '#fecdd3',
-                              fontSize: 9,
+                              fontSize: 11.5,
                               fontWeight: 700,
                               lineHeight: 1.2,
                               whiteSpace: 'nowrap',
@@ -1406,7 +1391,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           >
                             <Radio size={10} color="#fb7185" />
                             <span className="mono">
-                              Exposed · {Math.max(1, Math.ceil((exposedEntry.expiresAt - nowMs) / 1000))}s
+                              Exposed · {until(exposedEntry.expiresAt, nowMs)}
                             </span>
                           </span>
                         ) : (
@@ -1428,7 +1413,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 border: '1px solid rgba(244, 63, 94, 0.55)',
                                 background: cantAffordExpose ? 'rgba(51, 65, 85, 0.45)' : 'rgba(136, 19, 55, 0.56)',
                                 color: cantAffordExpose ? '#94a3b8' : '#fda4af',
-                                fontSize: 9,
+                                fontSize: 11.5,
                                 fontWeight: 700,
                                 lineHeight: 1.2,
                                 cursor: busy || cantAffordExpose ? 'not-allowed' : 'pointer',
@@ -1475,16 +1460,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       }}
                     >
                       <div style={{ minWidth: 0 }}>
-                        <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#6ee7b7', display: 'flex', alignItems: 'center', gap: 4, lineHeight: 1.15 }}>
+                        <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#6ee7b7', display: 'flex', alignItems: 'center', gap: 4, lineHeight: 1.15 }}>
                           <Send size={11} /> Pull Reinforcements
                         </div>
-                        <div style={{ fontSize: 10, color: '#a7f3d0', marginTop: 1, lineHeight: 1.15 }}>
+                        <div style={{ fontSize: 11.5, color: '#a7f3d0', marginTop: 1, lineHeight: 1.15 }}>
                           From ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) · {strongestInRangeOrigin.reserveUnits} reserve · {dist} hex
                         </div>
                       </div>
                       <button
                         className="btn-chunky btn-mint btn-sm"
-                        style={{ flexShrink: 0, padding: '4px 8px', fontSize: 11 }}
+                        style={{ flexShrink: 0, padding: '4px 8px', fontSize: 12 }}
                         disabled={busy}
                         onClick={() =>
                           void onLaunchStealthMarch(
@@ -1513,7 +1498,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         From ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) · {dist} hex
                       </span>
                     </div>
-                    <div style={{ fontSize: 11, color: '#d1fae5', marginTop: 4 }}>
+                    <div style={{ fontSize: 12, color: '#d1fae5', marginTop: 4 }}>
                       Ferry critters from ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) ({strongestInRangeOrigin.reserveUnits} reserve) with zero self-combat!
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginTop: 7 }}>
@@ -1529,7 +1514,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 background: 'rgba(10,18,24,0.72)',
                                 borderRadius: 99,
                                 padding: '2px 6px 2px 2px',
-                                fontSize: 10.5,
+                                fontSize: 11.5,
                               }}
                             >
                               <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 16, height: 16 }} />
@@ -1543,7 +1528,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           <button
                             key={r}
                             className={`btn-chunky btn-sm ${quickRatio === r ? 'btn-mint' : 'btn-slate'}`}
-                            style={{ padding: '2px 6px', fontSize: 10 }}
+                            style={{ padding: '2px 6px', fontSize: 11.5 }}
                             onClick={() => setQuickRatio(r)}
                           >
                             {r === 1 ? 'ALL' : `${Math.round(r * 100)}%`}
@@ -1579,10 +1564,10 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <div style={{ fontSize: 12, fontWeight: 700, color: '#fbcfe8', display: 'flex', alignItems: 'center', gap: 6 }}>
                       <Timer size={14} color="#fde047" />
                       <span>
-                        Rift Telegraphing — opens in {Math.max(0, Math.ceil(((selectedRift?.opensAt ?? nowMs) - nowMs) / 1000))}s!
+                        Rift Telegraphing — opens in {until(selectedRift?.opensAt ?? nowMs, nowMs)}
                       </span>
                     </div>
-                    <div style={{ fontSize: 11, color: '#e9d5ff', marginTop: 3 }}>
+                    <div style={{ fontSize: 12, color: '#e9d5ff', marginTop: 3 }}>
                       Your strongest Keep ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) is in range ({dist} hex) with {strongestInRangeOrigin.reserveUnits} critters ready!
                     </div>
                   </div>
@@ -1597,7 +1582,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <Zap size={14} color={isOpenRiftRaid ? '#f472b6' : '#fbbf24'} />
                       {isOpenRiftRaid ? 'Quick Rift Raid' : isRival ? 'Quick Stealth Siege' : 'Quick Stealth March Here'}
                     </span>
-                    <span style={{ fontSize: 10.5, color: '#e2e8f0', fontWeight: 600 }}>
+                    <span style={{ fontSize: 11.5, color: '#e2e8f0', fontWeight: 600 }}>
                       ({strongestInRangeOrigin.q},{strongestInRangeOrigin.r}) · {dist} hex
                     </span>
                   </div>
@@ -1614,7 +1599,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         background: 'rgba(13, 148, 136, 0.25)',
                         border: '1px solid #2dd4bf',
                         color: '#5eead4',
-                        fontSize: 10.5,
+                        fontSize: 11.5,
                         fontWeight: 700,
                       }}
                     >
@@ -1639,7 +1624,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           <button
                             key={r}
                             className={`btn-chunky btn-sm ${quickRatio === r ? 'btn-gold' : 'btn-slate'}`}
-                            style={{ padding: '2px 6px', fontSize: 10 }}
+                            style={{ padding: '2px 6px', fontSize: 11.5 }}
                             onClick={() => setQuickRatio(r)}
                           >
                             {r === 1 ? 'ALL' : `${Math.round(r * 100)}%`}
@@ -1661,7 +1646,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             background: 'rgba(12,9,28,0.72)',
                             borderRadius: 99,
                             padding: '2px 6px 2px 2px',
-                            fontSize: 10.5,
+                            fontSize: 11.5,
                           }}
                         >
                           <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 16, height: 16 }} />
@@ -1669,7 +1654,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         </span>
                       ) : null,
                     )}
-                    <span style={{ fontSize: 10.5, color: '#cbd5e1', alignSelf: 'center', marginLeft: 3 }}>
+                    <span style={{ fontSize: 11.5, color: '#cbd5e1', alignSelf: 'center', marginLeft: 3 }}>
                       ({quickSquadTotal}/{strongestInRangeOrigin.reserveUnits})
                     </span>
                   </div>
@@ -1732,15 +1717,15 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         ))}
                       </span>
                     </div>
-                    <div style={{ fontSize: 11.5, color: '#e2e8f0', marginTop: 2 }}>
+                    <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 2 }}>
                       Status: <b style={{ color: '#fde047' }}>{selectedRift.status.toUpperCase()}</b> •{' '}
                       Essence Pool: <b style={{ color: '#5eead4' }}>{Math.floor(selectedRift.accumulatedEssence)}</b>
                     </div>
-                    <div style={{ fontSize: 11, color: '#c4b5fd', marginTop: 2 }}>
+                    <div style={{ fontSize: 12, color: '#c4b5fd', marginTop: 2 }}>
                       <Timer size={11} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3 }} />
                       {selectedRift.status === 'telegraph'
-                        ? `Opens in ${Math.max(0, Math.ceil((selectedRift.opensAt - nowMs) / 1000))}s (anti-bot telegraph!)`
-                        : `Collapses in ${Math.max(0, Math.ceil((selectedRift.collapsesAt - nowMs) / 1000))}s`}
+                        ? `Opens in ${until(selectedRift.opensAt, nowMs)}`
+                        : `Collapses in ${until(selectedRift.collapsesAt, nowMs)}`}
                     </div>
                   </div>
                 </div>
@@ -1749,13 +1734,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   <div className="warband-rally-badge" title={`Warband ally owns (${warbandRallyAllyTile.q},${warbandRallyAllyTile.r}) within 2 hexes!`}>
                     <img src={BADGE_WARBAND} alt="Warband Rally" className="badge-sprite" />
                     <span>Warband Rally +20% ATK</span>
-                    <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#a5f3fc' }}>
+                    <span className="mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: '#a5f3fc' }}>
                       Ally ({warbandRallyAllyTile.q},{warbandRallyAllyTile.r})
                     </span>
                   </div>
                 )}
 
-                <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 8 }}>
+                <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 8 }}>
                   {selectedRift.claimer ? (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                       <img
@@ -1790,7 +1775,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               background: 'rgba(12,9,28,0.6)',
                               borderRadius: 99,
                               padding: '2px 7px 2px 3px',
-                              fontSize: 11,
+                              fontSize: 12,
                             }}
                           >
                             <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 18, height: 18 }} />
@@ -1814,7 +1799,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   const hasClaimedAt = typeof claimedAt === 'number' && claimedAt > 0;
                   const holdElapsedMs = hasClaimedAt ? Math.max(0, nowMs - claimedAt) : 0;
                   const delveUnlockSecs = hasClaimedAt
-                    ? Math.max(0, Math.ceil((10_000 - holdElapsedMs) / 1000))
+                    ? Math.max(0, Math.ceil((10_000 * timeScale - holdElapsedMs) / 1000))
                     : 0;
                   const delveLocked = delveUnlockSecs > 0;
 
@@ -1823,20 +1808,21 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <div className="delve-complete-badge">
                         <CheckCircle2 size={15} color="#5eead4" style={{ flexShrink: 0, marginTop: 1 }} />
                         <div style={{ minWidth: 0 }}>
-                          <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#fef08a' }}>
+                          <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fef08a' }}>
                             Rift Delve Complete ({delveInfo.delveChoice === 'smash_boss' ? 'Vault Boss' : 'Side-Vault'})
                           </div>
-                          <div style={{ fontSize: 11, color: '#ccfbf1', marginTop: 1, lineHeight: 1.3 }}>
+                          <div style={{ fontSize: 12, color: '#ccfbf1', marginTop: 1, lineHeight: 1.3 }}>
                             {delveInfo.delveOutcome || 'Bonus loot claimed!'}
                           </div>
                         </div>
                       </div>
                     );
                   }
-                  const smashGold = 45 * tier;
-                  const smashEss = 30 * tier;
-                  const sneakGold = 28 * tier;
-                  const sneakEss = 15 * tier;
+                  const wellGuarded =
+                    (selectedTile?.reserveUnits ?? 0) >= DELVE.smashGarrisonPerTier * tier;
+                  const smashOdds = Math.round(
+                    100 * (wellGuarded ? DELVE.smashChance : DELVE.smashChanceThin),
+                  );
                   return (
                     <div className="delve-gambit-card">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -1849,11 +1835,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           style={{
                             background: delveLocked ? '#78350f' : '#3b1c7a',
                             color: delveLocked ? '#fde047' : '#e9d5ff',
-                            fontSize: 9.5,
+                            fontSize: 11.5,
                             padding: '1px 6px',
                           }}
                         >
-                          {delveLocked ? `Unlocks in ${delveUnlockSecs}s` : '1× per Rift'}
+                          {delveLocked ? `Unlocks in ${formatDuration(delveUnlockSecs * 1000)}` : '1× per Rift'}
                         </span>
                       </div>
                       <div className="delve-choices-grid">
@@ -1865,15 +1851,17 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                             <img src={FX_SWORDS} alt="Smash Boss" className="pixel-art" style={{ width: 18, height: 18 }} />
-                            <span className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#fed7aa' }}>
+                            <span className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fed7aa' }}>
                               Smash Vault Boss
                             </span>
                           </div>
-                          <div style={{ fontSize: 9.5, color: '#fef08a', fontWeight: 600 }}>
-                            +{smashGold}g · +{smashEss}e
+                          <div style={{ fontSize: 11.5, color: '#fef08a', fontWeight: 600 }}>
+                            {smashOdds}%: +{DELVE.smashWin.gold * tier}g · +{DELVE.smashWin.essence * tier}e
                           </div>
-                          <div style={{ fontSize: 9, color: '#e9d5ff', lineHeight: 1.25 }}>
-                            {delveLocked ? `Hold ${delveUnlockSecs}s to unlock` : 'drand risk/reward · +Empowered Relic!'}
+                          <div style={{ fontSize: 11.5, color: '#e9d5ff', lineHeight: 1.25 }}>
+                            {delveLocked ? `Hold ${formatDuration(delveUnlockSecs * 1000)} to unlock` : wellGuarded
+                              ? 'Empowered Relic, or a bruised squad'
+                              : `Station ${DELVE.smashGarrisonPerTier * tier}+ critters for ${Math.round(100 * DELVE.smashChance)}% odds`}
                           </div>
                         </button>
                         <button
@@ -1884,15 +1872,15 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         >
                           <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                             <img src={LOOT_CHEST_SPRITE} alt="Sneak Side-Vault" className="pixel-art" style={{ width: 18, height: 18 }} />
-                            <span className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#99f6e4' }}>
+                            <span className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#99f6e4' }}>
                               Sneak Side-Vault
                             </span>
                           </div>
-                          <div style={{ fontSize: 9.5, color: '#fef08a', fontWeight: 600 }}>
-                            +{sneakGold}g · +{sneakEss}e
+                          <div style={{ fontSize: 11.5, color: '#fef08a', fontWeight: 600 }}>
+                            +{DELVE.sneak.gold * tier}g · +{DELVE.sneak.essence * tier}e
                           </div>
-                          <div style={{ fontSize: 9, color: '#ccfbf1', lineHeight: 1.25 }}>
-                            {delveLocked ? `Hold ${delveUnlockSecs}s to unlock` : 'Zero casualties · +20s Rift Stability!'}
+                          <div style={{ fontSize: 11.5, color: '#ccfbf1', lineHeight: 1.25 }}>
+                            {delveLocked ? `Hold ${formatDuration(delveUnlockSecs * 1000)} to unlock` : `No losses · Rift lasts ${formatDuration(DELVE.sneakExtraMs * timeScale)} longer`}
                           </div>
                         </button>
                       </div>
@@ -1941,7 +1929,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             {isCollapsedReady
                               ? 'Claim Collapse (100% + Relic!)'
                               : extractLocked
-                                ? `Early Extract in ${earlyUnlockSecs}s (or 1 Surge)`
+                                ? `Early Extract in ${formatDuration(earlyUnlockSecs * 1000)} (or 1 Surge)`
                                 : 'Early Extract (50% · No Relic)'}
                           </button>
                         )}
@@ -1962,7 +1950,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       {isMyClaimed && (
                         <div
                           style={{
-                            fontSize: 10,
+                            fontSize: 11.5,
                             color: !isCollapsedReady && isEmpoweredRift ? '#fde047' : '#cbd5e1',
                             marginTop: 5,
                             textAlign: 'center',
@@ -2025,7 +2013,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <div className="font-display" style={{ fontSize: 15, fontWeight: 700, color: '#5eead4' }}>
                         Plant Your Critter Keep
                       </div>
-                      <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 2, lineHeight: 1.35 }}>
+                      <div style={{ fontSize: 12, color: '#cbd5e1', marginTop: 2, lineHeight: 1.35 }}>
                         Claim this clearing to mint your Land Deed and seal your starter squad with a local ZK proof.
                       </div>
                     </div>
@@ -2050,7 +2038,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         background: 'rgba(250,204,21,0.14)',
                         border: '1px solid rgba(250,204,21,0.45)',
                         color: '#fef08a',
-                        fontSize: 11,
+                        fontSize: 12,
                         fontWeight: 700,
                         display: 'flex',
                         alignItems: 'center',
@@ -2080,7 +2068,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fde047' }}>
                       Neutral Borderlands
                     </div>
-                    <div style={{ fontSize: 11, color: '#cbd5e1' }}>
+                    <div style={{ fontSize: 12, color: '#cbd5e1' }}>
                       {selectedTile.visibility === 'explored'
                         ? 'Last seen outside active vision — move closer to scout live counts.'
                         : (
@@ -2090,7 +2078,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         )}
                     </div>
                     {selectedTile.visibility !== 'explored' && packCounterInfo && (
-                      <div style={{ fontSize: 10.5, color: UNIT_SPECS[packCounterInfo.counter].color, fontWeight: 700, marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <div style={{ fontSize: 11.5, color: UNIT_SPECS[packCounterInfo.counter].color, fontWeight: 700, marginTop: 2, display: 'flex', alignItems: 'center', gap: 4 }}>
                         <Swords size={11} />
                         <span>{packCounterInfo.tip}</span>
                       </div>
@@ -2112,7 +2100,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             background: 'rgba(12,9,28,0.65)',
                             borderRadius: 99,
                             padding: '2px 8px 2px 3px',
-                            fontSize: 11,
+                            fontSize: 12,
                           }}
                         >
                           <img src={UNIT_PORTRAITS[uk]} alt={UNIT_SPECS[uk].name} className="monster-avatar-sm" style={{ width: 18, height: 18 }} />
@@ -2146,7 +2134,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               {quickOdds.atkPow} vs {quickOdds.defPow} · {quickOdds.label}
                             </span>
                           )}
-                          <span className="mono" style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                          <span className="mono" style={{ fontSize: 11.5, color: '#94a3b8' }}>
                             {dist} hex
                           </span>
                         </div>
@@ -2156,7 +2144,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               key={r}
                               type="button"
                               className={`btn-chunky btn-sm ${quickRatio === r ? 'btn-gold' : 'btn-slate'}`}
-                              style={{ padding: '2px 6px', fontSize: 10 }}
+                              style={{ padding: '2px 6px', fontSize: 11.5 }}
                               onClick={() => setQuickRatio(r)}
                             >
                               {r === 1 ? 'ALL' : `${Math.round(r * 100)}%`}
@@ -2211,11 +2199,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <img src={BADGE_WARBAND} alt="Warband Ally" className="pixel-art" style={{ width: 20, height: 20 }} />
                     Warband Ally Intel
                   </span>
-                  <span className="badge" style={{ background: '#0e7490', color: '#cffafe', borderColor: '#22d3ee', fontSize: 9.5 }}>
+                  <span className="badge" style={{ background: '#0e7490', color: '#cffafe', borderColor: '#22d3ee', fontSize: 11.5 }}>
                     ALLY · SHARED VISION
                   </span>
                 </div>
-                <div style={{ fontSize: 11.5, color: '#e0f2fe', lineHeight: 1.4 }}>
+                <div style={{ fontSize: 12, color: '#e0f2fe', lineHeight: 1.4 }}>
                   Your Warband shares live vision on <b>{ownerLord?.callsign || shortAddress(selectedTile.owner)}</b>&apos;s Keep — no fog-of-war veil!
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
@@ -2223,23 +2211,23 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: '#67e8f9' }}>
                       Lv{selectedTile.structures.keep}
                     </div>
-                    <div style={{ fontSize: 9.5, color: '#94a3b8' }}>Keep</div>
+                    <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Keep</div>
                   </div>
                   <div className="ally-stat-box">
                     <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: '#fde047' }}>
                       T{selectedTile.threatTier}
                     </div>
-                    <div style={{ fontSize: 9.5, color: '#94a3b8' }}>Threat</div>
+                    <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Threat</div>
                   </div>
                   <div className="ally-stat-box">
                     <div className="mono" style={{ fontSize: 13, fontWeight: 700, color: '#5eead4' }}>
                       {selectedTile.reserveUnits}
                     </div>
-                    <div style={{ fontSize: 9.5, color: '#94a3b8' }}>Reserve</div>
+                    <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Reserve</div>
                   </div>
                 </div>
                 {selectedTile.garrisonCommitment && (
-                  <div style={{ fontSize: 10.5, color: '#a5f3fc', display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <div style={{ fontSize: 11.5, color: '#a5f3fc', display: 'flex', alignItems: 'center', gap: 5 }}>
                     <img src={FX_ZK_SHIELD} alt="ZK" className="badge-sprite" />
                     <span>ZK Garrison sealed (Grants +20% Rally ATK to nearby Rifts T1–T3 &amp; rival sieges!)</span>
                   </div>
@@ -2256,7 +2244,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     ZK Fog-of-War Scout
                   </span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 9.5 }}>
+                    <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 11.5 }}>
                       5g
                     </span>
                     <span className="badge" style={{ background: '#1e1640', color: '#c4b5fd' }}>
@@ -2269,13 +2257,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   <div className="warband-rally-badge" title={`Warband ally owns (${warbandRallyAllyTile.q},${warbandRallyAllyTile.r}) within 2 hexes!`}>
                     <img src={BADGE_WARBAND} alt="Warband Rally" className="badge-sprite" />
                     <span>Warband Rally +20% ATK</span>
-                    <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#a5f3fc' }}>
+                    <span className="mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: '#a5f3fc' }}>
                       Ally ({warbandRallyAllyTile.q},{warbandRallyAllyTile.r})
                     </span>
                   </div>
                 )}
 
-                <div style={{ fontSize: 10.5, color: '#99f6e4', lineHeight: 1.3 }}>
+                <div style={{ fontSize: 11.5, color: '#99f6e4', lineHeight: 1.3 }}>
                   Fresh Intel grants <b>+10% ATK &amp; -50% Trap</b> (0g if target is unsealed).
                 </div>
 
@@ -2285,7 +2273,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <div className="zk-dossier-title font-display">
                       <img src={FX_ZK_SHIELD} alt="Scout Intel" className="badge-sprite" />
                       <span>Verified Scout Intel</span>
-                      <span className="badge" style={{ marginLeft: 'auto', background: '#065f46', color: '#a7f3d0', fontSize: 9, padding: '0 6px' }}>
+                      <span className="badge" style={{ marginLeft: 'auto', background: '#065f46', color: '#a7f3d0', fontSize: 11.5, padding: '0 6px' }}>
                         {unifiedScoutIntel.length}
                       </span>
                     </div>
@@ -2324,14 +2312,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             </div>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                               {row.sourceLabel && (
-                                <span className="mono" style={{ fontSize: 9, opacity: 0.78 }}>
+                                <span className="mono" style={{ fontSize: 11.5, opacity: 0.78 }}>
                                   {row.sourceLabel}
                                 </span>
                               )}
                               <span
                                 className="badge"
                                 style={{
-                                  fontSize: 9,
+                                  fontSize: 11.5,
                                   padding: '0 5px',
                                   background: isPending
                                     ? '#854d0e'
@@ -2382,7 +2370,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         key={preset.label}
                         type="button"
                         className={`btn-chunky btn-sm ${active ? 'btn-sky' : 'btn-slate'}`}
-                        style={{ padding: '2px 7px', fontSize: 10, borderRadius: 99 }}
+                        style={{ padding: '2px 7px', fontSize: 11.5, borderRadius: 99 }}
                         onClick={() => {
                           setScoutType(preset.queryType);
                           setScoutThreshold(preset.threshold);
@@ -2458,21 +2446,21 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'build' ? 'btn-gold' : 'btn-slate'}`}
-                    style={{ padding: '4px 5px', fontSize: 10.5, gap: 3 }}
+                    style={{ padding: '4px 5px', fontSize: 11.5, gap: 3 }}
                     onClick={() => setOwnedSection('build')}
                   >
                     <Hammer size={11} /> Recruit &amp; Build
                   </button>
                   <button
                     className={`btn-chunky btn-sm ${ownedSection === 'garrison' ? 'btn-purple' : 'btn-slate'}${activeTutorialStep === 'seal_trap' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
-                    style={{ padding: '4px 5px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
+                    style={{ padding: '4px 5px', fontSize: 11.5, gap: 3, whiteSpace: 'nowrap' }}
                     onClick={() => setOwnedSection('garrison')}
                   >
                     <img src={FX_ZK_SHIELD} alt="Secret Defense" className="badge-sprite" style={{ width: 12, height: 12 }} /> Secret Defense
                   </button>
                   <button
-                    className={`btn-chunky btn-sm ${ownedSection === 'march' ? 'btn-orange' : 'btn-slate'}`}
-                    style={{ padding: '4px 5px', fontSize: 10.5, gap: 3 }}
+                    className={`btn-chunky btn-sm ${ownedSection === 'march' ? 'btn-orange' : 'btn-slate'}${activeTutorialStep === 'capture_hex' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
+                    style={{ padding: '4px 5px', fontSize: 11.5, gap: 3 }}
                     onClick={() => setOwnedSection('march')}
                   >
                     <Swords size={11} /> Send Army
@@ -2486,7 +2474,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     <div className="game-card" style={{ padding: '5px 9px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 9, color: '#b8b0d8', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.03em', lineHeight: 1.1 }}>
+                          <div style={{ fontSize: 11.5, color: '#b8b0d8', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.03em', lineHeight: 1.1 }}>
                             Reserve Army
                           </div>
                           <div className="font-display" style={{ fontSize: 14.5, fontWeight: 700, color: '#5eead4', lineHeight: 1.15 }}>
@@ -2495,7 +2483,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         </div>
                         <button
                           className="btn-chunky btn-gold btn-sm"
-                          style={{ padding: '3px 8px', fontSize: 10.5, flexShrink: 0, whiteSpace: 'nowrap' }}
+                          style={{ padding: '3px 8px', fontSize: 11.5, flexShrink: 0, whiteSpace: 'nowrap' }}
                           disabled={busy}
                           onClick={() => onHarvest(selectedTile.q, selectedTile.r)}
                           title={
@@ -2517,31 +2505,11 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             ? selectedTile.reserveUnits
                             : Math.max(0, selectedTile.reserveUnits - localSealedTotal);
                         return (
-                          <div
-                            style={{
-                              display: 'grid',
-                              gridTemplateColumns: hasUnsealed ? '1fr 1fr' : '1fr',
-                              gap: 4,
-                              marginTop: 5,
-                            }}
-                          >
-                            <button
-                              type="button"
-                              className={`btn-chunky btn-orange btn-sm${activeTutorialStep === 'capture_hex' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
-                              style={{ width: '100%', padding: '4px 6px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
-                              disabled={busy || selectedTile.reserveUnits < 1}
-                              onClick={() => {
-                                setOwnedSection('march');
-                                onStartTargeting(selectedTile.q, selectedTile.r);
-                              }}
-                            >
-                              <Crosshair size={11} /> {hasUnsealed ? 'Launch March' : 'Expand / Launch March'}
-                            </button>
-                            {hasUnsealed && (
+                          hasUnsealed ? (
                               <button
                                 type="button"
                                 className={`btn-chunky btn-purple btn-sm${activeTutorialStep === 'seal_trap' && isMine ? ' tutorial-spotlight-pulse' : ''}`}
-                                style={{ width: '100%', padding: '4px 6px', fontSize: 10.5, gap: 3, whiteSpace: 'nowrap' }}
+                                style={{ width: '100%', padding: '6px 8px', marginTop: 6, fontSize: 12, gap: 5, whiteSpace: 'nowrap' }}
                                 title="Hides exact troop counts, arms your trap, and forces rivals to pay 5g to scout — your units can still march anytime!"
                                 disabled={busy}
                                 onClick={() => {
@@ -2555,17 +2523,16 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                   );
                                 }}
                               >
-                                <Shield size={11} /> Hide {unsealedCount} + Trap
+                                <Shield size={13} /> {selectedTile.threatTier === 0 ? `Seal all ${unsealedCount} in secret` : `Re-seal: ${unsealedCount} exposed`}
                               </button>
-                            )}
-                          </div>
+                          ) : null
                         );
                       })()}
                     </div>
 
                     {/* Fortify: Structures Upgrade Grid */}
                     <div className="game-card" style={{ padding: '4px 8px 5px' }}>
-                      <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, marginBottom: 3, color: '#fef08a', lineHeight: 1.15 }}>
+                      <div className="font-display" style={{ fontSize: 12, fontWeight: 700, marginBottom: 3, color: '#fef08a', lineHeight: 1.15 }}>
                         Fortify Structures
                       </div>
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
@@ -2609,13 +2576,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 }}
                               >
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 4, minWidth: 0 }}>
-                                  <span style={{ fontSize: 10.5, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  <span style={{ fontSize: 11.5, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                     {st.name.replace('Monster ', '').replace('Peep ', '').replace('Shiny ', '').replace('Critter ', '')}
                                   </span>
-                                  <span style={{ color: '#fde047', fontSize: 9.5, flexShrink: 0 }}>Lv{lv}</span>
+                                  <span style={{ color: '#fde047', fontSize: 11.5, flexShrink: 0 }}>Lv{lv}</span>
                                 </div>
-                                <div style={{ fontSize: 8.5, color: '#cbd5e1', fontFamily: 'var(--font-body)', lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {maxed ? 'MAX' : `${st.desc} · ${cost}g`}
+                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: 4, fontSize: 11.5, color: '#cbd5e1', fontFamily: 'var(--font-body)', lineHeight: 1.2 }}>
+                                  <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{st.desc}</span>
+                                  <span style={{ flexShrink: 0, color: '#fde68a', fontWeight: 700 }}>{maxed ? 'Max' : `${cost}g`}</span>
                                 </div>
                               </div>
                             </button>
@@ -2639,7 +2607,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             <img src={LOOT_CHEST_SPRITE} alt="Relics" className="pixel-art" style={{ width: 18, height: 18 }} />
                             Relic Loadout ({myRelics.length})
                           </span>
-                          <span style={{ fontSize: 9.5, color: '#d8b4fe' }}>
+                          <span style={{ fontSize: 11.5, color: '#d8b4fe' }}>
                             {equippedRelic ? `Equipped #${equippedRelic.tokenId}` : 'None equipped'}
                           </span>
                         </div>
@@ -2674,7 +2642,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                   </span>
                                   <span style={{ minWidth: 0 }}>
                                     <span style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', lineHeight: 1.15 }}>
-                                      <span style={{ fontSize: 11, fontWeight: 700 }}>
+                                      <span style={{ fontSize: 12, fontWeight: 700 }}>
                                         #{rel.tokenId} {rel.name}
                                       </span>
                                       <span
@@ -2683,7 +2651,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                           background: rarity.bg,
                                           color: rarity.color,
                                           borderColor: rarity.border,
-                                          fontSize: 8,
+                                          fontSize: 11.5,
                                           padding: '0 4px',
                                         }}
                                       >
@@ -2696,7 +2664,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                             background: '#9d174d',
                                             color: '#fbcfe8',
                                             borderColor: '#f472b6',
-                                            fontSize: 8,
+                                            fontSize: 11.5,
                                             padding: '0 4px',
                                           }}
                                         >
@@ -2707,7 +2675,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                     <span
                                       style={{
                                         display: 'block',
-                                        fontSize: 9.5,
+                                        fontSize: 11.5,
                                         opacity: 0.88,
                                         fontFamily: 'var(--font-body)',
                                         marginTop: 1,
@@ -2718,7 +2686,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                     </span>
                                   </span>
                                 </span>
-                                <span style={{ fontSize: 9.5, fontWeight: 700, flexShrink: 0 }}>
+                                <span style={{ fontSize: 11.5, fontWeight: 700, flexShrink: 0 }}>
                                   {isHere ? 'ACTIVE' : 'EQUIP'}
                                 </span>
                               </button>
@@ -2731,29 +2699,28 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     {/* Live Recruit Queue Progress Bars */}
                     {selectedTile.recruitQueue.length > 0 && (
                       <div className="game-card" style={{ padding: '7px 9px' }}>
-                        <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#86efac', marginBottom: 4 }}>
+                        <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#86efac', marginBottom: 4 }}>
                           Training Queue ({selectedTile.recruitQueue.length})
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                           {selectedTile.recruitQueue.map((ord) => {
-                            const spec = UNIT_SPECS[ord.unit];
                             const total = Math.max(1000, ord.completesAt - ord.startedAt);
                             const pct = Math.max(0, Math.min(100, ((nowMs - ord.startedAt) / total) * 100));
                             const secs = Math.max(0, Math.ceil((ord.completesAt - nowMs) / 1000));
                             return (
                               <div key={ord.id}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, marginBottom: 2 }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, marginBottom: 2 }}>
                                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                                     <img
                                       src={UNIT_SPRITES[ord.unit].idle}
-                                      alt={spec.name}
+                                      alt=""
                                       className="pixel-art"
                                       style={{ width: 18, height: 18 }}
                                     />
-                                    +{ord.count} <b style={{ color: spec.color }}>{spec.name}</b>
+                                    +{ord.count} critters
                                   </span>
-                                  <span className="mono" style={{ fontSize: 10.5, color: '#fde047' }}>
-                                    {secs}s
+                                  <span className="mono" style={{ fontSize: 11.5, color: '#fde047' }}>
+                                    {formatDuration(secs * 1000)}
                                   </span>
                                 </div>
                                 <div className="progress-track">
@@ -2766,63 +2733,48 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       </div>
                     )}
 
-                    {/* 4 Monster Squad Recruit Cards */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: '#e9d5ff', lineHeight: 1.15 }}>
-                        Recruit Monster Squads
+                    {/* Recruits join one shared reserve; their class is chosen in secret later */}
+                    <div className="game-card recruit-card" style={{ padding: '8px 9px', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                        <div className="font-display" style={{ fontSize: 13, fontWeight: 700, color: '#e9d5ff', lineHeight: 1.15 }}>
+                          Recruit Critters
+                        </div>
+                        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                          {[1, 3, 8].map((n, idx) => (
+                            <button
+                              key={n}
+                              className={`btn-chunky ${idx === 0 ? 'btn-lime' : 'btn-mint'} btn-sm${activeTutorialStep === 'recruit_build' && isMine && idx === 0 ? ' tutorial-spotlight-pulse' : ''}`}
+                              style={{ padding: '4px 9px', fontSize: 12 }}
+                              disabled={busy}
+                              onClick={() => onRecruit(selectedTile.q, selectedTile.r, 'vanguard', n)}
+                              title={`Recruit ${n} (${RECRUIT_COST * n}g)`}
+                            >
+                              +{n}
+                            </button>
+                          ))}
+                        </div>
                       </div>
-                      {UNIT_KEYS.map((key, idx) => {
-                        const u = UNIT_SPECS[key];
-                        return (
-                          <div
-                            key={key}
-                            className="game-card recruit-card"
-                            title={u.tagline}
-                            style={{
-                              padding: '3px 7px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 7,
-                              borderColor: `${u.color}66`,
-                            }}
-                          >
-                            <img src={UNIT_PORTRAITS[key]} alt={u.name} className="monster-avatar" style={{ width: 32, height: 32 }} />
-                            <div style={{ flex: 1, minWidth: 0 }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                                <span className="font-display" style={{ fontWeight: 700, fontSize: 12, color: u.color, lineHeight: 1.15 }}>
-                                  {u.name}
-                                </span>
-                                <span style={{ fontSize: 9, color: '#b8b0d8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {u.title}
-                                </span>
-                              </div>
-                              <div style={{ fontSize: 9.5, color: '#cbd5e1', marginTop: 1, lineHeight: 1.15 }}>
-                                PWR {u.power} • {u.cost}g • Beats <b>{UNIT_SPECS[u.counters].name}</b>
+                      <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.35 }}>
+                        {RECRUIT_COST}g each, whatever they become. You pick their class in secret when you seal a defense or launch a march.
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 5 }}>
+                        {UNIT_KEYS.map((key) => {
+                          const u = UNIT_SPECS[key];
+                          return (
+                            <div key={key} title={u.tagline} style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                              <img src={UNIT_PORTRAITS[key]} alt="" className="monster-avatar-sm" style={{ width: 26, height: 26 }} />
+                              <div style={{ minWidth: 0, lineHeight: 1.2 }}>
+                                <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: u.color }}>{u.name}</div>
+                                <div style={{ fontSize: 11.5, color: '#cbd5e1' }}>
+                                  ATK {u.power} · DEF {u.defense}
+                                  <br />
+                                  Beats {UNIT_SPECS[u.counters].name}
+                                </div>
                               </div>
                             </div>
-                            <div style={{ display: 'flex', gap: 3, flexShrink: 0 }}>
-                              <button
-                                className={`btn-chunky btn-lime btn-sm${activeTutorialStep === 'recruit_build' && isMine && idx === 0 ? ' tutorial-spotlight-pulse' : ''}`}
-                                style={{ padding: '3px 7px', fontSize: 10.5 }}
-                                disabled={busy}
-                                onClick={() => onRecruit(selectedTile.q, selectedTile.r, key, 1)}
-                                title={`Recruit 1 ${u.name} (${u.cost}g)`}
-                              >
-                                +1
-                              </button>
-                              <button
-                                className="btn-chunky btn-mint btn-sm"
-                                style={{ padding: '3px 7px', fontSize: 10.5 }}
-                                disabled={busy}
-                                onClick={() => onRecruit(selectedTile.q, selectedTile.r, key, 3)}
-                                title={`Recruit 3 ${u.name} (${u.cost * 3}g)`}
-                              >
-                                +3
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
                   </>
                 )}
@@ -2840,7 +2792,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         style={{
                           background: garrisonTotal > selectedTile.reserveUnits ? '#be123c' : '#3b1c7a',
                           color: '#fff',
-                          fontSize: 10,
+                          fontSize: 11.5,
                           padding: '1px 7px',
                         }}
                       >
@@ -2848,7 +2800,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       </span>
                     </div>
 
-                    <p style={{ fontSize: 11, color: '#b8b0d8', lineHeight: 1.35 }}>
+                    <p style={{ fontSize: 12, color: '#b8b0d8', lineHeight: 1.35 }}>
                       Hides exact squad counts &amp; arms your trap — rivals only see Threat Tier until impact!
                     </p>
 
@@ -2881,7 +2833,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                               <button
                                 className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                style={{ padding: '2px 8px', fontSize: 12 }}
                                 onClick={() =>
                                   adjustUnit(setGarrisonSquad, key, -1, selectedTile.reserveUnits)
                                 }
@@ -2893,7 +2845,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               </span>
                               <button
                                 className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                style={{ padding: '2px 8px', fontSize: 12 }}
                                 onClick={() =>
                                   adjustUnit(setGarrisonSquad, key, 1, selectedTile.reserveUnits)
                                 }
@@ -2909,13 +2861,13 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     {/* Trap Selector */}
                     <div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                        <span style={{ fontSize: 11, fontWeight: 700, color: '#fde047' }}>
+                        <span style={{ fontSize: 12, fontWeight: 700, color: '#fde047' }}>
                           Hidden Defense Trap
                         </span>
                         {savedWitness && savedWitness.trap > 0 && TRAP_ICONS[savedWitness.trap] && (
                           <span
                             className="badge"
-                            style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6', fontSize: 9.5, padding: '0 6px' }}
+                            style={{ background: '#500724', color: '#fbcfe8', borderColor: '#f472b6', fontSize: 11.5, padding: '0 6px' }}
                           >
                             <img
                               src={TRAP_ICONS[savedWitness.trap]}
@@ -2949,8 +2901,8 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                                 />
                               )}
                               <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                                <span style={{ fontSize: 11, lineHeight: 1.15 }}>{tr.name}</span>
-                                <span style={{ fontSize: 9, opacity: 0.85, fontFamily: 'var(--font-body)' }}>
+                                <span style={{ fontSize: 12, lineHeight: 1.15 }}>{tr.name}</span>
+                                <span style={{ fontSize: 11.5, opacity: 0.85, fontFamily: 'var(--font-body)' }}>
                                   {tr.cost > 0 ? `${tr.cost}g` : 'Free'}
                                 </span>
                               </div>
@@ -2958,7 +2910,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                           );
                         })}
                       </div>
-                      <div style={{ fontSize: 10.5, color: '#cbd5e1', marginTop: 4, lineHeight: 1.3 }}>
+                      <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 4, lineHeight: 1.3 }}>
                         {TRAP_SPECS[garrisonTrap].desc}
                       </div>
                     </div>
@@ -2972,7 +2924,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         borderRadius: 9,
                         background: 'rgba(168,85,247,0.16)',
                         border: '1px solid rgba(192,132,252,0.38)',
-                        fontSize: 11.5,
+                        fontSize: 12,
                       }}
                     >
                       <span>Public Threat Tier</span>
@@ -2999,7 +2951,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                     </button>
 
                     {savedWitness && (
-                      <div style={{ fontSize: 10.5, color: '#5eead4', display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <div style={{ fontSize: 11.5, color: '#5eead4', display: 'flex', alignItems: 'center', gap: 5 }}>
                         <CheckCircle2 size={12} style={{ flexShrink: 0 }} /> Defense saved privately on your device for auto-scouting &amp; battle.
                       </div>
                     )}
@@ -3013,7 +2965,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <Swords size={13} />
                       Launch Stealth March
                     </div>
-                    <p style={{ fontSize: 11, color: '#b8b0d8', lineHeight: 1.35 }}>
+                    <p style={{ fontSize: 12, color: '#b8b0d8', lineHeight: 1.35 }}>
                       Rivals see shadows leave your Keep — never your destination until arrival! (range ≤ {maxMarchRange})
                     </p>
 
@@ -3031,14 +2983,14 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       }}
                     >
                       <div>
-                        <div style={{ fontSize: 10, color: '#94a3b8' }}>Target Hex (Range ≤ {maxMarchRange})</div>
+                        <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Target Hex (Range ≤ {maxMarchRange})</div>
                         {pickedTarget ? (
                           <div className="font-display" style={{ fontSize: 13.5, color: '#fef08a' }}>
                             ({pickedTarget.q}, {pickedTarget.r}) •{' '}
                             {hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r)} hexes
                           </div>
                         ) : (
-                          <div style={{ fontSize: 11.5, color: '#fdba74' }}>None picked yet</div>
+                          <div style={{ fontSize: 12, color: '#fdba74' }}>None picked yet</div>
                         )}
                       </div>
 
@@ -3079,7 +3031,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             background: 'rgba(13, 148, 136, 0.25)',
                             border: '1px solid #2dd4bf',
                             color: '#5eead4',
-                            fontSize: 10.5,
+                            fontSize: 11.5,
                             fontWeight: 700,
                             alignSelf: 'flex-start',
                           }}
@@ -3189,7 +3141,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                               <button
                                 className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                style={{ padding: '2px 8px', fontSize: 12 }}
                                 onClick={() =>
                                   adjustUnit(setMarchSquad, key, -1, selectedTile.reserveUnits)
                                 }
@@ -3201,7 +3153,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                               </span>
                               <button
                                 className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 11.5 }}
+                                style={{ padding: '2px 8px', fontSize: 12 }}
                                 onClick={() =>
                                   adjustUnit(setMarchSquad, key, 1, selectedTile.reserveUnits)
                                 }
@@ -3214,7 +3166,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       })}
                     </div>
 
-                    <div style={{ fontSize: 10.5, color: marchTotal > selectedTile.reserveUnits ? '#fb7185' : '#b8b0d8', display: 'flex', justifyContent: 'space-between' }}>
+                    <div style={{ fontSize: 11.5, color: marchTotal > selectedTile.reserveUnits ? '#fb7185' : '#b8b0d8', display: 'flex', justifyContent: 'space-between' }}>
                       <span>March Size: <b>{marchTotal}</b> / {selectedTile.reserveUnits} reserve</span>
                       {selectedTile.reserveUnits === 0 && <span>Recruit more first!</span>}
                     </div>

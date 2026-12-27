@@ -1,14 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   coordKey,
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
+  formatDuration,
+  previewHoldings,
   getFrontierFogCoords,
   getMaxMarchRange,
   hexDistance,
   pickBestSpawnHex,
-  UNIT_SPECS,
   type BeaconKind,
   type Bounty,
   type CartographerChart,
@@ -16,6 +14,7 @@ import {
   type ExposedHex,
   type RealmSnapshot,
   type RelicNFT,
+  type SeasonPace,
   type ScoutQueryType,
   type ScoutRequest,
   type Squad,
@@ -27,7 +26,8 @@ import {
 } from '@hex-and-dagger/game-core';
 import { HexAtlasCanvas } from './components/HexAtlasCanvas';
 import { HeaderHUD } from './components/HeaderHUD';
-import { LeftSidebarTabs } from './components/LeftSidebarTabs';
+import { LeftSidebarTabs, type LeftTab } from './components/LeftSidebarTabs';
+import { buildAgenda, crownGoal } from './lib/season';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { TileDrawer } from './components/TileDrawer';
 import { BattleReportCard } from './components/BattleReportCard';
@@ -101,6 +101,29 @@ async function computeLocalScanHash(q: number, r: number, realmId: number): Prom
 }
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
+
+const HOME_SHARD_KEY = 'hex_dagger_home_shard';
+const PAGE_LOADED_AT = Date.now();
+
+function readSeen(key: string): number {
+  try {
+    return Number(localStorage.getItem(key)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const update = () => setMatches(list.matches);
+    update();
+    list.addEventListener('change', update);
+    return () => list.removeEventListener('change', update);
+  }, [query]);
+  return matches;
+}
 const ON_CHAIN_MODE_KEY = 'hex_dagger_onchain_mode';
 const TUTORIAL_STORAGE_KEY = 'hex_dagger_tutorial_v1';
 const MAX_CHRONICLE_ENTRIES = 15;
@@ -288,6 +311,16 @@ export function App() {
   // Panel layout state — both side panels start collapsed on cold boot so OnboardingOverlay is the single CTA!
   const [leftCollapsed, setLeftCollapsed] = useState(true);
   const [rightCollapsed, setRightCollapsed] = useState(true);
+  const [leftTab, setLeftTab] = useState<LeftTab>('today');
+  const isPhone = useMediaQuery('(max-width: 760px)');
+
+  // A phone has room for one sheet at a time: the one opened last wins.
+  useEffect(() => {
+    if (isPhone && !leftCollapsed) setRightCollapsed(true);
+  }, [isPhone, leftCollapsed]);
+  useEffect(() => {
+    if (isPhone && !rightCollapsed) setLeftCollapsed(true);
+  }, [isPhone, rightCollapsed]);
 
   // Dark Forest Auto-Explorer & Manual Tile Scanning state
   const [autoExplore, setAutoExplore] = useState(false);
@@ -369,6 +402,8 @@ export function App() {
   const hasConnectedOnceRef = useRef(false);
   const prevWsConnectedRef = useRef(false);
   const inFlightRevealsRef = useRef<Set<string>>(new Set());
+  const autoDefendTriesRef = useRef<Map<string, number>>(new Map());
+  const autoScoutBusyRef = useRef(false);
   const scanningRef = useRef(false);
   const walletAddrRef = useRef<string | null>(wallet?.address ?? null);
   walletAddrRef.current = wallet?.address ?? null;
@@ -590,8 +625,8 @@ export function App() {
       pushToast(
         'info',
         next
-          ? 'Auto-Reveal ON: arriving marches auto-strike & reinforce!'
-          : 'Auto-Reveal OFF: reveal arriving marches manually.',
+          ? 'Auto-Battle ON: marches strike on arrival, sieges and scouts are answered for you!'
+          : 'Auto-Battle OFF: reveal marches and answer sieges yourself.',
       );
       return next;
     });
@@ -639,7 +674,10 @@ export function App() {
         if (cancelled) return;
         if (list.length > 0) setRealms(list);
         if (recId !== undefined) setRecommendedRealmId(recId);
+        // Returning lords go back to the shard they live in; only newcomers get a suggestion.
+        const home = readSeen(HOME_SHARD_KEY);
         const targetId =
+          list.find((r) => r.realmId === home)?.realmId ??
           recId ??
           list.find((r) => !r.isCrowned && !r.crownWinner)?.realmId ??
           list[0]?.realmId ??
@@ -768,11 +806,11 @@ export function App() {
   );
 
   const handleSpawnRealm = useCallback(
-    async (name?: string, highStakes = false, gridSize: 16 | 24 = 16) => {
+    async (name?: string, highStakes = false, gridSize: 16 | 24 = 16, pace: SeasonPace = 'blitz') => {
       sound.play('click');
       setBusy(true);
       try {
-        const res = await spawnRealm(name, highStakes, gridSize);
+        const res = await spawnRealm(name, highStakes, gridSize, pace);
         setRealms(res.realms);
         handleSwitchRealm(res.realm.realmId);
         sound.play('claim');
@@ -840,6 +878,96 @@ export function App() {
             inFlightRevealsRef.current.delete(key);
           }, 4000);
         });
+    }
+  }, [autoReveal, wallet, snapshot, nowMs, activeRealmId, pushToast, recordBattleChronicle]);
+
+  // Auto-defend: agents answer sieges and scouts instantly, so give humans the same safety net.
+  // Uses only the garrison sealed in this browser; without it the manual buttons still apply.
+  useEffect(() => {
+    if (!autoReveal || !wallet || !snapshot) return;
+    const me = wallet.address;
+
+    const retryLater = (key: string) => {
+      const tries = (autoDefendTriesRef.current.get(key) ?? 0) + 1;
+      autoDefendTriesRef.current.set(key, tries);
+      if (tries < 3) window.setTimeout(() => inFlightRevealsRef.current.delete(key), 1500);
+    };
+    /** The commitment that must be opened on this hex, or null when it was never sealed. */
+    const sealedCommitment = (q: number, r: number): string | null => {
+      const rift = snapshot.rifts.find((x) => x.q === q && x.r === r && x.status === 'claimed' && x.claimer === me);
+      const tile = snapshot.tiles.find((t) => t.q === q && t.r === r);
+      return rift?.claimerCommitment ?? tile?.garrisonCommitment ?? null;
+    };
+
+    for (const march of snapshot.marches) {
+      const { revealedTargetQ: q, revealedTargetR: r } = march;
+      if (march.status !== 'awaiting_defender_reveal' || march.attacker === me) continue;
+      if (q === undefined || r === undefined) continue;
+      const rift = snapshot.rifts.find((x) => x.q === q && x.r === r && x.status === 'claimed');
+      const defender = rift?.claimer ?? snapshot.tiles.find((t) => t.q === q && t.r === r)?.owner;
+      if (defender !== me) continue;
+
+      const key = `${activeRealmId}:defend:${march.id}`;
+      if (inFlightRevealsRef.current.has(key)) continue;
+      const commitment = sealedCommitment(q, r);
+      const witness = getGarrisonWitness(me, q, r);
+      if (commitment && witness?.commitment !== commitment) continue;
+
+      inFlightRevealsRef.current.add(key);
+      void realmApi
+        .resolveBattle({
+          address: me,
+          marchId: march.id,
+          ...(commitment && witness
+            ? { defenderSquad: witness.squad, defenderTrap: witness.trap, defenderSalt: witness.salt }
+            : {}),
+        })
+        .then((res) => {
+          if (activeRealmIdRef.current !== activeRealmId) return;
+          if (res.snapshot) setSnapshot(res.snapshot);
+          if (res.battleReport) {
+            const enriched = enrichBattleReport(res.battleReport, res);
+            setActiveBattleReport(enriched);
+            recordBattleChronicle(enriched, { realmId: activeRealmId });
+          }
+          pushToast('info', `Auto-Defended the siege at (${q},${r})`);
+        })
+        .catch(() => retryLater(key));
+    }
+
+    const scout = snapshot.scouts.find((s) => {
+      if (s.defender !== me || s.status !== 'pending' || nowMs >= s.deadlineAt) return false;
+      if (inFlightRevealsRef.current.has(`${activeRealmId}:scout:${s.id}`)) return false;
+      const witness = getGarrisonWitness(me, s.q, s.r);
+      return Boolean(witness && witness.commitment === sealedCommitment(s.q, s.r));
+    });
+    if (scout && !autoScoutBusyRef.current) {
+      const key = `${activeRealmId}:scout:${scout.id}`;
+      inFlightRevealsRef.current.add(key);
+      autoScoutBusyRef.current = true; // one proof at a time
+      void (async () => {
+        try {
+          const proved = await proveScoutResponseBrowser({
+            witness: getGarrisonWitness(me, scout.q, scout.r)!,
+            queryType: scout.queryType,
+            threshold: scout.threshold,
+          });
+          const res = await realmApi.respondScout({
+            address: me,
+            requestId: scout.id,
+            meetsThreshold: proved.meetsThreshold,
+            proof: proved.proof,
+            publicSignals: proved.publicSignals,
+            provingMs: proved.provingMs,
+          });
+          if (res.snapshot && activeRealmIdRef.current === activeRealmId) setSnapshot(res.snapshot);
+          pushToast('info', `Auto-Answered a scout at (${scout.q},${scout.r}) without leaking counts`);
+        } catch {
+          retryLater(key);
+        } finally {
+          autoScoutBusyRef.current = false;
+        }
+      })();
     }
   }, [autoReveal, wallet, snapshot, nowMs, activeRealmId, pushToast, recordBattleChronicle]);
 
@@ -1160,7 +1288,7 @@ export function App() {
     setIsClaimingKeep(true);
     try {
       const activeWallet = await ensureWallet();
-      const starterSquad: Squad = { vanguard: 3, ranger: 2, arcanist: 1, raider: 2 };
+      const starterSquad: Squad = { vanguard: 3, ranger: 3, arcanist: 2, raider: 2 };
       const starterTrap: TrapType = 0;
 
       setProvingLabel(`Sealing starter Critter Keep at (${q},${r}) with garrison_commit…`);
@@ -1384,7 +1512,7 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('recruit');
-      pushToast('success', `Queued +${count} ${UNIT_SPECS[unit].name}${count === 1 ? '' : 's'} at (${q},${r})!`);
+      pushToast('success', `Recruiting ${count} critter${count === 1 ? '' : 's'} at (${q},${r})`);
       completeTutorialStep('recruit_build');
     } catch (err) {
       sound.play('error');
@@ -1738,18 +1866,24 @@ export function App() {
       };
 
       if (asDefender && march.revealedTargetQ !== undefined && march.revealedTargetR !== undefined) {
-        const witness = getGarrisonWitness(wallet.address, march.revealedTargetQ, march.revealedTargetR);
-        if (!witness) {
-          throw new Error(
-            `No local ZK garrison witness found for (${march.revealedTargetQ},${march.revealedTargetR})!`,
-          );
+        const { revealedTargetQ: q, revealedTargetR: r } = march;
+        const sealed = Boolean(
+          snapshot?.tiles.find((t) => t.q === q && t.r === r)?.garrisonCommitment ||
+            snapshot?.rifts.find((x) => x.q === q && x.r === r && x.claimer === wallet.address)?.claimerCommitment,
+        );
+        const witness = getGarrisonWitness(wallet.address, q, r);
+        if (sealed && !witness) {
+          throw new Error(`No local ZK garrison witness found for (${q},${r})!`);
         }
-        payload = {
-          ...payload,
-          defenderSquad: witness.squad,
-          defenderTrap: witness.trap,
-          defenderSalt: witness.salt,
-        };
+        // An unsealed hex has nothing to reveal: it defends with a default squad.
+        if (sealed && witness) {
+          payload = {
+            ...payload,
+            defenderSquad: witness.squad,
+            defenderTrap: witness.trap,
+            defenderSalt: witness.salt,
+          };
+        }
       }
 
       const res = await realmApi.resolveBattle(payload);
@@ -2722,6 +2856,54 @@ export function App() {
     () => TUTORIAL_STEPS.every((s) => tutorial.completedSteps.includes(s.id)),
     [tutorial.completedSteps],
   );
+  // Catching up: what needs attention now, and what happened since the last visit.
+  const agenda = useMemo(
+    () =>
+      snapshot && wallet
+        ? buildAgenda(snapshot, wallet.address, nowMs, previewHoldings(snapshot, wallet.address, nowMs).fullAt)
+        : [],
+    [snapshot, wallet, nowMs],
+  );
+  const seenKey = wallet ? `hex_dagger_seen_${activeRealmId}_${wallet.address}` : null;
+  const newestInboxId = snapshot?.realmId === activeRealmId ? (snapshot.inbox?.[0]?.id ?? 0) : 0;
+  const todayOpen = !leftCollapsed && leftTab === 'today';
+  const [lastSeenId, setLastSeenId] = useState(0);
+  const greetedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!seenKey || newestInboxId === 0 || greetedRef.current === seenKey) return;
+    greetedRef.current = seenKey;
+    const seen = readSeen(seenKey);
+    setLastSeenId(seen);
+    const happenedWhileAway = (snapshot?.inbox?.[0]?.timestamp ?? 0) < PAGE_LOADED_AT;
+    if (happenedWhileAway && newestInboxId > seen) {
+      setLeftTab('today');
+      setLeftCollapsed(false);
+    }
+  }, [seenKey, newestInboxId]);
+
+  useEffect(() => {
+    if (!hasStronghold || snapshot?.realmId !== activeRealmId) return;
+    try {
+      localStorage.setItem(HOME_SHARD_KEY, String(activeRealmId));
+    } catch {
+      // without storage the next visit simply starts on the suggested shard
+    }
+  }, [hasStronghold, snapshot?.realmId, activeRealmId]);
+
+  // Remember what was shown, but keep it marked as new until the panel closes.
+  useEffect(() => {
+    if (!seenKey || !todayOpen || newestInboxId === 0) return;
+    try {
+      localStorage.setItem(seenKey, String(newestInboxId));
+    } catch {
+      // storage is full or blocked; entries simply stay marked as new
+    }
+  }, [seenKey, todayOpen, newestInboxId]);
+  useEffect(() => {
+    if (seenKey && !todayOpen && greetedRef.current === seenKey) setLastSeenId(readSeen(seenKey));
+  }, [seenKey, todayOpen]);
+
   const showTutorialCoach = Boolean(hasStronghold && tutorial.enabled && !tutorial.dismissed);
   const showTutorialSpotlight = Boolean(showTutorialCoach && !tutorial.minimized && !tutorialAllComplete);
 
@@ -2750,7 +2932,7 @@ export function App() {
     if (!hasClaimedRift) {
       return 'Follow Rift Seismic Echoes (Auto-Scan) to find & raid a Rift Dungeon!';
     }
-    return `Delve claimed Rifts & upgrade Keep/Vault to race for the Crown (${CROWN_ESSENCE_TARGET}E or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E)!`;
+    return `Delve claimed Rifts & upgrade Keep/Vault to race for the Crown : ${crownGoal(snapshot).text}.`;
   }, [snapshot, myTiles, wallet?.address]);
 
   const handleBattleReport = useCallback(
@@ -2972,7 +3154,7 @@ export function App() {
                   <div
                     className="mono"
                     style={{
-                      fontSize: 10,
+                      fontSize: 11.5,
                       color: 'rgba(226, 232, 240, 0.85)',
                       display: 'flex',
                       flexWrap: 'wrap',
@@ -3034,7 +3216,7 @@ export function App() {
                       border: `1.5px solid ${border}`,
                       background: bg,
                       color,
-                      fontSize: 10.5,
+                      fontSize: 11.5,
                       fontWeight: 700,
                       cursor: 'pointer',
                       boxShadow: '0 2px 0 #0e0a20, 0 0 12px rgba(0,0,0,0.4)',
@@ -3048,7 +3230,7 @@ export function App() {
                       <AlertTriangle size={11} color="#fb7185" />
                     )}
                     <span className="mono">
-                      {kindLabel} ({b.q},{b.r}) · {secsLeft}s
+                      {kindLabel} ({b.q},{b.r}) · {formatDuration(secsLeft * 1000)}
                     </span>
                   </button>
                 );
@@ -3074,7 +3256,7 @@ export function App() {
                       border: '1.5px solid #fb7185',
                       background: 'linear-gradient(135deg, rgba(159, 18, 57, 0.94) 0%, rgba(146, 64, 14, 0.92) 100%)',
                       color: '#fef3c7',
-                      fontSize: 10.5,
+                      fontSize: 11.5,
                       fontWeight: 700,
                       cursor: 'pointer',
                       boxShadow: '0 2px 0 #0e0a20, 0 0 14px rgba(244, 63, 94, 0.4)',
@@ -3082,7 +3264,7 @@ export function App() {
                   >
                     <Radio size={11} color="#fda4af" />
                     <span className="mono">
-                      EXPOSED ({e.q},{e.r}) · {secsLeft}s
+                      EXPOSED ({e.q},{e.r}) · {formatDuration(secsLeft * 1000)}
                     </span>
                   </button>
                 );
@@ -3095,6 +3277,7 @@ export function App() {
       {/* Compact Floating Strip above bottom-left map bar: In-Flight March Pill + Explore Mode Cycle Pill */}
       {(myActiveMarches.length > 0 || (Boolean(snapshot?.fogMode) && hasStronghold)) && (
         <div
+          className="status-strip"
           style={{
             position: 'fixed',
             bottom: 62,
@@ -3126,7 +3309,7 @@ export function App() {
                   border: `1.5px solid ${mMeta.color}`,
                   background: 'rgba(20, 15, 43, 0.94)',
                   color: mMeta.color,
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   cursor: 'pointer',
                   boxShadow: '0 2px 0 #0e0a20',
@@ -3164,8 +3347,8 @@ export function App() {
               : primary.status === 'awaiting_defender_reveal'
                 ? forceReady
                   ? 'Resolve Ready!'
-                  : `Def ${defSecs}s`
-                : `${secsToImpact}s`;
+                  : `Defender has ${formatDuration(defSecs * 1000)}`
+                : formatDuration(secsToImpact * 1000);
             return (
               <div
                 style={{
@@ -3180,7 +3363,7 @@ export function App() {
                     ? 'rgba(120, 53, 15, 0.94)'
                     : 'rgba(20, 15, 43, 0.94)',
                   color: '#fef3c7',
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   boxShadow: '0 2px 0 #0e0a20',
                 }}
@@ -3195,7 +3378,7 @@ export function App() {
                     type="button"
                     disabled={busy}
                     className="btn-chunky btn-gold btn-sm"
-                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    style={{ padding: '2px 7px', fontSize: 11.5, borderRadius: 999 }}
                     onClick={() => void handleRevealMarch(primary)}
                   >
                     Reveal
@@ -3205,7 +3388,7 @@ export function App() {
                     type="button"
                     disabled={busy}
                     className="btn-chunky btn-pink btn-sm"
-                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    style={{ padding: '2px 7px', fontSize: 11.5, borderRadius: 999 }}
                     onClick={() => void handleResolveBattle(primary, false)}
                   >
                     Resolve
@@ -3214,7 +3397,7 @@ export function App() {
                   <button
                     type="button"
                     className="btn-chunky btn-slate btn-sm"
-                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    style={{ padding: '2px 7px', fontSize: 11.5, borderRadius: 999 }}
                     onClick={() => {
                       sound.play('click');
                       handleFocusTile(hasTarget ? targetQ : primary.fromQ, hasTarget ? targetR : primary.fromR);
@@ -3232,6 +3415,7 @@ export function App() {
       {/* Zero-Confusion 1-Click Bottom-Center Onboarding Card */}
       {snapshot && !hasStronghold && !targetingFrom && !showVictoryModal && (
         <OnboardingOverlay
+          snapshot={snapshot}
           busy={busy}
           proving={isClaimingKeep}
           leftCollapsed={leftCollapsed}
@@ -3248,7 +3432,7 @@ export function App() {
       )}
 
       {/* Interactive 6-Step Play-By-Doing Tutorial Coach */}
-      {showTutorialCoach && !showVictoryModal && (
+      {showTutorialCoach && !showVictoryModal && !(isPhone && (!leftCollapsed || !rightCollapsed)) && (
         <TutorialCoach
           activeStep={tutorial.activeStep}
           completedSteps={tutorial.completedSteps}
@@ -3304,6 +3488,10 @@ export function App() {
         arenaAgents={arenaAgentsByRealm[activeRealmId] ?? []}
         collapsed={leftCollapsed}
         onCollapsedChange={setLeftCollapsed}
+        tab={leftTab}
+        onTabChange={setLeftTab}
+        agenda={agenda}
+        lastSeenId={lastSeenId}
       />
 
       {/* Right Contextual Action Drawer */}
@@ -3397,7 +3585,7 @@ export function App() {
                 alt="Shard Crown"
                 className="pixel-art float-bob victory-crown-sprite"
               />
-              <span className="badge" style={{ background: '#854d0e', color: '#fef08a', fontSize: 10.5 }}>
+              <span className="badge" style={{ background: '#854d0e', color: '#fef08a', fontSize: 11.5 }}>
                 <Trophy size={11} /> Season {seasonNumber} Complete
               </span>
               <h2 className="font-display victory-title">Shard Crowned!</h2>
@@ -3426,7 +3614,7 @@ export function App() {
                       background: 'rgba(13, 148, 136, 0.25)',
                       color: '#5eead4',
                       borderColor: '#2dd4bf',
-                      fontSize: 11,
+                      fontSize: 12,
                     }}
                   >
                     Crowned with {winnerWarbandName}
@@ -3515,7 +3703,7 @@ export function App() {
                             {lord.callsign}
                           </span>
                         </span>
-                        <span className="mono" style={{ fontSize: 11, color: '#f9a8d4', flexShrink: 0 }}>
+                        <span className="mono" style={{ fontSize: 12, color: '#f9a8d4', flexShrink: 0 }}>
                           {Math.floor(lord.essence)} Ess · {deeds}T
                         </span>
                       </div>
@@ -3550,6 +3738,7 @@ export function App() {
       {/* Quick Rules & RPS Cheat-Sheet Field Guide Modal */}
       {showFieldGuide && (
         <FieldGuideModal
+          snapshot={snapshot}
           onClose={() => setShowFieldGuide(false)}
           onStartTutorial={handleStartTutorial}
         />

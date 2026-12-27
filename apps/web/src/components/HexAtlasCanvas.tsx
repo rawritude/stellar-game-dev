@@ -15,6 +15,8 @@ import {
   type TacticalBeacon,
   type TileState,
   type UnitKey,
+  formatDuration,
+  getPaceRules,
 } from '@hex-and-dagger/game-core';
 import { JuiceEngine, idleBounce } from '@hex-and-dagger/game-juice';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
@@ -165,6 +167,11 @@ interface HexAtlasCanvasProps {
 }
 
 const FOG_REVEAL_DURATION_MS = 450;
+
+/** Map labels are tiny, so show only the larger unit: "42s", "7m", "23h", "2d". */
+function shortTime(seconds: number): string {
+  return formatDuration(seconds * 1000).split(' ')[0]!;
+}
 
 const MARCH_UNIT_ORDER: ReadonlyArray<UnitKey> = ['vanguard', 'ranger', 'arcanist', 'raider'];
 
@@ -2593,7 +2600,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               ctx.textAlign = 'center';
               ctx.shadowColor = '#0e0a20';
               ctx.shadowBlur = 3;
-              ctx.fillText(secsLeft === 0 ? 'RELIC READY!' : `HOLD ${secsLeft}s → RELIC!`, cx, by + 11);
+              ctx.fillText(secsLeft === 0 ? 'RELIC READY!' : `RELIC IN ${shortTime(secsLeft)}`, cx, by + 11);
               ctx.restore();
             } else {
               drawRoundedRect(ctx, cx - 26, cy - 39, 52, 14, 7);
@@ -2611,10 +2618,10 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             // Countdown text bottom pill
             const statusLabel =
               rift.status === 'telegraph'
-                ? `OPEN ${secsLeft}s`
+                ? `OPENS ${shortTime(secsLeft)}`
                 : rift.status === 'claimed'
-                  ? `LOOT ${secsLeft}s`
-                  : `RIFT ${secsLeft}s`;
+                  ? `LOOT ${shortTime(secsLeft)}`
+                  : `RIFT ${shortTime(secsLeft)}`;
             drawRoundedRect(ctx, cx - 28, cy + 19, 56, 14, 7);
             ctx.fillStyle = ringColor;
             ctx.fill();
@@ -2740,7 +2747,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             ? 'SIEGE!'
             : secsLeft === 0
               ? 'REVEAL!'
-              : `${secsLeft}s`;
+              : shortTime(secsLeft);
 
         if (targetQ !== undefined && targetR !== undefined) {
           const toPt = axialToPixel(targetQ, targetR);
@@ -3031,8 +3038,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           if (activeLod !== 'world') {
             const authorShort = beacon.authorCallsign ? beacon.authorCallsign.slice(0, 12) : '';
             const badgeText = authorShort
-              ? `${bMeta.label} ${secsRem}s · ${authorShort}`
-              : `${bMeta.label} ${secsRem}s`;
+              ? `${bMeta.label} ${shortTime(secsRem)} · ${authorShort}`
+              : `${bMeta.label} ${shortTime(secsRem)}`;
             ctx.save();
             ctx.font = '700 9.5px Fredoka, sans-serif';
             const tw = ctx.measureText(badgeText).width;
@@ -3116,7 +3123,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
           // Crisp top badge at Close/Region zoom (shifted up if sharing hex with a tactical beacon)
           if (activeLod !== 'world') {
-            const badgeText = `EXPOSED ${secsRem}s`;
+            const badgeText = `EXPOSED ${shortTime(secsRem)}`;
             const stackOffset = beaconCoordKeys.has(`${exp.q},${exp.r}`) ? 19 : 0;
             ctx.save();
             ctx.font = '700 9.5px Fredoka, sans-serif';
@@ -3195,9 +3202,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.lineWidth = 2.2;
           ctx.stroke();
 
-          // Exact engine Blitz ETA parity: travelMs = 6_000 + Math.min(4_000, squadSize * 200)
+          // Same ETA rule as the World Node, at this shard's pace
           const estSquad = Math.max(1, Math.floor((originTileObj?.reserveUnits ?? 4) / 2));
-          const etaSec = Math.round((6_000 + Math.min(4_000, estSquad * 200)) / 1000);
+          const etaSec = Math.round(((6_000 + Math.min(4_000, estSquad * 200)) * getPaceRules(snapshot?.pace).timeScale) / 1000);
           const isReinforceTarget = !isHoveredFogged && tKind === 'reinforce';
           const logistics =
             inRange && !isReinforceTarget
@@ -3205,7 +3212,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               : null;
           const showFatigue = Boolean(logistics && logistics.pct < 100);
           const basePillText = inRange
-            ? `${arcMeta.label ? `${arcMeta.label} · ` : ''}${distHex} hex · ~${etaSec}s`
+            ? `${arcMeta.label ? `${arcMeta.label} · ` : ''}${distHex} hex · ~${formatDuration(etaSec * 1000)}`
             : `Out of range (${distHex}/${effectiveTargetMaxRange})`;
           const pwrSep = showFatigue ? ' · ' : '';
           const pwrLabel = showFatigue ? `${logistics!.pct}% PWR` : '';
@@ -4055,7 +4062,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
                     : 'transparent',
                   color: active ? '#fef08a' : '#b8b0d8',
                   fontFamily: 'var(--font-display)',
-                  fontSize: 11.5,
+                  fontSize: 12,
                   fontWeight: 700,
                   padding: '4px 9px',
                   borderRadius: 8,
@@ -4100,7 +4107,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
                 : 'linear-gradient(180deg, #3b3363 0%, #262047 100%)',
               color: autoExplore ? '#ccfbf1' : '#e2e8f0',
               fontFamily: 'var(--font-display)',
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 700,
               cursor: 'pointer',
               whiteSpace: 'nowrap',
@@ -4118,7 +4125,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         )}
 
         {selectedCoord && (
-          <span className="mono" style={{ fontSize: 11, color: '#c4b5fd', paddingLeft: 2, whiteSpace: 'nowrap' }}>
+          <span className="mono map-coord" style={{ fontSize: 12, color: '#c4b5fd', paddingLeft: 2, whiteSpace: 'nowrap' }}>
             <Crosshair size={11} style={{ display: 'inline', verticalAlign: '-1.5px', marginRight: 2 }} />
             ({selectedCoord.q},{selectedCoord.r})
           </span>

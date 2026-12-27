@@ -18,6 +18,7 @@ import type {
   TileState,
   TrapType,
   UnitKey,
+  SeasonPace,
 } from '@hex-and-dagger/game-core';
 import { signActionPayload, type ActionAuthHeaders } from './wallet';
 
@@ -680,6 +681,7 @@ export async function spawnRealm(
   name?: string,
   highStakes = false,
   gridSize: 16 | 24 = 16,
+  pace: SeasonPace = 'blitz',
 ): Promise<SpawnRealmResponse> {
   const res = await fetch('/api/realms/spawn', {
     method: 'POST',
@@ -688,6 +690,7 @@ export async function spawnRealm(
       name: name?.trim() || undefined,
       highStakes,
       gridSize,
+      pace,
     }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<SpawnRealmResponse> & {

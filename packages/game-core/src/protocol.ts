@@ -8,6 +8,7 @@ import type {
   CrownWinner,
   ExposedHex,
   RealmSnapshot,
+  SeasonPace,
   TacticalBeacon,
 } from './index.js';
 
@@ -23,6 +24,8 @@ export interface RealmSummary {
   ownedTileCount: number;
   totalTiles: number;
   activeRiftCount: number;
+  pace?: SeasonPace;
+  seasonEndsAt?: number | null;
   isCrowned?: boolean;
   crowned?: boolean;
   crownWinner?: CrownWinner | null;

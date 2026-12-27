@@ -5,7 +5,13 @@ import { fileURLToPath } from 'node:url';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { BeaconKind, CartographerChart, RealmSummary } from '@hex-and-dagger/game-core';
+import {
+  PACE_RULES,
+  type BeaconKind,
+  type CartographerChart,
+  type RealmSummary,
+  type SeasonPace,
+} from '@hex-and-dagger/game-core';
 import {
   buildLandDeedMetadata,
   buildRelicMetadata,
@@ -215,7 +221,10 @@ function getRealmSummaries(): Array<RealmSummary & { softCap: number; isCrowded:
 
 function getRecommendedRealmId(): number {
   const sorted = Array.from(realms.values()).sort((a, b) => a.realmId - b.realmId);
-  const uncrowned = sorted.filter((r) => !r.hasCrownWinner());
+  const open = sorted.filter((r) => !r.hasCrownWinner());
+  // Newcomers learn the game in minutes on a Blitz shard; a two-week season is a choice.
+  const blitz = open.filter((r) => r.rules.id === 'blitz');
+  const uncrowned = blitz.length > 0 ? blitz : open;
   if (uncrowned.length > 0) {
     const withCounts = uncrowned.map((r) => ({
       engine: r,
@@ -230,7 +239,7 @@ function getRecommendedRealmId(): number {
 }
 
 async function ensureOpenShard(): Promise<WorldEngine | null> {
-  const uncrowned = Array.from(realms.values()).filter((r) => !r.hasCrownWinner());
+  const uncrowned = Array.from(realms.values()).filter((r) => !r.hasCrownWinner() && r.rules.id === 'blitz');
   const hasOpenUnderCap = uncrowned.some((r) => r.getSummary().lordCount < SHARD_SOFT_CAP);
   if (hasOpenUnderCap || realms.size >= MAX_REALMS) {
     return null;
@@ -502,6 +511,7 @@ function restoreRealmFromState(saved: PersistedRealmState): WorldEngine {
     stakesLabel: saved.stakesLabel,
     maxActiveRifts: saved.maxActiveRifts,
     crownTargetEssence: saved.crownTargetEssence,
+    pace: saved.pace,
     onStateChange: handleRealmStateChange,
   });
   engine.importState(saved);
@@ -1392,8 +1402,9 @@ app.post(
     if (realms.size >= MAX_REALMS) {
       throw new ActionError(`Maximum active shards reached (${MAX_REALMS})`, 409);
     }
-    const body = (req.body ?? {}) as { name?: unknown; highStakes?: unknown; gridSize?: unknown };
+    const body = (req.body ?? {}) as { name?: unknown; highStakes?: unknown; gridSize?: unknown; pace?: unknown };
     const highStakes = Boolean(body.highStakes);
+    const pace: SeasonPace = body.pace === 'campaign' ? 'campaign' : 'blitz';
     let gridSize: 16 | 24 = 16;
     if (body.gridSize !== undefined && body.gridSize !== null && body.gridSize !== '') {
       const parsedSize = Number(body.gridSize);
@@ -1418,8 +1429,9 @@ app.post(
       riftTierBias: highStakes ? 'high_stakes' : 'balanced',
       stakesLabel: highStakes
         ? `High-Stakes (${gridSize}×${gridSize}, 90g Bond)`
-        : `Blitz (${gridSize}×${gridSize}, 60g Bond)`,
+        : `${PACE_RULES[pace].label} (${gridSize}×${gridSize}, 60g Bond)`,
       maxActiveRifts: gridSize === 24 ? 10 : 6,
+      pace,
     });
 
     return {
@@ -1884,6 +1896,23 @@ if (fs.existsSync(webIndexHtml)) {
   });
 }
 
+/** Keeps one two-week season open alongside the Blitz shards. */
+async function ensureCampaignShard(): Promise<void> {
+  if (realms.size >= MAX_REALMS || Array.from(realms.values()).some((r) => r.rules.id === 'campaign')) return;
+  const id = nextRealmId++;
+  await createAndBootRealm({
+    realmId: id,
+    name: `Shard ${ROMAN_NUMERALS[id - 1] ?? String(id)}: The Long Frontier`,
+    gridSize: 24,
+    speedMultiplier: 2,
+    bondCost: 60,
+    riftTierBias: 'balanced',
+    stakesLabel: 'Two-week season (60g Bond)',
+    maxActiveRifts: 10,
+    pace: 'campaign',
+  });
+}
+
 async function main(): Promise<void> {
   const saved = loadShardedRealmsState(persistenceDataDir, persistence.filePath);
   if (saved && saved.realms.length > 0) {
@@ -1897,7 +1926,7 @@ async function main(): Promise<void> {
     console.log(
       `[HEX & DAGGER Node] Restored ${realms.size} persisted shard(s) from ${getShardsDir(persistenceDataDir)} (savedAt=${new Date(saved.savedAt).toISOString()})`,
     );
-    if (realms.size > 0 && Array.from(realms.values()).every((r) => r.hasCrownWinner())) {
+    if (realms.size > 0 && Array.from(realms.values()).every((r) => r.hasCrownWinner() || r.rules.id !== 'blitz')) {
       const id = nextRealmId++;
       const roman = ROMAN_NUMERALS[id - 1] ?? String(id);
       const fresh = await createAndBootRealm({
@@ -1942,6 +1971,9 @@ async function main(): Promise<void> {
     });
     flushDirtyShardsSync(false);
   }
+
+  await ensureCampaignShard();
+  flushDirtyShardsSync(false);
 
   server.listen(PORT, () => {
     const firstRealm = realms.get(1) ?? realms.values().next().value;

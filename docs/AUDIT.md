@@ -1,0 +1,93 @@
+# Game audit
+
+What was broken, what changed, and what still needs a decision. Every fixed engine bug has a regression
+test in `apps/node/src/mechanics.test.ts` (`pnpm test:mechanics`). Balance numbers come from
+`pnpm sim:balance`: four scripted bots per season, so treat them as a guide, not as player data.
+
+## Needs a decision
+
+1. **ZK proofs can be forged with the committed verification keys.** Phase 2 of the Groth16 setup used only
+   a public constant beacon, so its trapdoor is public. A forged proof with made-up public inputs was
+   accepted for all three circuits. `circuits/scripts/build.mjs` now adds a secret contribution, and forging
+   fails against keys built that way. The committed keys are unchanged, because replacing them means
+   uploading new keys to the deployed `zk_veil` contracts and shipping the matching `.zkey` files.
+2. **Fresh clones cannot prove anything.** `*.zkey` files are ignored by git, and rebuilding makes keys that
+   do not match the deployed contracts. Publish the final `.zkey` files (about 0.5 MB each) with the new keys.
+3. **Fog of war can be bypassed.** `GET /api/realm` without `viewer` returns the whole map, and
+   `?viewer=<address>` is not authenticated. The SDK and test suites rely on the full view.
+4. **The contracts have their own combat and economy numbers.** They were not changed or redeployed.
+
+## Fixed: exploits
+
+| Bug | Before |
+| :-- | :-- |
+| Harvest spam minted Gold (1g and 1s minimum per call) | 960g in a minute instead of 86g |
+| One harvest after a day away won the Crown | 24,480 Essence |
+| Submitting a reveal several times cloned troops | 35 units instead of 15 |
+| Two lords could claim one hex at once | both paid and "won" |
+| Submitting a scout answer several times paid each time | 3x the fee |
+| Unanswered scouts drained offline lords | 250g from 25 scouts |
+| An unsealed defender could pick the perfect counter and trap after seeing the attackers | always |
+| A besieged hex could be re-sealed with a counter | always |
+| Delve results were readable from public drand data before choosing | 60 of 60 predicted |
+| Trading a hex between two accounts minted Essence | 15 per trade |
+
+## Fixed: broken behaviour
+
+- Conquering a hex handed over the loser's recruits in training.
+- Losing a Stronghold left 30g of its bond stuck forever.
+- Abandoned marches never came home. They now return 60 seconds after their ETA.
+- A squad that beat a Rift on a rival's hex vanished.
+- Traps showed a price that was never charged, and Eclipse Veil did nothing.
+- Leaving a Warband as leader left it without one, and empty bands stayed listed.
+- The web client showed wrong delve rewards and used its own outdated copy of the combat formula.
+- Human players had 14 seconds to answer a siege by hand while agents did it automatically. **Auto-Battle**
+  now defends sealed hexes and answers scouts while the tab is open.
+- Unit tests failed on Node 20. The repo now declares Node 22.15 or newer.
+
+## Changed: balance
+
+| Four scripted lords | Before, Blitz | After, Blitz | Two-week season |
+| :-- | --: | --: | --: |
+| Median length | 3.5 min | 9.8 min | 10 d 16 h |
+| Warlord wins | 68% | 42% | 33% |
+| Balanced wins | 16% | 31% | 39% |
+| Rifter wins | 16% | 18% | 27% |
+| Turtle wins | 0% | 9% | 2% |
+
+Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 hours a day and checks in every
+2 to 4 hours.
+
+- One counter cycle at +30%, the same order as `contracts/realm-core`. Units have separate attack and defense.
+- Every recruit costs 14g. Class is secret until battle, so per-class prices only rewarded buying the cheapest.
+- Losses follow how close the fight was, so one-unit raids no longer grind down large garrisons.
+- Missed reveals defend at 70% (was 35%) and unsealed hexes at 85%.
+- Land pays less Essence; Rifts, Keeps and Vaults matter more.
+
+## Added: two-week seasons
+
+- `PACE_RULES` in `packages/game-core` holds everything that differs between the paces. One game second is
+  8 minutes in a campaign. Siege and scout windows, storage, shields and recalls have their own real-time
+  values, because people sleep.
+- A season ends after 14 days on Essence if nobody takes the Crown. Past champions are kept.
+- Season clocks, cooldowns and each lord's recent events survive a restart.
+- Rift Essence follows the clock instead of counting ticks.
+
+## Changed: interface
+
+- Returning players land in the shard they live in. They used to be sent to the "recommended" one.
+- A **Today** panel shows the season, what needs attention next, and what happened while you were away.
+- The header shows the season day instead of a randomness round number.
+- Phones get a two-row header, bottom navigation and one sheet at a time. Panels used to cover each other.
+- Text is at least 11.5px (much of it was 8 to 10px) and every control is at least 24px, or 44px for most on touch.
+- Upgrade prices are always visible, timers read "5h 12m", and the harvest preview uses the server's formula.
+
+## Known gaps
+
+- Turtle is still weak, and the Goofy Decoy Banner has no measurable value in the simulator,
+  which does not model bluffing.
+- Peepbow is rarely worth fielding in defense behind a level 2 or 3 Keep.
+- A sealed garrison can only be revealed by its owner's browser or agent. A lord who stays away longer than
+  10 hours in a two-week season defends at 70%.
+- There are no push or email alerts, so players must open the game to learn about a siege.
+- Two-week balance is simulated with four lords, not played by people.

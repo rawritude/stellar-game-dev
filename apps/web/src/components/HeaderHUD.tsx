@@ -1,13 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
   RELIC_CATALOG,
   type CataclysmEvent,
   type LordProfile,
   type RealmSnapshot,
   type RelicNFT,
+  previewHoldings,
+  type SeasonPace,
 } from '@hex-and-dagger/game-core';
 import {
   Check,
@@ -38,7 +37,9 @@ import {
   VolumeX,
   Wallet,
   Zap,
+  CalendarDays,
 } from 'lucide-react';
+import { crownGoal, rate, seasonStatus, until } from '../lib/season';
 import { hasFreighterExtension, shortAddress, type WalletIdentity } from '../lib/wallet';
 import { CATACLYSM_ICONS, EMBLEM_SPRITE, LOOT_CHEST_SPRITE, RELIC_ICONS } from '../lib/sprites';
 import type { OnChainDeedInfo, RealmSummary } from '../lib/api';
@@ -93,7 +94,7 @@ interface HeaderHUDProps {
   recommendedRealmId?: number;
   activeRealmId: number;
   onSwitchRealm: (realmId: number) => void;
-  onSpawnRealm: (name?: string, highStakes?: boolean, gridSize?: 16 | 24) => Promise<void>;
+  onSpawnRealm: (name?: string, highStakes?: boolean, gridSize?: 16 | 24, pace?: SeasonPace) => Promise<void>;
   autoReveal: boolean;
   onToggleAutoReveal: () => void;
   onChainMode: boolean;
@@ -293,63 +294,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
     }
   };
 
-  // Estimate accrued harvestable RealmGold across owned tiles so +Collect appears cleanly
-  const { accruedGold, grossYieldPerMin, upkeepPerMin, netIncomePerMin } = useMemo(() => {
-    if (!snapshot || !wallet || myTiles.length === 0) {
-      return {
-        accruedGold: 0,
-        grossYieldPerMin: Math.round(me?.grossYieldPerMin ?? 0),
-        upkeepPerMin: Math.round(me?.upkeepPerMin ?? 0),
-        netIncomePerMin: Math.round(me?.netIncomePerMin ?? 0),
-      };
-    }
-    const refNow = nowMs ?? snapshot.serverTime ?? Date.now();
-    const hasCrown = snapshot.relics.some((r) => r.owner === wallet.address && r.kind === 'crown_of_shards');
-    const isHighStakes = Boolean(snapshot.stakesLabel && /high/i.test(snapshot.stakesLabel));
-    const yieldMult = isHighStakes ? 1.35 : 1;
-    let total = 0;
-    let grossTotal = 0;
-    let totalReserve = 0;
-    for (const tile of myTiles) {
-      totalReserve += tile.reserveUnits;
-      let goldPerMin = (24 + tile.structures.vault * 12 + (tile.isStronghold ? 10 : 0)) * yieldMult;
-      if (tile.biome === 'meadow') goldPerMin *= 1.25;
-      if (snapshot.activeCataclysm?.kind === 'gilded_tide') goldPerMin *= 1.4;
-      if (hasCrown) goldPerMin *= 1.2;
-      grossTotal += goldPerMin;
-
-      const elapsedSec = Math.max(0, (refNow - tile.lastHarvestAt) / 1000);
-      if (elapsedSec < 2) continue;
-      const netTilePerMin = Math.max(6, goldPerMin - tile.reserveUnits * 0.15);
-      total += Math.floor((netTilePerMin * elapsedSec) / 60);
-    }
-
-    const fallbackGross = Math.round(grossTotal);
-    const fallbackUpkeep =
-      myTiles.length <= 2 ? 0 : (myTiles.length - 2) * 3 + Math.floor(totalReserve * 0.2);
-    const gross =
-      typeof me?.grossYieldPerMin === 'number' ? Math.round(me.grossYieldPerMin) : fallbackGross;
-    const upkeep =
-      typeof me?.upkeepPerMin === 'number' ? Math.round(me.upkeepPerMin) : fallbackUpkeep;
-    const net =
-      typeof me?.netIncomePerMin === 'number' ? Math.round(me.netIncomePerMin) : gross - upkeep;
-
-    return {
-      accruedGold: total,
-      grossYieldPerMin: gross,
-      upkeepPerMin: upkeep,
-      netIncomePerMin: net,
-    };
-  }, [snapshot, wallet, myTiles, nowMs, me?.grossYieldPerMin, me?.upkeepPerMin, me?.netIncomePerMin]);
-
-  const passiveEssencePerMin = useMemo(() => {
-    let total = myTiles.length;
-    for (const tile of myTiles) {
-      if (tile.structures.keep >= 2) total += 3;
-      if (tile.structures.vault >= 2) total += 3;
-    }
-    return total;
-  }, [myTiles]);
+  const holdings = useMemo(
+    () => (snapshot && wallet ? previewHoldings(snapshot, wallet.address, nowMs ?? Date.now()) : null),
+    [snapshot, wallet, nowMs],
+  );
+  const accruedGold = holdings?.gold ?? 0;
+  const netGoldPerMin = (holdings?.goldPerMin ?? 0) - (holdings?.upkeepPerMin ?? 0);
+  const goal = crownGoal(snapshot);
+  const season = snapshot ? seasonStatus(snapshot, nowMs ?? Date.now()) : null;
 
   const showUpkeepTip = showUpkeepHover || showUpkeepPinned;
 
@@ -366,7 +318,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               name: snapshot.name || `Shard ${activeRealmId}`,
               gridSize: snapshot.gridSize,
               speedMultiplier: snapshot.speedMultiplier,
-              stakesLabel: `${snapshot.speedMultiplier}× Blitz`,
+              stakesLabel: snapshot.stakesLabel ?? 'Blitz',
               lordCount: Object.keys(snapshot.lords).length,
               ownedTileCount: snapshot.tiles.filter((t) => t.owner !== null).length,
               totalTiles: snapshot.tiles.length,
@@ -378,10 +330,12 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
   const activeSummary =
     displayedRealms.find((r) => r.realmId === activeRealmId) ?? displayedRealms[0] ?? null;
 
+  const [spawnPace, setSpawnPace] = useState<SeasonPace>('blitz');
+
   const handleSpawnClick = async () => {
     setSpawningShard(true);
     try {
-      await onSpawnRealm(undefined, spawnHighStakes, spawnGridSize);
+      await onSpawnRealm(undefined, spawnHighStakes, spawnGridSize, spawnPace);
       setShowShardPop(false);
     } finally {
       setSpawningShard(false);
@@ -430,9 +384,9 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             <div className="game-panel shard-popover">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: '#fef08a' }}>
-                  Continent Shards ({displayedRealms.length})
+                  Shards ({displayedRealms.length})
                 </span>
-                <span style={{ fontSize: 10, color: '#99f6e4' }}>Multi-Shard Live</span>
+                <span style={{ fontSize: 11.5, color: '#99f6e4' }}>Pick a pace</span>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 260, overflowY: 'auto' }}>
@@ -460,7 +414,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                             <span
                               className="badge"
                               style={{
-                                fontSize: 9,
+                                fontSize: 11.5,
                                 padding: '1px 5px',
                                 background: '#0f766e',
                                 color: '#ccfbf1',
@@ -474,7 +428,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                             <span
                               className="badge"
                               style={{
-                                fontSize: 9,
+                                fontSize: 11.5,
                                 padding: '1px 5px',
                                 background: '#854d0e',
                                 color: '#fef08a',
@@ -486,7 +440,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                           <span
                             className="badge"
                             style={{
-                              fontSize: 9.5,
+                              fontSize: 11.5,
                               padding: '1px 6px',
                               background: isActive ? '#0f766e' : '#3b1c7a',
                               color: '#fff',
@@ -502,7 +456,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                           alignItems: 'center',
                           gap: 9,
                           marginTop: 4,
-                          fontSize: 10.5,
+                          fontSize: 11.5,
                           color: '#cbd5e1',
                         }}
                       >
@@ -525,8 +479,8 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         <span style={{ color: '#fde68a', fontWeight: 600 }}>
                           {r.ownedTileCount}/{r.totalTiles}
                         </span>
-                        <span style={{ marginLeft: 'auto', fontSize: 9.5, color: '#c4b5fd' }}>
-                          {r.stakesLabel}
+                        <span style={{ marginLeft: 'auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', fontSize: 11.5, color: '#c4b5fd' }}>
+                          {r.seasonEndsAt ? `${until(r.seasonEndsAt, nowMs ?? Date.now())} left` : r.stakesLabel}
                         </span>
                       </div>
                     </button>
@@ -544,39 +498,53 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 }}
               >
                 <div style={{ display: 'flex', gap: 5 }}>
+                  {(['blitz', 'campaign'] as const).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      className={`btn-chunky btn-sm ${spawnPace === p ? 'btn-gold' : 'btn-slate'}`}
+                      style={{ flex: 1, padding: '4px 6px' }}
+                      aria-pressed={spawnPace === p}
+                      onClick={() => setSpawnPace(p)}
+                    >
+                      {p === 'blitz' ? 'Blitz, ~10 min' : 'Season, 2 weeks'}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 5 }}>
                   <button
                     type="button"
                     className={`btn-chunky btn-sm ${spawnGridSize === 16 ? 'btn-sky' : 'btn-slate'}`}
-                    style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
+                    style={{ flex: 1, fontSize: 11.5, padding: '4px 6px' }}
                     onClick={() => setSpawnGridSize(16)}
                   >
-                    16×16 Blitz
+                    16×16
                   </button>
                   <button
                     type="button"
                     className={`btn-chunky btn-sm ${spawnGridSize === 24 ? 'btn-sky' : 'btn-slate'}`}
-                    style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
+                    style={{ flex: 1, fontSize: 11.5, padding: '4px 6px' }}
                     onClick={() => setSpawnGridSize(24)}
                   >
-                    24×24 Frontier
+                    24×24
                   </button>
                 </div>
                 <div style={{ display: 'flex', gap: 5 }}>
                   <button
                     type="button"
                     className={`btn-chunky btn-sm ${!spawnHighStakes ? 'btn-mint' : 'btn-slate'}`}
-                    style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
+                    style={{ flex: 1, fontSize: 11.5, padding: '4px 6px' }}
                     onClick={() => setSpawnHighStakes(false)}
                   >
-                    Standard 2×
+                    Standard
                   </button>
                   <button
                     type="button"
                     className={`btn-chunky btn-sm ${spawnHighStakes ? 'btn-pink' : 'btn-slate'}`}
-                    style={{ flex: 1, fontSize: 10.5, padding: '4px 6px' }}
+                    style={{ flex: 1, fontSize: 11.5, padding: '4px 6px' }}
                     onClick={() => setSpawnHighStakes(true)}
                   >
-                    High-Stakes 2×
+                    High stakes
                   </button>
                 </div>
                 <button
@@ -587,10 +555,10 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 >
                   <Plus size={13} />
                   {spawningShard
-                    ? `Spawning ${spawnGridSize}×${spawnGridSize} Shard…`
+                    ? 'Opening shard…'
                     : displayedRealms.length >= 64
-                      ? 'Max 64 Shards Active'
-                      : `Spawn ${spawnGridSize === 24 ? '24×24 Frontier' : '16×16 Blitz'} Shard`}
+                      ? 'All 64 shards are open'
+                      : 'Open a new shard'}
                 </button>
               </div>
             </div>
@@ -611,7 +579,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
               background: 'rgba(180, 83, 9, 0.28)',
               border: '1px solid rgba(251, 191, 36, 0.65)',
               color: '#fde68a',
-              fontSize: 10.5,
+              fontSize: 11.5,
               fontWeight: 700,
               whiteSpace: 'nowrap',
               flexShrink: 0,
@@ -635,23 +603,24 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           >
             <div
               className="stat-pill treasury-pill"
-              title={`SEP-41 RealmGold, Rift Essence & Crown Goal (${CROWN_ESSENCE_TARGET}E or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E)`}
+              title={`Your Gold and Essence. Crown: ${goal.text}`}
             >
               <Coins size={13} color="#fbbf24" />
-              <span style={{ color: '#fde047' }}>{me ? `${Math.floor(me.gold)}g` : '—'}</span>
+              <span style={{ color: '#fde047' }}>{me ? `${Math.floor(me.gold).toLocaleString()}g` : '—'}</span>
               <span className="pill-sep">·</span>
               <Sparkles size={12} color="#f472b6" />
               <span style={{ color: '#f9a8d4' }}>
-                {me ? `${Math.floor(me.essence)}/${CROWN_ESSENCE_TARGET}E` : '—'}
+                {me ? Math.floor(me.essence).toLocaleString() : '—'}
+                <span className="goal-suffix"> / {goal.essence.toLocaleString()}</span>
               </span>
               <span
-                title={`Crown Victory: reach ${CROWN_ESSENCE_TARGET}E OR ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E`}
+                title={`Take the Crown with ${goal.text}`}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 2,
                   color: '#fde047',
-                  fontSize: 10,
+                  fontSize: 11.5,
                   fontWeight: 700,
                 }}
               >
@@ -683,24 +652,24 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 <div className="font-display upkeep-tooltip-title">
                   <Coins size={12} color="#fbbf24" />
                   <span>Empire Economy</span>
-                  <span className="mono" style={{ marginLeft: 'auto', fontSize: 9.5, color: '#94a3b8' }}>
+                  <span className="mono" style={{ marginLeft: 'auto', fontSize: 11.5, color: '#94a3b8' }}>
                     {myDeeds} {myDeeds === 1 ? 'Deed' : 'Deeds'}
                   </span>
                 </div>
                 <div className="upkeep-row">
                   <span className="upkeep-label">Gross Yield</span>
-                  <span className="mono upkeep-val gross">+{grossYieldPerMin}g / min</span>
+                  <span className="mono upkeep-val gross">+{rate(holdings?.goldPerMin ?? 0, snapshot)}</span>
                 </div>
                 <div className="upkeep-row">
                   <span className="upkeep-label">Empire Upkeep</span>
-                  <span className="mono upkeep-val upkeep">-{upkeepPerMin}g / min</span>
+                  <span className="mono upkeep-val upkeep">−{rate(holdings?.upkeepPerMin ?? 0, snapshot)}</span>
                 </div>
                 <div className="upkeep-divider" />
                 <div className="upkeep-row">
                   <span className="upkeep-label" style={{ color: '#fff9f0', fontWeight: 700 }}>Net Income</span>
-                  <span className={`mono upkeep-val ${netIncomePerMin >= 0 ? 'net-pos' : 'net-neg'}`}>
-                    {netIncomePerMin >= 0 ? '+' : ''}
-                    {netIncomePerMin}g / min
+                  <span className={`mono upkeep-val ${netGoldPerMin >= 0 ? 'net-pos' : 'net-neg'}`}>
+                    {netGoldPerMin >= 0 ? '+' : ''}
+                    {rate(netGoldPerMin, snapshot)}
                   </span>
                 </div>
                 <div className="upkeep-row" style={{ marginTop: 2 }}>
@@ -708,7 +677,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     <Sparkles size={10} color="#f472b6" /> Passive Essence
                   </span>
                   <span className="mono upkeep-val" style={{ color: '#f9a8d4' }}>
-                    +{passiveEssencePerMin}E / min
+                    +{rate(holdings?.essencePerMin ?? 0, snapshot)}
                   </span>
                 </div>
                 <div className="upkeep-divider" />
@@ -716,14 +685,13 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   <span className="upkeep-label" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#fde047' }}>
                     <Crown size={10} color="#fbbf24" /> Crown Goal
                   </span>
-                  <span className="mono upkeep-val" style={{ color: '#fde047', fontSize: 10 }}>
-                    {CROWN_ESSENCE_TARGET}E or {CROWN_DEEDS_TARGET}D+{CROWN_DEEDS_ESSENCE_TARGET}E
+                  <span className="mono upkeep-val" style={{ color: '#fde047', fontSize: 11.5 }}>
+                    {goal.essence.toLocaleString()}, or {goal.deeds} Deeds + {goal.deedsEssence.toLocaleString()}
                   </span>
                 </div>
                 <div className="upkeep-footnote">
-                  {myDeeds <= 2
-                    ? 'Upkeep is 0g for ≤2 Deeds. Claim Rifts & upgrade Keep/Vault to race for the Crown!'
-                    : 'Upkeep scales with 3+ Deeds & army. Claim Rifts & upgrade Keep/Vault for Essence!'}
+                  Upkeep grows with every Deed and critter, and faster past 4 Deeds. Rifts and a Lv.2 Keep or
+                  Vault bring the most Essence.
                 </div>
               </div>
             )}
@@ -735,7 +703,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           <div ref={relicVaultRef} style={{ position: 'relative' }}>
             <div
               className="stat-pill"
-              title={`Owned SEP-50 Land Deeds (${myDeeds}/${CROWN_DEEDS_TARGET} for Dominion Crown) & Relic NFTs`}
+              title={`Owned SEP-50 Land Deeds (${myDeeds} of ${goal.deeds} for the Crown) & Relic NFTs`}
             >
               <MapPin size={13} color="#2dd4bf" />
               <span style={{ color: '#5eead4' }}>{myDeeds}</span>
@@ -774,14 +742,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     <div className="font-display" style={{ fontSize: 13.5, fontWeight: 700, color: '#fef08a', lineHeight: 1.1 }}>
                       Relic Vault ({myRelics})
                     </div>
-                    <div style={{ fontSize: 9.5, color: '#c4b5fd' }}>
+                    <div style={{ fontSize: 11.5, color: '#c4b5fd' }}>
                       {targetKeepTile
                         ? `Equip target: Keep (${targetKeepTile.q},${targetKeepTile.r})`
                         : 'Claim a Keep to equip SEP-50 Relics'}
                     </div>
                   </div>
                 </div>
-                <span className="badge" style={{ background: '#581c87', color: '#e9d5ff', fontSize: 9.5, padding: '1px 6px' }}>
+                <span className="badge" style={{ background: '#581c87', color: '#e9d5ff', fontSize: 11.5, padding: '1px 6px' }}>
                   SEP-50
                 </span>
               </div>
@@ -806,7 +774,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                               <span className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fff9f0' }}>
                                 {rel.name}
                               </span>
-                              <span className="mono" style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                              <span className="mono" style={{ fontSize: 11.5, color: '#94a3b8' }}>
                                 #{rel.tokenId}
                               </span>
                             </div>
@@ -817,7 +785,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                                   background: rarity.bg,
                                   color: rarity.color,
                                   borderColor: rarity.border,
-                                  fontSize: 8.5,
+                                  fontSize: 11.5,
                                   padding: '0 5px',
                                 }}
                               >
@@ -830,7 +798,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                                     background: '#9d174d',
                                     color: '#fbcfe8',
                                     borderColor: '#f472b6',
-                                    fontSize: 8.5,
+                                    fontSize: 11.5,
                                     padding: '0 5px',
                                   }}
                                 >
@@ -838,7 +806,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                                 </span>
                               )}
                             </div>
-                            <div style={{ fontSize: 10.5, color: '#d8b4fe', marginTop: 3, lineHeight: 1.25 }}>
+                            <div style={{ fontSize: 11.5, color: '#d8b4fe', marginTop: 3, lineHeight: 1.25 }}>
                               {rel.bonusText}
                             </div>
                           </div>
@@ -859,14 +827,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                               <span>Equipped on ({equippedTile.q},{equippedTile.r})</span>
                             </button>
                           ) : (
-                            <span style={{ fontSize: 9.5, color: '#94a3b8' }}>In Vault (unequipped)</span>
+                            <span style={{ fontSize: 11.5, color: '#94a3b8' }}>In Vault (unequipped)</span>
                           )}
 
                           {targetKeepTile && onEquipRelic && (
                             <button
                               type="button"
                               className={`btn-chunky btn-sm ${isEquippedOnTarget ? 'btn-mint' : 'btn-gold'}`}
-                              style={{ padding: '3px 8px', fontSize: 10 }}
+                              style={{ padding: '3px 8px', fontSize: 11.5 }}
                               disabled={busy || isEquippedOnTarget}
                               onClick={() => {
                                 void onEquipRelic(targetKeepTile.q, targetKeepTile.r, rel.tokenId);
@@ -884,7 +852,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  <div style={{ fontSize: 11, color: '#cbd5e1', lineHeight: 1.35 }}>
+                  <div style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 1.35 }}>
                     No Relics yet — raid a Rift and hit <b>Extract Loot Chest</b> to earn SEP-50 Relics!
                   </div>
                   <div className="relic-vault-pool-grid">
@@ -894,10 +862,10 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         <div key={cat.kind} className="relic-vault-pool-card">
                           <img src={RELIC_ICONS[cat.kind]} alt={cat.name} className="relic-icon" style={{ width: 24, height: 24 }} />
                           <div style={{ minWidth: 0 }}>
-                            <div className="font-display" style={{ fontSize: 10.5, fontWeight: 700, color: rarity.color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <div className="font-display" style={{ fontSize: 11.5, fontWeight: 700, color: rarity.color, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {cat.name}
                             </div>
-                            <div style={{ fontSize: 9, color: '#cbd5e1', lineHeight: 1.2 }}>{cat.bonusText}</div>
+                            <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.2 }}>{cat.bonusText}</div>
                           </div>
                         </div>
                       );
@@ -910,7 +878,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           </div>
         )}
 
-        {/* Pill 4: Unified World Pulse Pill (drand # + Cataclysm icon & short name + clickable popover) */}
+        {/* Season clock and world event; the randomness beacon behind them is in the popover */}
         <div ref={drandPopRef} style={{ position: 'relative', flexShrink: 0 }}>
           <button
             type="button"
@@ -929,18 +897,16 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             aria-expanded={showDrandPop}
             title={
               snapshot
-                ? `drand #${snapshot.latestDrand.round} (${snapshot.latestDrand.source})${
+                ? `${season?.long ?? ''}${
                     snapshot.activeCataclysm
                       ? ` · ${snapshot.activeCataclysm.name}: ${snapshot.activeCataclysm.desc}`
                       : ''
-                  } — click for beacon details & on-chain anchor`
-                : 'drand randomness beacon'
+                  }`
+                : 'Season and world event'
             }
           >
-            <Radio size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
-            <span className="mono" style={{ fontSize: 11, color: '#7dd3fc', flexShrink: 0 }}>
-              #{snapshot?.latestDrand.round ?? '—'}
-            </span>
+            <CalendarDays size={13} color="#fde047" style={{ flexShrink: 0 }} />
+            <span style={{ color: '#fef08a', flexShrink: 0 }}>{season?.short ?? 'Season'}</span>
             {snapshot?.activeCataclysm && (
               <>
                 <span className="pill-sep cataclysm-label">·</span>
@@ -954,7 +920,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   className="cataclysm-label"
                   style={{
                     color: '#fbcfe8',
-                    fontSize: 11,
+                    fontSize: 12,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -970,7 +936,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
             <div
               className="game-panel"
               role="dialog"
-              aria-label="drand Randomness Beacon"
+              aria-label="Season and world event"
               style={{
                 position: 'absolute',
                 right: 48,
@@ -984,12 +950,20 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                 gap: 7,
               }}
             >
+              {season && (
+                <div>
+                  <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fde047' }}>{season.long}</div>
+                  <div style={{ fontSize: 12, color: '#cbd5e1', lineHeight: 1.35, marginTop: 2 }}>
+                    Crown: {goal.text}.
+                  </div>
+                </div>
+              )}
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                 <span className="font-display" style={{ fontSize: 12.5, fontWeight: 700, color: '#7dd3fc', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <Radio size={13} color="#38bdf8" />
-                  <span>drand BLS12-381 Beacon</span>
+                  <span>Randomness beacon (drand)</span>
                 </span>
-                <span className="badge mono" style={{ fontSize: 9, padding: '1px 5px', background: '#0c4a6e', color: '#bae6fd' }}>
+                <span className="badge mono" style={{ fontSize: 11.5, padding: '1px 5px', background: '#0c4a6e', color: '#bae6fd' }}>
                   {snapshot?.latestDrand.source === 'drand-quicknet' ? 'Quicknet' : 'Local BLS'}
                 </span>
               </div>
@@ -1000,7 +974,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                     className="game-card mono"
                     style={{
                       padding: '6px 8px',
-                      fontSize: 10,
+                      fontSize: 11.5,
                       color: '#cbd5e1',
                       background: 'rgba(10,7,24,0.72)',
                       display: 'flex',
@@ -1032,7 +1006,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         borderRadius: 8,
                         background: 'rgba(157, 23, 77, 0.22)',
                         border: '1px solid rgba(244, 114, 182, 0.45)',
-                        fontSize: 10.5,
+                        fontSize: 11.5,
                         color: '#fbcfe8',
                       }}
                     >
@@ -1043,8 +1017,10 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         style={{ width: 18, height: 18, flexShrink: 0 }}
                       />
                       <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: 700, color: '#fef08a' }}>{snapshot.activeCataclysm.name}</div>
-                        <div style={{ fontSize: 9.5, color: '#e2e8f0', lineHeight: 1.25 }}>
+                        <div style={{ fontWeight: 700, color: '#fef08a' }}>
+                          {snapshot.activeCataclysm.name} · {until(snapshot.activeCataclysm.endsAt, nowMs ?? Date.now())} left
+                        </div>
+                        <div style={{ fontSize: 11.5, color: '#e2e8f0', lineHeight: 1.25 }}>
                           {snapshot.activeCataclysm.desc}
                         </div>
                       </div>
@@ -1056,7 +1032,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                       <button
                         type="button"
                         className="btn-chunky btn-sky btn-sm"
-                        style={{ width: '100%', fontSize: 11, padding: '6px 9px' }}
+                        style={{ width: '100%', fontSize: 12, padding: '6px 9px' }}
                         disabled={anchoringDrand || busy}
                         onClick={() => {
                           onAnchorDrandPulse();
@@ -1070,14 +1046,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         {anchoringDrand ? 'Anchoring Pulse…' : 'Anchor drand Pulse'}
                       </button>
                     ) : (
-                      <div style={{ fontSize: 9.5, color: '#fde68a', textAlign: 'center' }}>
+                      <div style={{ fontSize: 11.5, color: '#fde68a', textAlign: 'center' }}>
                         Fund your Testnet wallet to anchor drand pulses on rift_oracle.
                       </div>
                     )
                   )}
                 </>
               ) : (
-                <div style={{ fontSize: 10.5, color: '#94a3b8' }}>Waiting for live beacon pulse…</div>
+                <div style={{ fontSize: 11.5, color: '#94a3b8' }}>Waiting for live beacon pulse…</div>
               )}
             </div>
           )}
@@ -1091,12 +1067,12 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           onClick={onToggleAutoReveal}
           title={
             autoReveal
-              ? 'Auto-Reveal ON: arriving marches auto-strike & reinforce (separate from bottom Auto-Scan fog explorer).'
-              : 'Auto-Reveal OFF: reveal arriving marches manually (separate from bottom Auto-Scan fog explorer).'
+              ? 'Auto-Battle ON: marches strike on arrival; sealed garrisons answer sieges and scouts while this tab is open.'
+              : 'Auto-Battle OFF: reveal marches and answer sieges and scouts yourself.'
           }
         >
           <Zap size={12} />
-          <span>Auto-Reveal</span>
+          <span>Auto-Battle</span>
         </button>
 
         <button
@@ -1133,7 +1109,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
             <button
               className="btn-chunky btn-gold btn-sm"
-              style={{ padding: '5px 9px', fontSize: 11.5 }}
+              style={{ padding: '5px 9px', fontSize: 12 }}
               onClick={onQuickPlay}
               disabled={busy}
             >
@@ -1192,14 +1168,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   whiteSpace: 'normal',
                 }}
               >
-                <div style={{ fontSize: 11, color: '#b8b0d8', fontWeight: 700, textTransform: 'uppercase' }}>
+                <div style={{ fontSize: 12, color: '#b8b0d8', fontWeight: 700, textTransform: 'uppercase' }}>
                   Stellar {wallet.mode === 'freighter' ? 'Freighter / Varial' : 'Ed25519 Quick Play'} Wallet
                 </div>
                 <div
                   className="mono"
                   style={{
                     marginTop: 6,
-                    fontSize: 10,
+                    fontSize: 11.5,
                     wordBreak: 'break-all',
                     background: 'rgba(10,7,24,0.75)',
                     padding: 7,
@@ -1218,7 +1194,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         <span className={`onchain-status-dot ${onChainMode ? 'on' : ''}`} />
                         <span>On-Chain Testnet Mode</span>
                       </div>
-                      <div style={{ fontSize: 9.5, color: '#94a3b8', marginTop: 1 }}>
+                      <div style={{ fontSize: 11.5, color: '#94a3b8', marginTop: 1 }}>
                         Auto-anchor ZK proofs, Keeps &amp; Relics
                       </div>
                     </div>
@@ -1237,13 +1213,13 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   {/* Side-by-side Testnet XLM & SEP-41 GLD balance */}
                   <div className="onchain-balance-row">
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-                      <span style={{ fontSize: 9, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                      <span style={{ fontSize: 11.5, color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
                         Testnet XLM · SEP-41 GLD
                       </span>
                       <span
                         className="mono"
                         style={{
-                          fontSize: 11,
+                          fontSize: 12,
                           fontWeight: 700,
                           color: testnetXlmBalance && Number(testnetXlmBalance) > 0 ? '#67e8f9' : '#fde68a',
                         }}
@@ -1286,7 +1262,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   <button
                     type="button"
                     className="btn-chunky btn-sky btn-sm"
-                    style={{ width: '100%', fontSize: 11, padding: '6px 10px' }}
+                    style={{ width: '100%', fontSize: 12, padding: '6px 10px' }}
                     disabled={fundingTestnet || busy}
                     onClick={onFundTestnet}
                   >
@@ -1299,7 +1275,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                   {/* Verified On-Chain SEP-50 Deeds Shelf */}
                   <div className="onchain-nft-shelf">
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                      <span style={{ fontSize: 9.5, fontWeight: 700, color: '#99f6e4', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: '#99f6e4', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                         <ShieldCheck size={11} color="#2dd4bf" />
                         On-Chain SEP-50 Deeds
                       </span>
@@ -1308,7 +1284,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         target="_blank"
                         rel="noreferrer"
                         className="mono testnet-contract-link"
-                        style={{ fontSize: 9 }}
+                        style={{ fontSize: 11.5 }}
                         title="Inspect realm_assets SEP-50 NFT contract on Stellar Expert"
                       >
                         <span>
@@ -1334,7 +1310,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         ))}
                       </div>
                     ) : (
-                      <div style={{ fontSize: 9.5, color: '#94a3b8' }}>
+                      <div style={{ fontSize: 11.5, color: '#94a3b8' }}>
                         {testnetBalanceLoading
                           ? 'Checking realm_assets owner_of…'
                           : 'No verified Testnet Deeds on this shard yet. Fund & enable On-Chain Mode to mint!'}
@@ -1372,10 +1348,10 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                       {wallet.secret && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontSize: 9.5, fontWeight: 700, color: '#fde68a' }}>
+                            <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fde68a' }}>
                               Local Secret Key (Backup)
                             </span>
-                            <span style={{ fontSize: 8.5, color: '#fda4af' }}>
+                            <span style={{ fontSize: 11.5, color: '#fda4af' }}>
                               Testnet only
                             </span>
                           </div>
@@ -1411,14 +1387,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                       )}
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        <span style={{ fontSize: 9.5, fontWeight: 700, color: '#cbd5e1' }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 700, color: '#cbd5e1' }}>
                           Import S... Secret
                         </span>
                         <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
                           <input
                             type={showImportSecret ? 'text' : 'password'}
                             className="game-input mono"
-                            style={{ fontSize: 10, padding: '5px 7px' }}
+                            style={{ fontSize: 11.5, padding: '5px 7px' }}
                             placeholder="SB... (56-char Testnet seed)"
                             value={importInput}
                             onChange={(e) => {
@@ -1443,14 +1419,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                           </button>
                         </div>
                         {importError && (
-                          <div style={{ fontSize: 9.5, color: '#fda4af', lineHeight: 1.3 }}>
+                          <div style={{ fontSize: 11.5, color: '#fda4af', lineHeight: 1.3 }}>
                             {importError}
                           </div>
                         )}
                         <button
                           type="button"
                           className="btn-chunky btn-gold btn-sm"
-                          style={{ width: '100%', fontSize: 10.5, padding: '4px 8px' }}
+                          style={{ width: '100%', fontSize: 11.5, padding: '4px 8px' }}
                           disabled={importingKey || busy || !importInput.trim()}
                           onClick={() => void handleImportSubmit()}
                         >
@@ -1513,7 +1489,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                       background: 'rgba(159, 18, 57, 0.34)',
                       border: '1px solid rgba(251, 113, 133, 0.65)',
                       color: '#fecdd3',
-                      fontSize: 10,
+                      fontSize: 11.5,
                       lineHeight: 1.3,
                       display: 'flex',
                       alignItems: 'center',
@@ -1534,7 +1510,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                           border: '1px solid rgba(255,255,255,0.22)',
                           borderRadius: 5,
                           color: '#fef08a',
-                          fontSize: 9.5,
+                          fontSize: 11.5,
                           fontWeight: 700,
                           padding: '2px 5px',
                           cursor: 'pointer',
@@ -1556,7 +1532,7 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                           border: '1px solid rgba(148,163,184,0.35)',
                           borderRadius: 5,
                           color: '#cbd5e1',
-                          fontSize: 9.5,
+                          fontSize: 11.5,
                           fontWeight: 700,
                           padding: '2px 5px',
                           cursor: 'pointer',

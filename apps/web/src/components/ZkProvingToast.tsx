@@ -48,7 +48,7 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
                   background: '#581c87',
                   color: '#e9d5ff',
                   borderColor: '#a855f7',
-                  fontSize: 9.5,
+                  fontSize: 11.5,
                   padding: '1px 6px',
                   fontWeight: 700,
                 }}

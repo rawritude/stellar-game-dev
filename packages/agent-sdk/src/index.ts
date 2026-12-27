@@ -244,6 +244,8 @@ export class HexDaggerAgent {
     name?: string;
     highStakes?: boolean;
     gridSize?: 16 | 24;
+    /** 'blitz' lasts about ten minutes, 'campaign' two weeks. */
+    pace?: 'blitz' | 'campaign';
   }): Promise<{ ok: true; realm: RealmSummary; realms: RealmSummary[] }> {
     const res = await fetch(`${this.nodeUrl}/api/realms/spawn`, {
       method: 'POST',

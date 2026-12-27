@@ -238,6 +238,7 @@ export function createMechanicalRift(params: {
   tierOverride?: RiftTier;
   immediateOpen?: boolean;
   telegraphMs?: number;
+  timeScale?: number;
   now?: number;
 }): RiftDungeon | null {
   const {
@@ -290,7 +291,8 @@ export function createMechanicalRift(params: {
   const guardians: Squad = { ...RIFT_GUARDIANS_BY_TIER[tier] };
   const immediateOpen = Boolean(params.immediateOpen);
   const telegraphMs = immediateOpen ? 0 : (params.telegraphMs ?? DEFAULT_RIFT_TELEGRAPH_MS);
-  const durationMs = RIFT_DURATION_MS_BY_TIER[tier];
+  const timeScale = params.timeScale ?? 1;
+  const durationMs = RIFT_DURATION_MS_BY_TIER[tier] * timeScale;
 
   return {
     id: makeId('rift'),
@@ -303,7 +305,7 @@ export function createMechanicalRift(params: {
     spawnedAt: now,
     opensAt: now + telegraphMs,
     collapsesAt: now + telegraphMs + durationMs,
-    nextSurgeAt: now + telegraphMs + RIFT_SURGE_INTERVAL_MS,
+    nextSurgeAt: now + telegraphMs + RIFT_SURGE_INTERVAL_MS * timeScale,
     surgeCount: 0,
     guardians,
     claimer: null,

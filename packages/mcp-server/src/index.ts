@@ -686,6 +686,8 @@ function buildCompactOverview(snap: RealmSnapshot, me: HexDaggerAgent) {
       stakesLabel: snap.stakesLabel ?? 'Standard',
       bondCost: snap.bondCost ?? 0,
       seasonNumber: snap.seasonNumber ?? 1,
+      pace: snap.pace ?? 'blitz',
+      seasonEndsInSec: snap.seasonEndsAt ? secUntil(snap.seasonEndsAt, now) : null,
       serverTime: now,
     },
     drand: {
