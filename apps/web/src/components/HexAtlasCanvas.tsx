@@ -20,6 +20,7 @@ import {
 } from '@hex-and-dagger/game-core';
 import { JuiceEngine, idleBounce } from '@hex-and-dagger/game-juice';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
+import { scanRegenMs } from '../lib/season';
 import { sound } from '../lib/sound';
 import {
   ALL_SPRITE_URLS,
@@ -148,9 +149,13 @@ interface HexAtlasCanvasProps {
   selectedCoord: { q: number; r: number } | null;
   onSelectTile: (q: number, r: number) => void;
   targetingFrom: { q: number; r: number } | null;
+  /** Target chosen for the next march, marked until it is launched. */
+  pickedTarget?: { q: number; r: number } | null;
   targetingMaxRange?: number;
   onPickTarget?: (q: number, r: number) => void;
-  focusRequest: { q: number; r: number; nonce: number } | null;
+  /** Without `zoom` the camera moves in close; 'keep' only pans. */
+  focusRequest: { q: number; r: number; nonce: number; zoom?: number | 'keep' } | null;
+  onTargetOutOfRange?: (distance: number, maxRange: number) => void;
   onBattleReport?: (report: BattleReportPayload) => void;
   leftCollapsed?: boolean;
   rightCollapsed?: boolean;
@@ -380,9 +385,11 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
   selectedCoord,
   onSelectTile,
   targetingFrom,
+  pickedTarget = null,
   targetingMaxRange,
   onPickTarget,
   focusRequest,
+  onTargetOutOfRange,
   onBattleReport,
   leftCollapsed = false,
   rightCollapsed = false,
@@ -857,7 +864,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             juice.spawnBurst(wx, wy, 'coins', 18);
             juice.spawnBurst(wx, wy, 'zk', 10);
             juice.spawnPopup(wx, wy - 30, rewardText ? `${rewardText}!` : '+LOOT!', '#5eead4', { size: 11.5 });
-            juice.spawnPopup(wx, wy - 48, '+20s STABILITY', '#99f6e4', { size: 9.5 });
+            juice.spawnPopup(wx, wy - 48, '+STABILITY', '#99f6e4', { size: 9.5 });
             sound.playLootBurst();
           }
           break;
@@ -896,6 +903,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     myAddress,
     selectedCoord,
     targetingFrom,
+    pickedTarget,
     targetingMaxRange,
     leftCollapsed,
     rightCollapsed,
@@ -909,6 +917,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     myAddress,
     selectedCoord,
     targetingFrom,
+    pickedTarget,
     targetingMaxRange,
     leftCollapsed,
     rightCollapsed,
@@ -1159,7 +1168,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
 
   useEffect(() => {
     if (focusRequest) {
-      focusCoord(focusRequest.q, focusRequest.r, Math.max(camRef.current.zoom, ZOOM_PRESET_CLOSE));
+      const { q, r, zoom } = focusRequest;
+      const current = cameraTargetRef.current?.zoom ?? camRef.current.zoom;
+      focusCoord(q, r, zoom === 'keep' ? current : (zoom ?? Math.max(current, ZOOM_PRESET_CLOSE)));
     }
   }, [focusRequest]);
 
@@ -1486,6 +1497,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
         myAddress: myAddr,
         selectedCoord: sel,
         targetingFrom: tFrom,
+        pickedTarget: picked,
         targetingMaxRange: maxRange,
         scanningCoord: scanCoord,
       } = stateRef.current;
@@ -1993,7 +2005,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.lineWidth = 1.6;
           ctx.stroke();
           ctx.fillStyle = '#271502';
-          ctx.font = '700 8.5px Fredoka, sans-serif';
+          ctx.font = '700 9.5px Fredoka, sans-serif';
           ctx.textAlign = 'center';
           ctx.fillText('SETTLE?', sx, sy - 21 - sPulse * 2.5);
           ctx.restore();
@@ -2301,7 +2313,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
                   ctx.drawImage(wbImg, cx - 22, ry + 1.5, 12, 12);
                 }
                 ctx.fillStyle = '#ecfeff';
-                ctx.font = '700 8.5px Fredoka, sans-serif';
+                ctx.font = '700 9.5px Fredoka, sans-serif';
                 ctx.textAlign = 'center';
                 ctx.fillText('ALLY', wbImg ? cx + 5 : cx, ry + 10.5);
                 ctx.restore();
@@ -2323,7 +2335,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               const py = tile.isStronghold ? cy - 54 : cy - 38;
               deferredBadges.push(() => {
                 ctx.save();
-                ctx.font = '700 8px Fredoka, sans-serif';
+                ctx.font = '700 9.5px Fredoka, sans-serif';
                 const textW = ctx.measureText(fullText).width;
                 const pillW = Math.max(58, textW + 22);
                 const pillH = 15;
@@ -2397,7 +2409,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
                   ctx.strokeStyle = ownerColor;
                   ctx.stroke();
                   ctx.fillStyle = '#fff9f0';
-                  ctx.font = '700 9px Fredoka, sans-serif';
+                  ctx.font = '700 9.5px Fredoka, sans-serif';
                   ctx.fillText(shortName, cx, py + 10.5);
                 }
                 ctx.restore();
@@ -2596,11 +2608,11 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
               ctx.strokeStyle = '#5eead4';
               ctx.stroke();
               ctx.fillStyle = '#fff9f0';
-              ctx.font = '700 8px Fredoka, sans-serif';
+              ctx.font = '700 9.5px Fredoka, sans-serif';
               ctx.textAlign = 'center';
               ctx.shadowColor = '#0e0a20';
               ctx.shadowBlur = 3;
-              ctx.fillText(secsLeft === 0 ? 'RELIC READY!' : `RELIC IN ${shortTime(secsLeft)}`, cx, by + 11);
+              ctx.fillText(secsLeft === 0 ? 'RELIC READY!' : `RELIC ${shortTime(secsLeft)}`, cx, by + 11);
               ctx.restore();
             } else {
               drawRoundedRect(ctx, cx - 26, cy - 39, 52, 14, 7);
@@ -2628,7 +2640,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             ctx.strokeStyle = '#120d26';
             ctx.stroke();
             ctx.fillStyle = '#120d26';
-            ctx.font = '700 8.5px Fredoka, sans-serif';
+            ctx.font = '700 9.5px Fredoka, sans-serif';
             ctx.fillText(statusLabel, cx, cy + 29);
           }
         }
@@ -2651,7 +2663,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       // 2.1) Decluttered Wilderness (q,r) Coordinates (CLOSE LOD ONLY, zero text-on-sprite collision)
       if (activeLod === 'close') {
         ctx.save();
-        ctx.font = '700 8.5px JetBrains Mono, monospace';
+        ctx.font = '700 9.5px JetBrains Mono, monospace';
         ctx.textAlign = 'center';
         ctx.lineJoin = 'round';
         for (const tile of sortedTiles) {
@@ -2912,7 +2924,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           } else if (isCompositionKnown) {
             const pillText = `${march.squadSize} · ${timerLabel}`;
             ctx.save();
-            ctx.font = '700 8.5px Fredoka, sans-serif';
+            ctx.font = '700 9.5px Fredoka, sans-serif';
             const textW = ctx.measureText(pillText).width;
             const pillW = Math.max(46, textW + (swordsImg ? 24 : 14));
             drawRoundedRect(ctx, mx - pillW / 2, pillY, pillW, 14, 7);
@@ -2936,7 +2948,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           } else {
             const pillText = `? · ${timerLabel}`;
             ctx.save();
-            ctx.font = '700 8.5px Fredoka, sans-serif';
+            ctx.font = '700 9.5px Fredoka, sans-serif';
             const textW = ctx.measureText(pillText).width;
             const pillW = Math.max(40, textW + 14);
             drawRoundedRect(ctx, mx - pillW / 2, pillY, pillW, 14, 7);
@@ -2976,7 +2988,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           if (activeLod !== 'world') {
             const pillText = `? · ${timerLabel}`;
             ctx.save();
-            ctx.font = '700 8.5px Fredoka, sans-serif';
+            ctx.font = '700 9.5px Fredoka, sans-serif';
             const textW = ctx.measureText(pillText).width;
             const pillW = Math.max(40, textW + 14);
             drawRoundedRect(ctx, ox - pillW / 2, oy + 15, pillW, 14, 7);
@@ -3142,6 +3154,24 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             ctx.restore();
           }
         }
+      }
+
+      if (picked && !tFrom && sel && tileByCoord.get(`${sel.q},${sel.r}`)?.owner === myAddr) {
+        const from = axialToPixel(sel.q, sel.r);
+        const to = axialToPixel(picked.q, picked.r);
+        ctx.save();
+        ctx.strokeStyle = '#fb923c';
+        ctx.lineWidth = 4;
+        ctx.setLineDash([9, 7]);
+        ctx.lineDashOffset = -t * 18;
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        traceHex(ctx, to.x, to.y, HEX_SIZE - 5);
+        ctx.stroke();
+        ctx.restore();
       }
 
       // 3.4) Live Targeting Flight-Arc & Midpoint ETA Pill
@@ -3405,7 +3435,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             ctx.fillText(clash.callout, cx, cyOff + 3.5);
 
             if (clash.subCallout) {
-              ctx.font = '700 9px Fredoka, sans-serif';
+              ctx.font = '700 9.5px Fredoka, sans-serif';
               const sw = ctx.measureText(clash.subCallout).width;
               const spw = Math.max(62, sw + 12);
               drawRoundedRect(ctx, cx - spw / 2, cyOff + 11, spw, 14, 7);
@@ -3829,10 +3859,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           const dist = hexDistance(targetingFrom.q, targetingFrom.r, tile.q, tile.r);
           const effectiveMaxRange =
             targetingMaxRange ?? (snapshot ? getMaxMarchRange(snapshot.gridSize) : 4);
-          if (dist >= 1 && dist <= effectiveMaxRange) {
-            onPickTarget(tile.q, tile.r);
-            return;
-          }
+          if (dist >= 1 && dist <= effectiveMaxRange) onPickTarget(tile.q, tile.r);
+          else if (dist > effectiveMaxRange) onTargetOutOfRange?.(dist, effectiveMaxRange);
+          return;
         }
         onSelectTile(tile.q, tile.r);
         const fSnap = snapshot as FogSnapshot | null;
@@ -3921,15 +3950,7 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     if (!myLordUI || typeof myLordUI.scanEnergy !== 'number') return null;
     if (typeof myLordUI.scanEnergyUpdatedAt !== 'number') return myLordUI.scanEnergy;
     const baseMs = snapshot?.serverTime ?? Date.now();
-    let maxWt = 0;
-    if (snapshot && myAddress) {
-      for (const t of snapshot.tiles) {
-        if (t.owner === myAddress && t.structures.watchtower > maxWt) {
-          maxWt = t.structures.watchtower;
-        }
-      }
-    }
-    const regenMs = Math.max(2000, 5000 - maxWt * 800);
+    const regenMs = scanRegenMs(snapshot, myAddress);
     const gained = Math.floor(Math.max(0, baseMs - myLordUI.scanEnergyUpdatedAt) / regenMs);
     return Math.min(myScanEnergyMax, myLordUI.scanEnergy + gained);
   })();

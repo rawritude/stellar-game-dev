@@ -53,7 +53,7 @@ The rules are the same; only the clock changes. Rates live in `PACE_RULES` (`pac
 | | Blitz | Two-week season |
 | :--- | :--- | :--- |
 | Ends | When a lord takes the Crown (about 10 minutes) | Crown, or most Essence after 14 days |
-| Crown | 600 Essence, or 12 Deeds + 500 | 4,500 Essence, or 18 Deeds + 4,000 |
+| Crown | 600 Essence, or 12 Deeds + 500 | 5,500 Essence, or 18 Deeds + 5,000 |
 | March | 6–10 seconds | About an hour |
 | Rift | 3–4 minutes | A day or more |
 | Time to answer a siege | 14 seconds | 10 hours |

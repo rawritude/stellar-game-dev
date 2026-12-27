@@ -1179,7 +1179,7 @@ await agent.claimStronghold(4, 4);`;
             <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
               <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#c4b5fd', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Handshake size={14} color="#c4b5fd" />
-                Staked Treaties (Bond-Slashing!)
+                Treaties
               </div>
               <div className="partner-combobox">
                 <div className="partner-search-wrap">
@@ -1419,7 +1419,7 @@ await agent.claimStronghold(4, 4);`;
             <div className="game-card" style={{ padding: 11, display: 'flex', flexDirection: 'column', gap: 7 }}>
               <div className="font-display" style={{ fontSize: 14, fontWeight: 700, color: '#fdba74' }}>
                 <Target size={14} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 5 }} />
-                Permissionless Bounties
+                Bounties
               </div>
               <div style={{ fontSize: 12, color: '#cbd5e1' }}>
                 Target Hex: <b>{selectedCoord ? `(${selectedCoord.q}, ${selectedCoord.r})` : 'Click a hex on map'}</b>

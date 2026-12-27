@@ -381,7 +381,7 @@
   .center-top-dock,
   .center-top-dock.left-collapsed,
   .center-top-dock.right-collapsed {
-    top: calc(var(--header-h) + 62px);
+    top: calc(var(--header-h) + 80px);
     left: 10px;
     right: 10px;
   }
@@ -407,6 +407,7 @@
     width: auto;
     max-width: none;
   }
+  .targeting-legend,
   .tutorial-expect-box,
   .tutorial-step-dots {
     display: none;
@@ -448,7 +449,8 @@
   .tutorial-icon-btn {
     min-height: 44px;
   }
-  .tutorial-icon-btn {
+  .tutorial-icon-btn,
+  .stepper-btn {
     min-width: 44px;
   }
 }

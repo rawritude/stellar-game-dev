@@ -1,7 +1,9 @@
 import {
+  computeEffectiveScanEnergy,
   displayRate,
   formatDuration,
   getPaceRules,
+  getScanEnergyRegenMs,
   type RealmSnapshot,
 } from '@hex-and-dagger/game-core';
 
@@ -27,6 +29,16 @@ export function until(at: number, nowMs: number): string {
 export function rate(perGameMinute: number, snapshot: RealmSnapshot | null): string {
   const { value, unit } = displayRate(perGameMinute, getPaceRules(snapshot?.pace));
   return `${value.toLocaleString()} / ${unit}`;
+}
+
+function watchtowerLevel(snapshot: RealmSnapshot, me: string): number {
+  return snapshot.tiles.reduce((max, t) => (t.owner === me ? Math.max(max, t.structures.watchtower) : max), 0);
+}
+
+/** How long one point of scan energy takes in this shard. */
+export function scanRegenMs(snapshot: RealmSnapshot | null, me: string | null): number {
+  const level = snapshot && me ? watchtowerLevel(snapshot, me) : 0;
+  return getScanEnergyRegenMs(level, getPaceRules(snapshot?.pace).scanRegenScale);
 }
 
 export function seasonStatus(snapshot: RealmSnapshot, nowMs: number): { short: string; long: string; progress: number | null } {
@@ -124,6 +136,13 @@ export function buildAgenda(
     }
     if (!t.garrisonCommitment && t.reserveUnits > 0) {
       items.push({ id: `seal:${t.q},${t.r}`, title: `(${t.q},${t.r}) is unsealed: hide its squad`, tone: 'ready', q: t.q, r: t.r });
+    }
+  }
+  const lord = snapshot.lords[me];
+  if (snapshot.pace === 'campaign' && snapshot.fogMode && lord && mine.length > 0) {
+    const scan = computeEffectiveScanEnergy(lord, watchtowerLevel(snapshot, me), nowMs, getPaceRules(snapshot.pace).scanRegenScale);
+    if (scan.scanEnergy >= scan.maxScanEnergy) {
+      items.push({ id: 'scan', title: `Scan energy is full: ${scan.maxScanEnergy} scans ready`, tone: 'ready' });
     }
   }
   const full = fullAt.filter((f) => f.at <= nowMs);

@@ -190,7 +190,7 @@ export const SURGE_REWARD = { gold: 15, essence: 3 } as const;
 
 /** Passive Essence per minute from any held hex, and from a Keep or Vault by level. */
 export const LAND_ESSENCE_PER_MIN = 0.4;
-export const STRUCTURE_ESSENCE_PER_MIN: readonly number[] = [0, 0, 4, 6];
+export const STRUCTURE_ESSENCE_PER_MIN: readonly number[] = [0, 0, 5, 10];
 
 /**
  * How fast a season runs. Every rule is written in "game time"; a pace says how much real time that
@@ -252,7 +252,7 @@ export const PACE_RULES: Readonly<Record<SeasonPace, PaceRules>> = {
     scanRegenScale: 120,
     storageMs: { base: 20 * HOUR, perVault: 4 * HOUR },
     historyMs: 2 * DAY,
-    crown: { essence: 4500, deeds: 18, deedsEssence: 4000 },
+    crown: { essence: 5500, deeds: 18, deedsEssence: 5000 },
   },
 };
 

@@ -27,7 +27,8 @@ import {
 import { HexAtlasCanvas } from './components/HexAtlasCanvas';
 import { HeaderHUD } from './components/HeaderHUD';
 import { LeftSidebarTabs, type LeftTab } from './components/LeftSidebarTabs';
-import { buildAgenda, crownGoal } from './lib/season';
+import { alertState, notify } from './lib/alerts';
+import { buildAgenda, crownGoal, scanRegenMs } from './lib/season';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { TileDrawer } from './components/TileDrawer';
 import { BattleReportCard } from './components/BattleReportCard';
@@ -104,6 +105,7 @@ const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
 
 const HOME_SHARD_KEY = 'hex_dagger_home_shard';
 const PAGE_LOADED_AT = Date.now();
+const PAGE_TITLE = document.title;
 
 function readSeen(key: string): number {
   try {
@@ -272,7 +274,7 @@ export function App() {
   const [hasConnectedOnce, setHasConnectedOnce] = useState(false);
   const [wallet, setWallet] = useState<WalletIdentity | null>(() => loadSavedWallet());
   const [selectedCoord, setSelectedCoord] = useState<{ q: number; r: number } | null>({ q: 7, r: 7 });
-  const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number; zoom?: number | 'keep' } | null>(null);
 
   // Auto-Strike / Auto-Reveal on Arrival (default ON!)
   const [autoReveal, setAutoReveal] = useState<boolean>(() => {
@@ -313,6 +315,7 @@ export function App() {
   const [rightCollapsed, setRightCollapsed] = useState(true);
   const [leftTab, setLeftTab] = useState<LeftTab>('today');
   const isPhone = useMediaQuery('(max-width: 760px)');
+  const isNarrow = useMediaQuery('(max-width: 1499px)');
 
   // A phone has room for one sheet at a time: the one opened last wins.
   useEffect(() => {
@@ -1107,7 +1110,22 @@ export function App() {
   const handleSelectTile = (q: number, r: number) => {
     sound.play('click');
     setSelectedCoord({ q, r });
+    // On a phone the sheet would open on top of the hex that was just tapped.
+    if (isPhone) setFocusRequest({ q, r, nonce: Date.now(), zoom: 'keep' });
     setRightCollapsed(false);
+  };
+
+  /** Lets the player tap a target. A phone needs the sheet out of the way and the whole range in view. */
+  const startTargeting = (q: number, r: number) => {
+    setTargetingFrom({ q, r });
+    if (!isPhone) return;
+    setRightCollapsed(true);
+    setFocusRequest({ q, r, nonce: Date.now(), zoom: 0.6 });
+  };
+
+  const stopTargeting = () => {
+    setTargetingFrom(null);
+    if (isPhone) setRightCollapsed(false);
   };
 
   const handleFocusTile = (q: number, r: number) => {
@@ -2087,7 +2105,7 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('zkSeal');
-      pushToast('success', 'Staked Treaty accepted & active!');
+      pushToast('success', 'Treaty signed. You both earn more trade Gold.');
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Accept Treaty failed');
@@ -2614,8 +2632,6 @@ export function App() {
   // Dark Forest Auto-Explorer loop (1600ms cadence, auto-pauses when fully explored or recharging energy)
   const frontierListRef = useRef(frontierList);
   frontierListRef.current = frontierList;
-  const myTilesRef = useRef(myTiles);
-  myTilesRef.current = myTiles;
   useEffect(() => {
     if (!autoExplore || !hasStronghold || !wallet) return;
     if (snapshot?.fogMode === false) {
@@ -2633,11 +2649,7 @@ export function App() {
       // Pause silently if scan energy is empty, auto-resuming once +1 energy regenerates
       const energyInfo = scanEnergyRef.current;
       if (energyInfo && energyInfo.energy < 1) {
-        let maxWtLv = 0;
-        for (const t of myTilesRef.current) {
-          if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
-        }
-        const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
+        const regenMs = scanRegenMs(snapshotRef.current, wallet.address);
         const gained = Math.floor(Math.max(0, Date.now() - energyInfo.updatedAt) / regenMs);
         const effective = Math.min(energyInfo.max, energyInfo.energy + gained);
         if (effective < 1) {
@@ -2785,11 +2797,7 @@ export function App() {
           const energyInfo = scanEnergyRef.current;
           let canScanNow = true;
           if (energyInfo && energyInfo.energy < 1) {
-            let maxWtLv = 0;
-            for (const t of myTilesRef.current) {
-              if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
-            }
-            const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
+            const regenMs = scanRegenMs(snap, wallet?.address ?? null);
             const gained = Math.floor(Math.max(0, Date.now() - energyInfo.updatedAt) / regenMs);
             canScanNow = Math.min(energyInfo.max, energyInfo.energy + gained) >= 1;
           }
@@ -2806,7 +2814,7 @@ export function App() {
         setFocusRequest({ q: keep.q, r: keep.r, nonce: Date.now() });
         setRightCollapsed(false);
         setRequestedDrawerTab({ tab: 'march', nonce: drawerTabNonceRef.current++ });
-        setTargetingFrom({ q: keep.q, r: keep.r });
+        startTargeting(keep.q, keep.r);
         return;
       }
 
@@ -2849,7 +2857,7 @@ export function App() {
         completeTutorialStep('hunt_rift');
       }
     },
-    [myTiles, handleDropBestKeep, handleExploreTile, pushToast, completeTutorialStep],
+    [myTiles, handleDropBestKeep, handleExploreTile, pushToast, completeTutorialStep, isPhone],
   );
 
   const tutorialAllComplete = useMemo(
@@ -2904,8 +2912,32 @@ export function App() {
     if (seenKey && !todayOpen && greetedRef.current === seenKey) setLastSeenId(readSeen(seenKey));
   }, [seenKey, todayOpen]);
 
+  // News for a tab in the background: a count in the title, and notifications if the player wants them.
+  const unseenCount = (snapshot?.inbox ?? []).filter((e) => e.id > lastSeenId).length;
+  const underSiege = agenda.some((a) => a.tone === 'danger');
+  useEffect(() => {
+    document.title = underSiege ? `Under attack! · ${PAGE_TITLE}` : unseenCount > 0 ? `(${unseenCount}) ${PAGE_TITLE}` : PAGE_TITLE;
+  }, [underSiege, unseenCount]);
+
+  const alertedRef = useRef<{ key: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!seenKey || snapshot?.realmId !== activeRealmId) return;
+    const news = [
+      ...agenda.filter((a) => a.tone !== 'wait' && !a.id.startsWith('seal:')).map((a) => ({ id: `${a.id}:${a.tone}`, text: a.title })),
+      ...(snapshot.inbox ?? []).map((e) => ({ id: `event:${e.id}`, text: e.summary })),
+    ];
+    const known = alertedRef.current;
+    if (known?.key === seenKey && document.hidden && alertState() === 'on') {
+      for (const n of news.filter((x) => !known.ids.has(x.id)).slice(0, 3)) notify(n.text, n.id);
+    }
+    alertedRef.current = { key: seenKey, ids: new Set(news.map((n) => n.id)) };
+  }, [agenda, seenKey, snapshot, activeRealmId]);
+
   const showTutorialCoach = Boolean(hasStronghold && tutorial.enabled && !tutorial.dismissed);
-  const showTutorialSpotlight = Boolean(showTutorialCoach && !tutorial.minimized && !tutorialAllComplete);
+  // With the left panel open on a laptop, the full card would sit on top of the map's middle.
+  const coachCramped = isNarrow && !isPhone && !leftCollapsed;
+  const coachMinimized = tutorial.minimized || coachCramped;
+  const showTutorialSpotlight = Boolean(showTutorialCoach && !coachMinimized && !tutorialAllComplete);
 
   // 5-stage progression hint guiding players from Keep drop all the way to Crown Victory
   const nextStepHint = useMemo(() => {
@@ -3031,13 +3063,16 @@ export function App() {
         selectedCoord={selectedCoord}
         onSelectTile={handleSelectTile}
         targetingFrom={targetingFrom}
+        pickedTarget={pickedTarget}
         targetingMaxRange={maxMarchRange}
         onPickTarget={(q, r) => {
           sound.play('click');
           setPickedTarget({ q, r });
-          setTargetingFrom(null);
-          pushToast('info', `Stealth target locked: (${q},${r})!`);
+          stopTargeting();
+          if (isPhone) setFocusRequest({ q, r, nonce: Date.now(), zoom: 'keep' });
+          else pushToast('info', `Target set: (${q},${r})`);
         }}
+        onTargetOutOfRange={(dist, max) => pushToast('info', `Too far: ${dist} hexes away, and marches reach ${max}.`)}
         focusRequest={focusRequest}
         onBattleReport={handleBattleReport}
         leftCollapsed={leftCollapsed}
@@ -3107,14 +3142,12 @@ export function App() {
             <div className="targeting-banner">
               <Crosshair size={17} style={{ flexShrink: 0 }} />
               <span>
-                Range ≤ {maxMarchRange} from ({targetingFrom.q},{targetingFrom.r}):{' '}
-                <b style={{ color: '#a7f3d0' }}>Emerald = Reinforce</b> ·{' '}
-                <b style={{ color: '#fbcfe8' }}>Magenta = Rift</b> ·{' '}
-                <b style={{ color: '#fef08a' }}>Amber/Red = Conquer</b>
+                Tap a target up to {maxMarchRange} hexes away.{' '}
+                <span className="targeting-legend">Green: reinforce. Pink: Rift. Amber or red: conquer.</span>
               </span>
               <button
                 className="btn-chunky btn-slate btn-sm"
-                onClick={() => setTargetingFrom(null)}
+                onClick={stopTargeting}
               >
                 <X size={13} /> Cancel
               </button>
@@ -3432,11 +3465,11 @@ export function App() {
       )}
 
       {/* Interactive 6-Step Play-By-Doing Tutorial Coach */}
-      {showTutorialCoach && !showVictoryModal && !(isPhone && (!leftCollapsed || !rightCollapsed)) && (
+      {showTutorialCoach && !showVictoryModal && !(isPhone && (!leftCollapsed || !rightCollapsed || targetingFrom)) && (
         <TutorialCoach
           activeStep={tutorial.activeStep}
           completedSteps={tutorial.completedSteps}
-          minimized={tutorial.minimized}
+          minimized={coachMinimized}
           leftCollapsed={leftCollapsed}
           hasTopBanner={Boolean(targetingFrom)}
           allComplete={tutorialAllComplete}
@@ -3447,7 +3480,8 @@ export function App() {
           onRunStepAction={(step) => void handleTutorialAction(step)}
           onToggleMinimize={() => {
             sound.play('click');
-            setTutorial((prev) => ({ ...prev, minimized: !prev.minimized }));
+            if (coachCramped) setLeftCollapsed(true);
+            setTutorial((prev) => ({ ...prev, minimized: coachCramped ? false : !prev.minimized }));
           }}
           onSkip={handleDismissTutorial}
           onFinish={handleFinishTutorial}
@@ -3505,9 +3539,9 @@ export function App() {
         pickedTarget={pickedTarget}
         onStartTargeting={(fromQ, fromR) => {
           sound.play('click');
-          setTargetingFrom({ q: fromQ, r: fromR });
+          startTargeting(fromQ, fromR);
         }}
-        onCancelTargeting={() => setTargetingFrom(null)}
+        onCancelTargeting={stopTargeting}
         onSelectTile={handleFocusTile}
         onQuickTargetTile={handleQuickTargetTile}
         onClaimStronghold={handleClaimStronghold}
@@ -3531,7 +3565,7 @@ export function App() {
           selectedCoord && frontierKeySet.has(coordKey(selectedCoord.q, selectedCoord.r)),
         )}
         scanningCoord={scanningCoord}
-        nextStepHint={showTutorialCoach && !tutorial.minimized ? null : nextStepHint}
+        nextStepHint={showTutorialCoach && !coachMinimized ? null : nextStepHint}
         activeTutorialStep={showTutorialSpotlight ? tutorial.activeStep : null}
         requestedTab={requestedDrawerTab}
         collapsed={rightCollapsed}

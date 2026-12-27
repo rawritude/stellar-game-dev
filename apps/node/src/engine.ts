@@ -3946,7 +3946,7 @@ export class WorldEngine {
       rewardGold = DELVE.sneak.gold * rift.tier;
       rewardEssence = DELVE.sneak.essence * rift.tier;
       rift.collapsesAt += this.t(DELVE.sneakExtraMs);
-      outcome = `Sneaky Side-Vault Heist! +${rewardGold}g +${rewardEssence}e & +20s Rift Stability!`;
+      outcome = `Sneaky Side-Vault Heist! +${rewardGold}g +${rewardEssence}e & the Rift holds ${formatDuration(this.t(DELVE.sneakExtraMs))} longer!`;
     }
 
     if (!this.crownWinner) {

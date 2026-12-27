@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { InboxEntry, RealmSnapshot } from '@hex-and-dagger/game-core';
-import { ChevronRight, Crown, Inbox, ListTodo } from 'lucide-react';
+import { Bell, BellRing, ChevronRight, Crown, Inbox, ListTodo } from 'lucide-react';
+import { alertState, toggleAlerts } from '../lib/alerts';
 import { crownGoal, seasonStatus, until, type AgendaItem } from '../lib/season';
 
 interface TodayPanelProps {
@@ -18,6 +19,7 @@ interface TodayPanelProps {
 export const TodayPanel: React.FC<TodayPanelProps> = ({
   snapshot, myAddress, nowMs, agenda, inbox, lastSeenId, onFocusTile,
 }) => {
+  const [alerts, setAlerts] = useState(alertState);
   const season = seasonStatus(snapshot, nowMs);
   const goal = crownGoal(snapshot);
   const ranked = Object.values(snapshot.lords).sort((a, b) => b.essence - a.essence || b.victories - a.victories);
@@ -86,6 +88,24 @@ export const TodayPanel: React.FC<TodayPanelProps> = ({
             })}
           </ul>
         )}
+        {(alerts === 'on' || alerts === 'off') && (
+          <button
+            type="button"
+            className="btn-chunky btn-slate btn-sm"
+            aria-pressed={alerts === 'on'}
+            onClick={() => void toggleAlerts().then(setAlerts)}
+          >
+            {alerts === 'on' ? <BellRing size={13} aria-hidden="true" /> : <Bell size={13} aria-hidden="true" />}
+            {alerts === 'on' ? 'Alerts are on' : 'Alert me'}
+          </button>
+        )}
+        <p className="today-note">
+          {alerts === 'blocked'
+            ? 'Alerts are blocked in your browser settings for this site.'
+            : alerts === 'unsupported'
+              ? 'This browser cannot show alerts, so check back here.'
+              : 'Alerts work while the game is open in a tab, even in the background.'}
+        </p>
       </section>
 
       <section className="game-card today-card">

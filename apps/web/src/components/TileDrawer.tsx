@@ -62,7 +62,7 @@ import {
 } from 'lucide-react';
 import { getGarrisonWitness, getMarchWitness } from '../lib/zkClient';
 import { shortAddress } from '../lib/wallet';
-import { until } from '../lib/season';
+import { scanRegenMs, until } from '../lib/season';
 import type { PinnedZkIntel, ScaledLordProfile, ScaledTileState } from '../lib/api';
 import {
   BADGE_OATHBREAKER,
@@ -449,12 +449,26 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
     });
   }, [selectedTile?.q, selectedTile?.r, selectedTile?.reserveUnits]);
 
-  // Switch to march tab automatically when a target is picked on the map
+  /** The class that beats the known pack on a neutral hex or open Rift, if there is one. */
+  const counterFor = (target: { q: number; r: number }): UnitKey | undefined => {
+    const at = (x: { q: number; r: number }) => x.q === target.q && x.r === target.r;
+    const rift = snapshot?.rifts.find((rf) => at(rf) && rf.status === 'open');
+    const tile = snapshot?.tiles.find(at);
+    const pack = rift?.guardians ?? (tile && !tile.owner ? tile.neutralGuards : null);
+    return pack && totalSquadUnits(pack) > 0 ? getPackCounterTip(pack).counter : undefined;
+  };
+  const fillMarch = (ratio: number) => {
+    if (!selectedTile) return;
+    setMarchSquad(buildSmartSquad(selectedTile.reserveUnits, ratio, pickedTarget ? counterFor(pickedTarget) : undefined));
+  };
+
+  // A fresh target opens the march tab with a sensible squad already filled in
   useEffect(() => {
     if (pickedTarget && selectedTile && selectedTile.owner === myAddress) {
       setOwnedSection('march');
+      fillMarch(0.75);
     }
-  }, [pickedTarget, selectedTile, myAddress]);
+  }, [pickedTarget, selectedTile?.q, selectedTile?.r, myAddress]);
 
   // Controlled tab sync from interactive tutorial coach actions
   useEffect(() => {
@@ -965,12 +979,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
               scaledLord && typeof scaledLord.maxScanEnergy === 'number'
                 ? scaledLord.maxScanEnergy
                 : 12;
-            let maxWtLv = 0;
-            for (const t of myTiles) {
-              if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
-            }
-            const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
-            const regenSec = Math.round((regenMs / 1000) * 10) / 10;
+            const regenMs = scanRegenMs(snapshot, myAddress);
             const rawEnergy =
               scaledLord && typeof scaledLord.scanEnergy === 'number'
                 ? scaledLord.scanEnergy
@@ -1009,7 +1018,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       {curEnergy}/{maxEnergy} Energy
                     </span>
                     <span style={{ opacity: 0.72 }}>·</span>
-                    <span>+1 every {formatDuration(regenSec * 1000)}</span>
+                    <span>+1 every {formatDuration(regenMs)}</span>
                   </div>
                 )}
                 <button
@@ -1288,7 +1297,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                   {(() => {
                     const isWarband = Boolean(myLord?.warbandId);
                     const baseTip = isWarband
-                      ? 'Share a live beacon ping with your Warband (60s)'
+                      ? 'Share a live beacon ping with your Warband'
                       : 'Personal map pin — join a Warband to share pings with allies';
                     const exposedEntry = (snapshot?.exposedHexes ?? []).find(
                       (e) => e.q === selectedTile.q && e.r === selectedTile.r && e.expiresAt > nowMs,
@@ -1399,7 +1408,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             <button
                               type="button"
                               disabled={busy || cantAffordExpose}
-                              title={`Broadcast this hex's coordinates to every Lord on the shard for 3 min (${BROADCAST_LOCATION_COST}g, 60s cooldown) — keeps ZK garrison hidden`}
+                              title={`Broadcast this hex's coordinates to every Lord on the shard for a while (${BROADCAST_LOCATION_COST}g). Your squad stays hidden`}
                               onClick={() => void onBroadcastLocation?.(selectedTile.q, selectedTile.r)}
                               style={{
                                 flex: '1.2 1 0',
@@ -2832,23 +2841,19 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                               <button
-                                className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 12 }}
-                                onClick={() =>
-                                  adjustUnit(setGarrisonSquad, key, -1, selectedTile.reserveUnits)
-                                }
+                                className="btn-chunky btn-slate btn-sm stepper-btn"
+                                aria-label={`Fewer ${u.name}s`}
+                                onClick={() => adjustUnit(setGarrisonSquad, key, -1, selectedTile.reserveUnits)}
                               >
-                                -
+                                −
                               </button>
                               <span className="mono" style={{ width: 22, textAlign: 'center', fontWeight: 700, fontSize: 12 }}>
                                 {garrisonSquad[key]}
                               </span>
                               <button
-                                className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 12 }}
-                                onClick={() =>
-                                  adjustUnit(setGarrisonSquad, key, 1, selectedTile.reserveUnits)
-                                }
+                                className="btn-chunky btn-slate btn-sm stepper-btn"
+                                aria-label={`More ${u.name}s`}
+                                onClick={() => adjustUnit(setGarrisonSquad, key, 1, selectedTile.reserveUnits)}
                               >
                                 +
                               </button>
@@ -2987,7 +2992,9 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         {pickedTarget ? (
                           <div className="font-display" style={{ fontSize: 13.5, color: '#fef08a' }}>
                             ({pickedTarget.q}, {pickedTarget.r}) •{' '}
-                            {hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r)} hexes
+                            {((d) => `${d} ${d === 1 ? 'hex' : 'hexes'} away`)(
+                              hexDistance(selectedTile.q, selectedTile.r, pickedTarget.q, pickedTarget.r),
+                            )}
                           </div>
                         ) : (
                           <div style={{ fontSize: 12, color: '#fdba74' }}>None picked yet</div>
@@ -3140,23 +3147,19 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                               <button
-                                className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 12 }}
-                                onClick={() =>
-                                  adjustUnit(setMarchSquad, key, -1, selectedTile.reserveUnits)
-                                }
+                                className="btn-chunky btn-slate btn-sm stepper-btn"
+                                aria-label={`Fewer ${u.name}s`}
+                                onClick={() => adjustUnit(setMarchSquad, key, -1, selectedTile.reserveUnits)}
                               >
-                                -
+                                −
                               </button>
                               <span className="mono" style={{ width: 22, textAlign: 'center', fontWeight: 700, fontSize: 12 }}>
                                 {marchSquad[key]}
                               </span>
                               <button
-                                className="btn-chunky btn-slate btn-sm"
-                                style={{ padding: '2px 8px', fontSize: 12 }}
-                                onClick={() =>
-                                  adjustUnit(setMarchSquad, key, 1, selectedTile.reserveUnits)
-                                }
+                                className="btn-chunky btn-slate btn-sm stepper-btn"
+                                aria-label={`More ${u.name}s`}
+                                onClick={() => adjustUnit(setMarchSquad, key, 1, selectedTile.reserveUnits)}
                               >
                                 +
                               </button>
@@ -3170,6 +3173,20 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                       <span>March Size: <b>{marchTotal}</b> / {selectedTile.reserveUnits} reserve</span>
                       {selectedTile.reserveUnits === 0 && <span>Recruit more first!</span>}
                     </div>
+                    {selectedTile.reserveUnits > 1 && (
+                      <div className="fill-row" role="group" aria-label="Fill the squad">
+                        {([[0, 'Clear'], [0.5, 'Half'], [0.75, 'Most'], [1, 'All']] as const).map(([ratio, label]) => (
+                          <button
+                            key={label}
+                            type="button"
+                            className="btn-chunky btn-slate btn-sm"
+                            onClick={() => (ratio === 0 ? setMarchSquad({ vanguard: 0, ranger: 0, arcanist: 0, raider: 0 }) : fillMarch(ratio))}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
 
                     {(() => {
                       const ptTile = pickedTarget && snapshot

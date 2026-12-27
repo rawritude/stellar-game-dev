@@ -49,11 +49,11 @@ test in `apps/node/src/mechanics.test.ts` (`pnpm test:mechanics`). Balance numbe
 
 | Four scripted lords | Before, Blitz | After, Blitz | Two-week season |
 | :-- | --: | --: | --: |
-| Median length | 3.5 min | 9.8 min | 10 d 16 h |
-| Warlord wins | 68% | 42% | 33% |
-| Balanced wins | 16% | 31% | 39% |
-| Rifter wins | 16% | 18% | 27% |
-| Turtle wins | 0% | 9% | 2% |
+| Median length | 3.5 min | 9.6 min | 10 d 23 h |
+| Warlord wins | 68% | 43% | 37% |
+| Balanced wins | 16% | 31% | 32% |
+| Rifter wins | 16% | 13% | 25% |
+| Turtle wins | 0% | 13% | 6% |
 
 Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 hours a day and checks in every
 2 to 4 hours.
@@ -62,7 +62,8 @@ Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 h
 - Every recruit costs 14g. Class is secret until battle, so per-class prices only rewarded buying the cheapest.
 - Losses follow how close the fight was, so one-unit raids no longer grind down large garrisons.
 - Missed reveals defend at 70% (was 35%) and unsealed hexes at 85%.
-- Land pays less Essence; Rifts, Keeps and Vaults matter more.
+- Land pays less Essence; Rifts, Keeps and Vaults matter more. A level 3 Keep or Vault pays 10 a minute, so
+  building up is a real plan. The two-week Crown takes 5,500 Essence, or 18 Deeds and 5,000.
 
 ## Added: two-week seasons
 
@@ -79,15 +80,22 @@ Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 h
 - A **Today** panel shows the season, what needs attention next, and what happened while you were away.
 - The header shows the season day instead of a randomness round number.
 - Phones get a two-row header, bottom navigation and one sheet at a time. Panels used to cover each other.
-- Text is at least 11.5px (much of it was 8 to 10px) and every control is at least 24px, or 44px for most on touch.
+- Panel text is at least 11.5px (much of it was 8 to 10px). Labels drawn on the map scale with the zoom.
+  Controls are at least 24px, or 44px for most on touch.
+- On a phone the map moves the tapped hex above the sheet, and picking a march target hides the sheet and shows
+  the whole range. A picked target is marked on the map and opens with a suggested squad.
+- The scan energy timer follows the season's pace. It ran 120 times too fast in two-week seasons, so the client
+  kept trying scans the server refused.
+- Optional browser alerts for sieges, arrivals and full storage while the game is open in a background tab.
 - Upgrade prices are always visible, timers read "5h 12m", and the harvest preview uses the server's formula.
 
 ## Known gaps
 
-- Turtle is still weak, and the Goofy Decoy Banner has no measurable value in the simulator,
+- Turtle is still the weakest style in two-week seasons, and the Goofy Decoy Banner has no measurable value in the simulator,
   which does not model bluffing.
 - Peepbow is rarely worth fielding in defense behind a level 2 or 3 Keep.
 - A sealed garrison can only be revealed by its owner's browser or agent. A lord who stays away longer than
   10 hours in a two-week season defends at 70%.
-- There are no push or email alerts, so players must open the game to learn about a siege.
+- Alerts only work while the game is open in a tab. There is no push or email for a closed browser, and Chrome
+  on Android does not support this kind of alert.
 - Two-week balance is simulated with four lords, not played by people.

@@ -2392,3 +2392,15 @@ button.today-row:hover {
 button {
   font-family: inherit;
 }
+
+.stepper-btn {
+  padding: 2px 8px;
+  font-size: 13px;
+  min-width: 26px;
+}
+
+.fill-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
