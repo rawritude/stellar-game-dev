@@ -182,6 +182,8 @@ export class WorldEngine {
   readonly maxActiveRifts: number;
   readonly yieldMultiplier: number;
   readonly crownTargetEssence: number;
+  /** Essence needed on the Deeds path. Follows this shard's own target, so it never exceeds it. */
+  readonly crownDeedsEssence: number;
   readonly rules: PaceRules;
 
   private crownWinner: CrownWinner | null = null;
@@ -253,6 +255,10 @@ export class WorldEngine {
         : `${this.rules.label} (${this.bondCost}g Bond)`);
     this.maxActiveRifts = opts.maxActiveRifts ?? DEFAULT_MAX_ACTIVE_RIFTS;
     this.crownTargetEssence = opts.crownTargetEssence ?? this.rules.crown.essence;
+    // A season saved before a balance change keeps the target its players started with
+    const { essence, deedsEssence } = this.rules.crown;
+    const scaled = Math.ceil((this.crownTargetEssence * deedsEssence) / essence / 50) * 50;
+    this.crownDeedsEssence = Math.min(deedsEssence, scaled, this.crownTargetEssence);
     this.yieldMultiplier = this.riftTierBias === 'high_stakes' ? 1.35 : 1.0;
     this.nextDeedTokenId = this.realmId * 1000 + 1;
     this.nextRelicTokenId = this.realmId * 5000 + 1;
@@ -946,8 +952,8 @@ export class WorldEngine {
     let reason: string | null = null;
     if (lord.essence >= this.crownTargetEssence) {
       reason = `Reached ${lord.essence} Rift Essence (target: ${this.crownTargetEssence})`;
-    } else if (ownedTiles >= this.rules.crown.deeds && lord.essence >= this.rules.crown.deedsEssence) {
-      reason = `Controlled ${ownedTiles} tiles with ${lord.essence} Rift Essence (${this.rules.crown.deeds}+ tiles & ${this.rules.crown.deedsEssence}+ Essence)`;
+    } else if (ownedTiles >= this.rules.crown.deeds && lord.essence >= this.crownDeedsEssence) {
+      reason = `Controlled ${ownedTiles} tiles with ${lord.essence} Rift Essence (${this.rules.crown.deeds}+ tiles & ${this.crownDeedsEssence}+ Essence)`;
     }
 
     return reason ? this.crown(lord, reason) : null;
@@ -1116,7 +1122,7 @@ export class WorldEngine {
       maxActiveRifts: this.getEffectiveMaxActiveRifts(),
       crownTargetEssence: this.crownTargetEssence,
       crownDeedsTarget: this.rules.crown.deeds,
-      crownDeedsEssenceTarget: this.rules.crown.deedsEssence,
+      crownDeedsEssenceTarget: this.crownDeedsEssence,
       crownWinner: this.crownWinner,
       pastWinners: this.pastWinners,
       seasonNumber: this.seasonNumber,

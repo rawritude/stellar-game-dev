@@ -98,7 +98,7 @@
   left: 0;
   right: 0;
   height: 58px;
-  z-index: 30;
+  z-index: 42; /* its menus open over the panels, battle card and guide */
   display: flex;
   align-items: center;
   justify-content: space-between;

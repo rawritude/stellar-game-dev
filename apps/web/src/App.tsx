@@ -346,6 +346,11 @@ export function App() {
 
   // Active tactical Battle Report card & modals
   const [activeBattleReport, setActiveBattleReport] = useState<BattleReportPayload | null>(null);
+  // The card covers most of an open sheet on a phone, so opening another panel puts it away.
+  // Every fight stays in the battle log.
+  useEffect(() => {
+    if (isPhone && !leftCollapsed) setActiveBattleReport(null);
+  }, [isPhone, leftCollapsed, leftTab]);
   const [showFieldGuide, setShowFieldGuide] = useState(false);
   const [dismissedWinnerKey, setDismissedWinnerKey] = useState<string | null>(null);
 
@@ -413,16 +418,23 @@ export function App() {
   const snapshotRef = useRef<RealmSnapshot | null>(null);
   snapshotRef.current = snapshot;
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const pushToast = useCallback(
     (kind: ToastItem['kind'], message: string, link?: ToastItem['link']) => {
       const id = toastIdRef.current++;
       setToasts((prev) => [...prev.slice(-3), { id, kind, message, link }]);
       const durationMs = link ? 8500 : 4400;
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, durationMs);
+      const expire = () => {
+        // Never pull a message away from someone who has tabbed into it
+        if (document.activeElement?.closest(`[data-toast="${id}"]`)) window.setTimeout(expire, 1500);
+        else dismissToast(id);
+      };
+      window.setTimeout(expire, durationMs);
     },
-    [],
+    [dismissToast],
   );
 
   const refreshTestnetBalance = useCallback(async (address?: string) => {
@@ -773,6 +785,11 @@ export function App() {
       setTargetingFrom(null);
       setPickedTarget(null);
       setActiveBattleReport(null);
+      if (isPhone) {
+        // An open sheet would hide the new shard's map and its "Drop Your Critter Keep" card
+        setLeftCollapsed(true);
+        setRightCollapsed(true);
+      }
       setAutoExplore(false);
       setScanningCoord(null);
       setRiftEchoLog([]);
@@ -805,7 +822,7 @@ export function App() {
           });
       }
     },
-    [pushToast, realms],
+    [pushToast, realms, isPhone],
   );
 
   const handleSpawnRealm = useCallback(
@@ -868,12 +885,10 @@ export function App() {
             typeof res.march === 'object' && res.march !== null && 'outcomeSummary' in res.march
               ? String((res.march as { outcomeSummary?: string }).outcomeSummary ?? '')
               : '';
-          pushToast(
-            'success',
-            summary
-              ? `Auto-Revealed: ${summary}`
-              : `Auto-Revealed march at (${witness.targetQ},${witness.targetR})!`,
-          );
+          // The battle card already tells the story of a fight
+          if (!res.battleReport) {
+            pushToast('success', summary || `Your march reached (${witness.targetQ},${witness.targetR})!`);
+          }
         })
         .catch(() => {
           // Allow retry after brief cooldown on transient errors
@@ -1111,7 +1126,10 @@ export function App() {
     sound.play('click');
     setSelectedCoord({ q, r });
     // On a phone the sheet would open on top of the hex that was just tapped.
-    if (isPhone) setFocusRequest({ q, r, nonce: Date.now(), zoom: 'keep' });
+    if (isPhone) {
+      setFocusRequest({ q, r, nonce: Date.now(), zoom: 'keep' });
+      setActiveBattleReport(null);
+    }
     setRightCollapsed(false);
   };
 
@@ -1119,6 +1137,7 @@ export function App() {
   const startTargeting = (q: number, r: number) => {
     setTargetingFrom({ q, r });
     if (!isPhone) return;
+    setActiveBattleReport(null);
     setRightCollapsed(true);
     setFocusRequest({ q, r, nonce: Date.now(), zoom: 0.6 });
   };
@@ -1855,10 +1874,7 @@ export function App() {
         typeof res.march === 'object' && res.march !== null && 'outcomeSummary' in res.march
           ? String((res.march as { outcomeSummary?: string }).outcomeSummary ?? '')
           : '';
-      pushToast(
-        'success',
-        summary || `Target (${w.targetQ},${w.targetR}) revealed!`,
-      );
+      if (!res.battleReport) pushToast('success', summary || `Your march reached (${w.targetQ},${w.targetR})!`);
     } catch (err) {
       inFlightRevealsRef.current.delete(key);
       sound.play('error');
@@ -3070,7 +3086,6 @@ export function App() {
           setPickedTarget({ q, r });
           stopTargeting();
           if (isPhone) setFocusRequest({ q, r, nonce: Date.now(), zoom: 'keep' });
-          else pushToast('info', `Target set: (${q},${r})`);
         }}
         onTargetOutOfRange={(dist, max) => pushToast('info', `Too far: ${dist} hexes away, and marches reach ${max}.`)}
         focusRequest={focusRequest}
@@ -3591,6 +3606,7 @@ export function App() {
         toasts={toasts}
         leftCollapsed={leftCollapsed}
         hasBattleReport={Boolean(activeBattleReport)}
+        onDismiss={dismissToast}
       />
 
       {/* Joyful Dismissible Shard Crowned! Victory Podium Modal */}

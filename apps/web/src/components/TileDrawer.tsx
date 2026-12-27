@@ -3227,7 +3227,9 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                             );
                           }}
                         >
-                          {isFriendlyPick ? (
+                          {!pickedTarget ? (
+                            <>Pick a target first</>
+                          ) : isFriendlyPick ? (
                             <>
                               <Send size={14} /> Send Reinforcements ({marchTotal} Critters)
                             </>

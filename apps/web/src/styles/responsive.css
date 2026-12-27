@@ -12,7 +12,23 @@
 @media (max-width: 1380px) {
   .minimap-dock,
   .minimap-pill {
-    bottom: 74px;
+    bottom: 106px; /* above the march strip, which reaches this far when both panels are open */
+  }
+  .battle-report-card {
+    width: min(318px, calc(100vw - 384px));
+  }
+}
+
+/* Between the battle card and the minimap there is no free floor for toasts, so they drop from the top */
+@media (min-width: 761px) and (max-width: 1599px) {
+  .toast-stack,
+  .toast-stack.left-collapsed,
+  .toast-stack.has-battle-report {
+    top: 70px;
+    bottom: auto;
+  }
+  .app-shell:has(.center-top-dock) .toast-stack {
+    top: 132px;
   }
 }
 
@@ -428,7 +444,10 @@
   .toast-stack.has-battle-report {
     top: calc(var(--header-h) + 78px);
     bottom: auto;
-    max-width: calc(100vw - 20px);
+    left: 10px;
+    right: 10px;
+    transform: none;
+    max-width: none;
   }
 }
 

@@ -133,6 +133,23 @@
   background: rgba(34, 29, 66, 0.96);
 }
 
+.toast-close {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin: -2px -4px -2px auto;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+.toast-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
 .toast-success {
   border-color: #2dd4bf;
 }

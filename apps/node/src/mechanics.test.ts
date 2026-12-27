@@ -326,6 +326,16 @@ await test('campaign: a lord can sleep through the night without losing a siege 
   assert.ok((await daily(100)) <= day * 1.25, 'income must stop once storage is full');
 });
 
+await test('campaign: a season saved under an older Crown target keeps both paths consistent', async () => {
+  const fresh = (await makeEngine({ pace: 'campaign' })).getSnapshot();
+  assert.deepEqual([fresh.crownTargetEssence, fresh.crownDeedsEssenceTarget], [5500, 5000]);
+  const old = (await makeEngine({ pace: 'campaign', crownTargetEssence: 4500 })).getSnapshot();
+  assert.equal(old.crownTargetEssence, 4500);
+  assert.equal(old.crownDeedsEssenceTarget, 4100, 'the Deeds path must cost less Essence than the pure Essence path');
+  const blitz = (await makeEngine()).getSnapshot();
+  assert.deepEqual([blitz.crownTargetEssence, blitz.crownDeedsEssenceTarget], [600, 500]);
+});
+
 await test('campaign: the season ends on points after two weeks and the champion is remembered', async () => {
   const { e, a, b } = await campaignDuel();
   e.lords[a].essence = 50;
