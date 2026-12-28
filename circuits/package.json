@@ -11,7 +11,7 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
-    "test": "node scripts/test.mjs"
+    "test": "node scripts/check-keys.mjs && node scripts/test.mjs"
   },
   "dependencies": {
     "circomlib": "^2.0.5",

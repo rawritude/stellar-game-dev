@@ -62,6 +62,7 @@ import {
 } from '../lib/fogRenderer';
 import {
   HEX_SIZE,
+  LOD_REGION_MIN,
   MAX_ZOOM,
   MIN_ZOOM,
   SQRT3,
@@ -965,22 +966,31 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
     );
   };
 
-  const getInitialClearingCenter = (snap: FogSnapshot): { x: number; y: number } => {
+  /** Middle of the lit clearing, and the zoom that shows all of it on a narrow screen. */
+  const getInitialClearing = (snap: FogSnapshot): { x: number; y: number; zoom: number } => {
     const tiles = snap.tiles as FogTile[];
     const visible = tiles.filter((t) => getTileVisibility(t) === 'visible');
     const pool =
       visible.length > 0
         ? visible
         : tiles.filter((t) => getTileVisibility(t) === 'explored');
-    if (pool.length === 0) return getBoardCenter(snap.gridSize);
-    let sumX = 0;
+    if (pool.length === 0) return { ...getBoardCenter(snap.gridSize), zoom: ZOOM_PRESET_REGION_CLEARING };
+    let minX = Infinity;
+    let maxX = -Infinity;
     let sumY = 0;
     for (const tile of pool) {
       const p = axialToPixel(tile.q, tile.r);
-      sumX += p.x;
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
       sumY += p.y;
     }
-    return { x: sumX / pool.length, y: sumY / pool.length };
+    const width = maxX - minX + HEX_SIZE * SQRT3 + 12;
+    const fit = (canvasRef.current?.getBoundingClientRect().width ?? Infinity) / width;
+    return {
+      x: (minX + maxX) / 2,
+      y: sumY / pool.length,
+      zoom: Math.max(LOD_REGION_MIN, Math.min(ZOOM_PRESET_REGION_CLEARING, fit)),
+    };
   };
 
   const fitZoomForViewport = (rectW: number, rectH: number, gridSize: number): number =>
@@ -1150,8 +1160,9 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
       if (myPrimaryKeep) {
         focusCoord(myPrimaryKeep.q, myPrimaryKeep.r, ZOOM_PRESET_CLOSE, true);
       } else if (fSnap.fogMode) {
-        const clearing = getInitialClearingCenter(fSnap);
-        focusWorldPoint(clearing.x, clearing.y, ZOOM_PRESET_REGION_CLEARING, true);
+        const clearing = getInitialClearing(fSnap);
+        // Sit a little high: the welcome card covers the bottom of the map
+        focusWorldPoint(clearing.x, clearing.y + 64 / clearing.zoom, clearing.zoom, true);
       } else {
         resetCamera(true);
       }
@@ -1721,8 +1732,8 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
           ctx.restore();
         }
 
-        // Biome micro-decorations (CLOSE LOD ONLY — calm breathing room in Region & World views!)
-        if (activeLod === 'close' && !tile.owner && !riftByCoord.has(key)) {
+        // Biome props up close, and on the welcome view where a newcomer sees little else
+        if ((activeLod === 'close' || (activeLod === 'region' && !hadKeepRef.current)) && !tile.owner && !riftByCoord.has(key)) {
           drawBiomeDecor(tile, cx, cy, t);
         }
 
@@ -1978,7 +1989,12 @@ export const HexAtlasCanvas: React.FC<HexAtlasCanvasProps> = ({
             const sb = (b.biome === 'meadow' ? 0 : 1) + Math.abs(Math.hypot(b.q - mid, b.r - mid) - 3.6);
             return sa - sb;
           });
-        const starterPicks: FogTile[] = [];
+        // The selected hex is the one "Drop Your Critter Keep" would take, so it leads the suggestions
+        const chosen = sel ? (tileByCoord.get(`${sel.q},${sel.r}`) as FogTile | undefined) : undefined;
+        const starterPicks: FogTile[] =
+          chosen && !chosen.owner && getTileVisibility(chosen) === 'visible' && !riftByCoord.has(`${chosen.q},${chosen.r}`)
+            ? [chosen]
+            : [];
         const minGap = fogMode ? 2 : 4;
         for (const c of candidates) {
           if (starterPicks.length >= 3) break;

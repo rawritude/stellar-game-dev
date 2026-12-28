@@ -235,9 +235,14 @@ export const HeaderHUD: React.FC<HeaderHUDProps> = ({
                         {tag && <span className={`shard-tag ${isCrowned ? 'crowned' : ''}`}>{tag}</span>}
                       </span>
                       <span className="menu-row menu-note">
-                        <span className="menu-ellipsis">{r.gridSize}×{r.gridSize} · {r.seasonEndsAt ? `${until(r.seasonEndsAt, nowMs)} left` : r.stakesLabel}</span>
+                        <span className="menu-ellipsis">
+                          {r.pace === 'campaign'
+                            ? `Two weeks${r.seasonEndsAt && !isCrowned ? `, ${until(r.seasonEndsAt, nowMs)} left` : ''}`
+                            : 'Blitz, ~10 min'}
+                          {(r.bondCost ?? 60) > 60 ? ' · High stakes' : ''}
+                        </span>
                         <span style={{ color: isCrowded ? '#fda4af' : undefined, flexShrink: 0 }}>
-                          {isCrowded ? 'Full: ' : ''}
+                          {isCrowded ? 'Full: ' : r.online ? `${r.online} online · ` : ''}
                           {r.lordCount}/{softCap} lords
                         </span>
                       </span>

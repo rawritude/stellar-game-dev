@@ -51,7 +51,7 @@ export const CATACLYSM_CATALOG: CataclysmSpec[] = [
   {
     kind: 'blood_moon',
     name: 'Blood Moon Frenzy',
-    desc: 'Stabnib Raiders gain +20% combat power across the realm.',
+    desc: 'Stabnibs fight 20% harder.',
   },
   {
     kind: 'eclipse_veil',
@@ -61,12 +61,12 @@ export const CATACLYSM_CATALOG: CataclysmSpec[] = [
   {
     kind: 'gilded_tide',
     name: 'Gilded Tide',
-    desc: 'Harvesting owned hexes yields +40% SEP-41 RealmGold.',
+    desc: 'Collecting from your hexes yields +40% Gold.',
   },
   {
     kind: 'rift_tempest',
     name: 'Rift Tempest',
-    desc: 'Claimed Rift Dungeons accrue +30% Rift Essence per pulse.',
+    desc: 'Claimed Rifts pay +30% Essence.',
   },
 ];
 

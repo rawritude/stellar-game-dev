@@ -165,7 +165,7 @@ export const TutorialCoach: React.FC<TutorialCoachProps> = ({
             </>
           )}
           <span className="font-display">
-            Guide · {completedCount}/{TUTORIAL_STEPS.length}
+            Guide · {allComplete ? 'done' : `step ${currentSpec.index} of ${TUTORIAL_STEPS.length}`}
           </span>
         </button>
       ) : allComplete ? (

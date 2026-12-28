@@ -3,11 +3,12 @@
  * Build pipeline for HEX & DAGGER BN254 Groth16 + Poseidon circuits:
  *   1. Compiles all 3 Circom circuits (--r1cs --wasm --sym)
  *   2. Generates a local Powers of Tau (pot12, 2^12 = 4096 constraints)
- *   3. Runs Groth16 setup + secret contribution + beacon + exports verification keys
+ *   3. Runs Groth16 setup + secret contribution + beacon, verifies that chain, exports verification keys
  *   4. Copies browser artifacts (.wasm, _final.zkey, _vk.json) into apps/web/public/circuits/
  *
  * Every run produces NEW verification keys. Contracts that hold the previous ones reject the new
- * proofs until `zk-veil` is given the new keys, so upload them whenever you deploy a fresh build.
+ * proofs until `zk-veil` is given the new keys (`scripts/upload-vkeys.mjs`). Run
+ * `scripts/generate-soroban-zk-fixture.mjs` afterwards so the contract tests use the new keys too.
  */
 
 import { execFileSync } from "node:child_process";
@@ -155,7 +156,7 @@ function generatePowersOfTau() {
       PTAU_0,
       PTAU_1,
       "--name=HEX & DAGGER Local Phase 1",
-      "-e=hex-and-dagger-bn254-phase1-entropy-2026",
+      `-e=${randomBytes(64).toString("hex")}`,
     ],
     "powersoftau contribute",
   );
@@ -193,6 +194,7 @@ function setupGroth16(circuits = TARGET_CIRCUITS) {
       ],
       `zkey beacon ${name}`,
     );
+    run(SNARKJS_BIN, ["zkey", "verify", r1csPath, PTAU_FINAL, zkeyFinal], `zkey verify ${name}`);
     run(SNARKJS_BIN, ["zkey", "export", "verificationkey", zkeyFinal, vkeyPath], `export vkey ${name}`);
     fs.rmSync(zkey0, { force: true });
     fs.rmSync(zkey1, { force: true });

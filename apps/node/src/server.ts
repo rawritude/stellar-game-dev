@@ -7,6 +7,7 @@ import cors from 'cors';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   PACE_RULES,
+  pickNewcomerShard,
   type BeaconKind,
   type CartographerChart,
   type RealmSummary,
@@ -217,12 +218,19 @@ function getRealmEngine(realmId: number): WorldEngine {
 }
 
 function getRealmSummaries(): Array<RealmSummary & { softCap: number; isCrowded: boolean }> {
+  const online = new Map<number, Set<string>>();
+  for (const [ws, realmId] of clientRealms) {
+    const viewer = clientViewers.get(ws);
+    if (!viewer || ws.readyState !== WebSocket.OPEN) continue;
+    online.set(realmId, (online.get(realmId) ?? new Set()).add(viewer));
+  }
   return Array.from(realms.values())
     .sort((a, b) => a.realmId - b.realmId)
     .map((r) => {
       const s = r.getSummary();
       return {
         ...s,
+        online: online.get(r.realmId)?.size ?? 0,
         softCap: SHARD_SOFT_CAP,
         isCrowded: s.lordCount >= SHARD_SOFT_CAP,
       };
@@ -230,22 +238,9 @@ function getRealmSummaries(): Array<RealmSummary & { softCap: number; isCrowded:
 }
 
 function getRecommendedRealmId(): number {
-  const sorted = Array.from(realms.values()).sort((a, b) => a.realmId - b.realmId);
-  const open = sorted.filter((r) => !r.hasCrownWinner());
-  // Newcomers learn the game in minutes on a Blitz shard; a two-week season is a choice.
-  const blitz = open.filter((r) => r.rules.id === 'blitz');
-  const uncrowned = blitz.length > 0 ? blitz : open;
-  if (uncrowned.length > 0) {
-    const withCounts = uncrowned.map((r) => ({
-      engine: r,
-      lordCount: r.getSummary().lordCount,
-    }));
-    const underCap = withCounts.filter((entry) => entry.lordCount < SHARD_SOFT_CAP);
-    const pool = underCap.length > 0 ? underCap : withCounts;
-    pool.sort((a, b) => a.lordCount - b.lordCount || a.engine.realmId - b.engine.realmId);
-    return pool[0].engine.realmId;
-  }
-  return sorted[0]?.realmId ?? 1;
+  // Newcomers learn the game in minutes on a Blitz shard; the welcome card offers the two-week season.
+  const list = getRealmSummaries();
+  return (pickNewcomerShard(list, 'blitz') ?? pickNewcomerShard(list, 'campaign') ?? list[0])?.realmId ?? 1;
 }
 
 async function ensureOpenShard(): Promise<WorldEngine | null> {
@@ -291,7 +286,7 @@ function computeRealmsFingerprint(summaries: RealmSummary[]): string {
   return summaries
     .map(
       (s) =>
-        `${s.realmId}:${s.name}:${s.lordCount}:${s.ownedTileCount}:${s.activeRiftCount}:${s.stakesLabel}`,
+        `${s.realmId}:${s.name}:${s.lordCount}:${s.online}:${s.isCrowned}:${s.ownedTileCount}:${s.activeRiftCount}:${s.stakesLabel}`,
     )
     .join('|');
 }

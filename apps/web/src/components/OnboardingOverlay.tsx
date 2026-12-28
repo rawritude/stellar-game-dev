@@ -1,10 +1,17 @@
 import React from 'react';
-import { formatDuration, getPaceRules, type RealmSnapshot } from '@hex-and-dagger/game-core';
+import { getPaceRules, pickNewcomerShard, type RealmSnapshot, type RealmSummary, type SeasonPace } from '@hex-and-dagger/game-core';
 import { Castle, Loader2, Wallet } from 'lucide-react';
 import { getKeepSprite } from '../lib/sprites';
 
+const PACES: Array<{ pace: SeasonPace; name: string; note: string }> = [
+  { pace: 'blitz', name: 'Quick match', note: 'About 10 minutes' },
+  { pace: 'campaign', name: 'Long season', note: 'Two weeks' },
+];
+
 interface OnboardingOverlayProps {
   snapshot: RealmSnapshot;
+  realms: RealmSummary[];
+  onSwitchRealm: (realmId: number) => void;
   busy: boolean;
   proving?: boolean;
   leftCollapsed: boolean;
@@ -17,6 +24,8 @@ interface OnboardingOverlayProps {
 
 export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
   snapshot,
+  realms,
+  onSwitchRealm,
   busy,
   proving = false,
   leftCollapsed,
@@ -26,6 +35,10 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
   onSignIn,
 }) => {
   const working = busy || proving;
+  const pace = snapshot.pace ?? 'blitz';
+  const shardFor = (p: SeasonPace) => pickNewcomerShard(realms, p);
+  const canChoose = !signInAs && PACES.every((p) => shardFor(p.pace));
+  const shieldMs = getPaceRules(pace).spawnShieldMs;
   return (
     <section
       className={`onboarding-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}
@@ -39,12 +52,30 @@ export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
             <p className="onboarding-subtitle">
               {signInAs
                 ? 'Your wallet approves this browser once a day. Sign in to see your realm.'
-                : `Tap a hex marked “Settle?”, or let us pick. Nobody can attack you for the first ${formatDuration(
-                    getPaceRules(snapshot.pace).spawnShieldMs,
-                  )}.`}
+                : `Tap a “Settle?” hex, or let us pick. You’re safe for the first ${
+                    shieldMs >= 86_400_000 ? 'day' : `${Math.round(shieldMs / 1000)} seconds`
+                  }.`}
             </p>
           </div>
         </div>
+        {canChoose && (
+          <fieldset className="pace-choice" disabled={working}>
+            <legend className="sr-only">How long do you want to play?</legend>
+            {PACES.map((p) => (
+              <label key={p.pace} className="pace-option">
+                <input
+                  type="radio"
+                  name="pace"
+                  className="sr-only"
+                  checked={pace === p.pace}
+                  onChange={() => onSwitchRealm(shardFor(p.pace)!.realmId)}
+                />
+                <span className="font-display">{p.name}</span>
+                <small>{p.note}</small>
+              </label>
+            ))}
+          </fieldset>
+        )}
         <button
           type="button"
           className={`btn-chunky ${signInAs ? 'btn-gold' : 'btn-mint'} onboarding-cta`}

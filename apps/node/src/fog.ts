@@ -439,8 +439,10 @@ export function projectSnapshotForViewer(
     if (!profile) continue;
     const isSelfOrAlly = addr === viewerAddress || warbandMembers.has(addr);
     const isVisibleOrExploredOwner = knownOwners.has(addr);
-    projectedLords[addr] =
-      isSelfOrAlly || isVisibleOrExploredOwner ? profile : redactRivalProfile(profile);
+    projectedLords[addr] = {
+      ...(isSelfOrAlly || isVisibleOrExploredOwner ? profile : redactRivalProfile(profile)),
+      deeds: deedsByLord.get(addr) ?? 0,
+    };
   }
 
   return {

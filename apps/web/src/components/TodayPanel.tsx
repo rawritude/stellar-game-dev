@@ -22,7 +22,7 @@ export const TodayPanel: React.FC<TodayPanelProps> = ({
   const [alerts, setAlerts] = useState(alertState);
   const season = seasonStatus(snapshot, nowMs);
   const goal = crownGoal(snapshot);
-  const ranked = Object.values(snapshot.lords).sort((a, b) => b.essence - a.essence || b.victories - a.victories);
+  const ranked = Object.values(snapshot.lords).sort((a, b) => b.essence - a.essence || (b.deeds ?? 0) - (a.deeds ?? 0) || b.victories - a.victories);
   const rank = ranked.findIndex((l) => l.address === myAddress);
   const me = rank >= 0 ? ranked[rank]! : null;
   const deeds = snapshot.tiles.filter((t) => t.owner === myAddress).length;
@@ -42,7 +42,7 @@ export const TodayPanel: React.FC<TodayPanelProps> = ({
         )}
         {me && (
           <div className="today-stats">
-            <div><b>#{rank + 1}</b><span>of {ranked.length}</span></div>
+            <div><b>#{rank + 1}</b><span>of {Math.max(ranked.length, snapshot.totalLordCount ?? 0)}</span></div>
             <div><b>{Math.floor(me.essence).toLocaleString()}</b><span>Essence</span></div>
             <div><b>{deeds}</b><span>{deeds === 1 ? 'Deed' : 'Deeds'}</span></div>
           </div>
@@ -116,7 +116,7 @@ export const TodayPanel: React.FC<TodayPanelProps> = ({
 
       <section className="game-card today-card">
         <h2 className="today-heading" style={{ color: '#f9a8d4' }}>
-          <Inbox size={15} aria-hidden="true" /> {unseen > 0 ? 'While you were away' : 'Your recent events'}
+          <Inbox size={15} aria-hidden="true" /> {unseen > 0 ? 'Since you last looked' : 'Your recent events'}
           {unseen > 0 && <span className="today-count">{unseen} new</span>}
         </h2>
         {inbox.length === 0 ? (
@@ -125,7 +125,7 @@ export const TodayPanel: React.FC<TodayPanelProps> = ({
           <ul className="today-list">
             {inbox.slice(0, 12).map((e) => (
               <li key={e.id} className={`today-event ${e.id > lastSeenId ? 'is-new' : ''}`}>
-                <span>{e.summary}</span>
+                <span>{me ? e.summary.replaceAll(`${me.callsign} is `, 'You are ').replaceAll(me.callsign, 'You') : e.summary}</span>
                 <span className="mono today-when">{until(nowMs, e.timestamp)} ago</span>
               </li>
             ))}

@@ -375,21 +375,19 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     [snapshot],
   );
 
-  // Pre-index owned tile counts and primary Keep per lord once per snapshot (O(T) instead of O(L×T)!)
-  const { ownedCountByLord, primaryKeepByLord } = useMemo(() => {
-    const counts = new Map<string, number>();
+  // The hex to focus for each lord, found once per snapshot
+  const primaryKeepByLord = useMemo(() => {
     const keeps = new Map<string, TileState>();
     if (snapshot) {
       for (const tile of snapshot.tiles) {
         if (!tile.owner) continue;
-        counts.set(tile.owner, (counts.get(tile.owner) ?? 0) + 1);
         const existing = keeps.get(tile.owner);
         if (!existing || (tile.isStronghold && !existing.isStronghold)) {
           keeps.set(tile.owner, tile);
         }
       }
     }
-    return { ownedCountByLord: counts, primaryKeepByLord: keeps };
+    return keeps;
   }, [snapshot]);
 
   const sortedLords = useMemo(() => {
@@ -401,7 +399,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
         if (a.address === winnerAddr && b.address !== winnerAddr) return -1;
         if (b.address === winnerAddr && a.address !== winnerAddr) return 1;
       }
-      return b.essence - a.essence || b.victories - a.victories || b.gold - a.gold;
+      return b.essence - a.essence || (b.deeds ?? 0) - (a.deeds ?? 0) || b.victories - a.victories;
     });
   }, [snapshot]);
 
@@ -515,12 +513,11 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
     return (
       <nav className="game-panel left-dock collapsed left-icon-rail" aria-label="Realm Panels">
         {railItems.map((item) => {
-          const isCurrent = tab === item.key;
           return (
             <button
               key={item.key}
               type="button"
-              className={`rail-icon-btn ${isCurrent ? 'is-last' : ''}`}
+              className="rail-icon-btn"
               onClick={() => handleTabClick(item.key)}
               title={item.label}
               aria-label={item.badge ? `${item.label} (${item.badge})` : item.label}
@@ -543,7 +540,7 @@ export const LeftSidebarTabs: React.FC<LeftSidebarTabsProps> = ({
   const sdkSnippet = `import { HexDaggerAgent } from '@hex-and-dagger/agent-sdk';
 
 const agent = new HexDaggerAgent({
-  nodeUrl: 'http://localhost:3001',
+  nodeUrl: '${window.location.origin}',
   callsign: 'My-DAO-Bot',
   isAgent: true,
 });
@@ -557,7 +554,7 @@ await agent.claimStronghold(4, 4);`;
     "hex-dagger": {
       "command": "hex-dagger-mcp",
       "env": {
-        "HEX_NODE_URL": "http://localhost:3001"
+        "HEX_NODE_URL": "${window.location.origin}"
       }
     }
   }
@@ -768,7 +765,7 @@ await agent.claimStronghold(4, 4);`;
                       <span className="mono crown-race-metric">
                         {winner
                           ? `${Math.floor(winner.essence).toLocaleString()} Essence`
-                          : `${leader ? `${leader.callsign.slice(0, 10)} ` : ''}${leaderEss.toLocaleString()} / ${crownTarget.toLocaleString()}`}
+                          : `${leaderEss.toLocaleString()} / ${crownTarget.toLocaleString()}`}
                       </span>
                     </div>
                     <div className="crown-race-track">
@@ -794,7 +791,7 @@ await agent.claimStronghold(4, 4);`;
                       const isMe = lord.address === myAddress;
                       const extSnap = snapshot as ExtendedRealmSnapshot | null;
                       const isCrownWinner = Boolean(extSnap?.crownWinner?.address === lord.address);
-                      const deedsCount = ownedCountByLord.get(lord.address) ?? 0;
+                      const deedsCount = lord.deeds ?? 0;
                       const primaryTile = primaryKeepByLord.get(lord.address) ?? null;
                       return (
                         <button
@@ -1848,7 +1845,7 @@ await agent.claimStronghold(4, 4);`;
                           {rState?.status === 'invalid' && (
                             <div className="rpc-verify-result bad mono">
                               <span>
-                                Soroban Testnet: false · Ledger #{rState.ledger ?? '—'}
+                                Refused by the contract (ledger #{rState.ledger ?? '—'}). It may still hold older keys than this version.
                               </span>
                             </div>
                           )}

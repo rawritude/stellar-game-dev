@@ -3,6 +3,7 @@ target/
 dist/
 .vite/
 *.zkey
+!apps/web/public/circuits/*_final.zkey
 *.ptau
 !circuits/build/vkeys/*.json
 .env

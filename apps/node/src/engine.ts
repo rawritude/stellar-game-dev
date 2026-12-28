@@ -1074,6 +1074,8 @@ export class WorldEngine {
       gridSize: this.gridSize,
       speedMultiplier: this.speedMultiplier,
       stakesLabel: this.stakesLabel,
+      bondCost: this.bondCost,
+      isCrowned: this.hasCrownWinner(),
       lordCount,
       softCap: SHARD_SOFT_CAP,
       isCrowded: lordCount >= SHARD_SOFT_CAP,
@@ -1852,7 +1854,7 @@ export class WorldEngine {
     const rewardSummary = frozen
       ? 'scores frozen post-Crown'
       : relic
-        ? `+${goldBurst} Gold, +${essenceBurst} Essence & SEP-50 Relic "${relic.name}" (#${relic.tokenId})`
+        ? `+${goldBurst} Gold, +${essenceBurst} Essence & the Relic "${relic.name}" (#${relic.tokenId})`
         : `+${goldBurst} Gold & +${essenceBurst} Essence (no Relic on early extraction)`;
     this.emit(
       'rift_collapsed',
@@ -1937,7 +1939,7 @@ export class WorldEngine {
 
     this.emit(
       'lord_registered',
-      `${lord.callsign} (${lord.isAgent ? 'External Agent' : 'Human Lord'}) joined with ${STARTER_GOLD} SEP-41 Gold.`,
+      `${lord.callsign} (${lord.isAgent ? 'External Agent' : 'Human Lord'}) joined with ${STARTER_GOLD} Gold.`,
       { address, callsign: lord.callsign, isAgent: lord.isAgent },
     );
     this.notify();
@@ -2055,7 +2057,7 @@ export class WorldEngine {
 
     this.emit(
       'stronghold_claimed',
-      `${lord.callsign} claimed Stronghold at (${tile.q},${tile.r}) [SEP-50 Deed #${tile.deedTokenId}, Threat Tier ${provenThreatTier}, Groth16 verified]`,
+      `${lord.callsign} claimed a Stronghold at (${tile.q},${tile.r}).`,
       {
         address: lord.address,
         q: tile.q,
@@ -2531,7 +2533,7 @@ export class WorldEngine {
 
     this.emit(
       'relic_equipped',
-      `${lord.callsign} equipped SEP-50 Relic "${relic.name}" (#${relic.tokenId}) on (${tile.q},${tile.r}) [${relic.bonusText}].`,
+      `${lord.callsign} equipped the Relic "${relic.name}" (#${relic.tokenId}) on (${tile.q},${tile.r}) [${relic.bonusText}].`,
       {
         address: lord.address,
         q: tile.q,
@@ -3364,7 +3366,7 @@ export class WorldEngine {
       attacker.victories += 1;
       rewardGold = Math.round(15 * this.yieldMultiplier);
       attacker.gold += rewardGold;
-      march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r}) [SEP-50 Deed #${targetTile.deedTokenId}]${logisticsSuffix}`;
+      march.outcomeSummary = `Captured ${BIOME_META[targetTile.biome].name} (${targetTile.q},${targetTile.r})${logisticsSuffix}`;
       this.autoClaimMatchingBounties(attacker.address, 'conquer_tile', targetTile.q, targetTile.r);
       if (!this.crownWinner) {
         this.checkCrownVictory(attacker.address);
@@ -3667,7 +3669,7 @@ export class WorldEngine {
           lootedRelic = relic;
           this.emit(
             'relic_looted',
-            `${attackerLord.callsign} looted SEP-50 Relic "${relic.name}" (#${relic.tokenId}) from ${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} at (${targetTile.q},${targetTile.r})!`,
+            `${attackerLord.callsign} looted the Relic "${relic.name}" (#${relic.tokenId}) from ${defenderLord?.callsign ?? defenderAddress.slice(0, 6)} at (${targetTile.q},${targetTile.r})!`,
             {
               tokenId: relic.tokenId,
               relicKind: relic.kind,

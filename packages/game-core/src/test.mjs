@@ -26,6 +26,7 @@ if (typeof registerHooks === 'function') {
 }
 
 const {
+  pickNewcomerShard,
   BASE_VISION_RADIUS,
   UNIT_SPECS,
   scaleSquadToSize,
@@ -625,6 +626,23 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
   const clamped = resolveCombat({ ...base, attackerLogisticsMultiplier: 0.1 });
   assert.equal(clamped.marchLogisticsPct, 50, 'Logistics multiplier must clamp at 0.5 floor');
   console.log('[PASS] wave 22 broadcast constants & distance-scaled march logistics');
+}
+
+{
+  const shard = (realmId, extra) => ({ realmId, pace: 'blitz', bondCost: 60, lordCount: 0, online: 0, ...extra });
+  const list = [
+    shard(1, { isCrowned: true, online: 9 }),
+    shard(2, { bondCost: 90, online: 5 }),
+    shard(3, { lordCount: 24, isCrowded: true, online: 8 }),
+    shard(4),
+    shard(5, { lordCount: 6, online: 2 }),
+    shard(6, { pace: 'campaign' }),
+  ];
+  assert.equal(pickNewcomerShard(list, 'blitz').realmId, 5, 'standard stakes, not full or finished, with people online');
+  assert.equal(pickNewcomerShard(list, 'campaign').realmId, 6);
+  assert.equal(pickNewcomerShard(list.slice(2, 3), 'blitz').realmId, 3, 'a full shard beats none');
+  assert.equal(pickNewcomerShard(list.slice(0, 1), 'blitz'), null);
+  console.log('[PASS] newcomers start where people are playing');
 }
 
 const elapsedMs = (performance.now() - startMs).toFixed(1);

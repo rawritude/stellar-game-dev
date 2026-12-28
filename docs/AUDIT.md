@@ -6,14 +6,20 @@ test in `apps/node/src/mechanics.test.ts` (`pnpm test:mechanics`). Balance numbe
 
 ## Needs a decision
 
-1. **ZK proofs can be forged with the committed verification keys.** Phase 2 of the Groth16 setup used only
-   a public constant beacon, so its trapdoor is public. A forged proof with made-up public inputs was
-   accepted for all three circuits. `circuits/scripts/build.mjs` now adds a secret contribution, and forging
-   fails against keys built that way. The committed keys are unchanged, because replacing them means
-   uploading new keys to the deployed `zk_veil` contracts and shipping the matching `.zkey` files.
-2. **Fresh clones cannot prove anything.** `*.zkey` files are ignored by git, and rebuilding makes keys that
-   do not match the deployed contracts. Publish the final `.zkey` files (about 0.5 MB each) with the new keys.
-3. **The contracts have their own combat and economy numbers.** They were not changed or redeployed.
+1. **The deployed contracts still hold the old ZK keys, which can be forged.** The repo has new ones (see below).
+   Run `pnpm vkeys --send`, and again with `--network futurenet`, when you deploy this version. Until then the game
+   works, but the contracts refuse its proofs.
+2. **The contracts have their own combat and economy numbers.** They were not changed or redeployed.
+
+## ZK keys
+
+- The first keys could be forged. Phase 2 of the Groth16 setup used only a public constant beacon, so its trapdoor was
+  public, and a forged proof with made-up public inputs was accepted for all three circuits.
+- The new keys add secret randomness that was never stored. The same forgery is refused, and `pnpm test:circuits`
+  (part of `pnpm check`) fails if keys like the old ones, or keys that do not match each other, are committed.
+- The three proving keys (0.5 MB each) are now in git, so a fresh clone can prove. Before, it could not.
+- One machine ran the whole setup, so players have to trust it. That is fine for a testnet. Before real money is
+  involved, several independent people should each add a contribution.
 
 ## Fixed: exploits
 
@@ -103,6 +109,11 @@ Before: 100 seasons. After: 400 each. In the two-week runs every lord sleeps 8 h
 - Laptops show one side panel at a time, like phones. On a 1280x720 laptop with **Today** open, the map went from
   37% to 64% of the window, and 42 visible controls became 20. On a phone with a hex open it went from 19% to 26%.
 - The guide says one thing per step, and the welcome card is one sentence and a button.
+- The welcome card asks whether you want a quick match or the two-week season. Before, the only way in was the shard menu,
+  which never said which shard was the long one. Newcomers are sent to a standard-stakes shard with people online.
+- The shard menu shows the pace, who is online and which seasons are finished. The server never sent that last one.
+- Rankings show every lord's real Deed count. They used to count only the hexes you could see, so rivals looked weaker.
+- Event text and tooltips say Gold and Relic instead of naming token standards.
 - Upgrade prices are always visible, timers read "5h 12m", and the harvest preview uses the server's formula.
 
 ## How the fog is enforced

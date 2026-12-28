@@ -84,7 +84,8 @@ export function getLocalArtifactPaths(name) {
   return {
     r1cs: path.join(BUILD_DIR, `${name}.r1cs`),
     wasm: path.join(BUILD_DIR, `${name}_js`, `${name}.wasm`),
-    zkey: path.join(BUILD_DIR, "zkeys", `${name}_final.zkey`),
+    // The copy the browser downloads is the only one in git, so every prover uses the same keys.
+    zkey: path.join(__dirname, "../apps/web/public/circuits", `${name}_final.zkey`),
     vkey: path.join(BUILD_DIR, "vkeys", `${name}_vk.json`),
   };
 }

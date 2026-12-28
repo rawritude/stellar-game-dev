@@ -823,7 +823,6 @@ export function App() {
       if (summary) {
         const center = Math.floor(summary.gridSize / 2);
         setSelectedCoord({ q: center, r: center });
-        pushToast('info', `Entered ${summary.name} (${summary.gridSize}×${summary.gridSize})!`);
       }
 
       if (!isRealmSocketOpen()) {
@@ -833,9 +832,6 @@ export function App() {
             setSnapshot(snap);
             const center = Math.floor(snap.gridSize / 2);
             setSelectedCoord({ q: center, r: center });
-            if (!summary) {
-              pushToast('info', `Entered ${snap.name} (${snap.gridSize}×${snap.gridSize})!`);
-            }
           })
           .catch(() => {
             // WS reconnect will still hydrate snapshot
@@ -1997,7 +1993,7 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('upgrade');
-      pushToast('success', `SEP-50 Relic #${tokenId} equipped at (${q},${r})!`);
+      pushToast('success', `Relic #${tokenId} equipped at (${q},${r})!`);
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Equip Relic failed');
@@ -2019,13 +2015,13 @@ export function App() {
         'success',
         mintedRelic
           ? `Rift collapsed! Loot burst + Relic "${mintedRelic.name}" (#${mintedRelic.tokenId})!`
-          : 'Rift collapsed! Loot burst + SEP-50 Relic NFT minted!',
+          : 'Rift collapsed! Loot burst + a Relic!',
       );
 
       // Non-blocking real Testnet SEP-50 Relic NFT mint when On-Chain Mode is ON
       if (onChainMode && mintedRelic) {
         const targetRealmId = activeRealmIdRef.current;
-        pushToast('info', `Minting SEP-50 Relic "${mintedRelic.name}" on Stellar Testnet…`);
+        pushToast('info', `Minting Relic "${mintedRelic.name}" on Stellar Testnet…`);
         void realmApi
           .testnetMintRelic({
             address: activeWallet.address,
@@ -2042,7 +2038,7 @@ export function App() {
             sound.play('zkSeal');
             pushToast(
               'success',
-              `SEP-50 Relic #${mintRes.tokenId} minted on Testnet Ledger #${mintRes.ledger}!`,
+              `Relic #${mintRes.tokenId} minted on Testnet Ledger #${mintRes.ledger}!`,
               mintRes.explorerUrl
                 ? { label: `TX ${mintRes.txHash.slice(0, 6)}…${mintRes.txHash.slice(-4)}`, href: mintRes.explorerUrl }
                 : undefined,
@@ -3512,6 +3508,8 @@ export function App() {
       {snapshot && !hasStronghold && !targetingFrom && !showVictoryModal && (
         <OnboardingOverlay
           snapshot={snapshot}
+          realms={realms}
+          onSwitchRealm={handleSwitchRealm}
           busy={busy}
           proving={isClaimingKeep}
           leftCollapsed={leftCollapsed}

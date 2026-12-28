@@ -826,6 +826,7 @@ async function main(): Promise<void> {
       assert.ok(lit.length > 0 && lit.length <= 19, `${lit.length} hexes visible`);
       assert.equal(view.tiles.some((t) => t.owner), false, 'A clearing must not show rival land');
       assert.equal(view.lords[RIVAL]?.gold, 0);
+      assert.equal(view.lords[RIVAL]?.deeds, 64, 'Deeds count towards the Crown, so the ranking shows them all');
       assert.deepEqual(view.recentEvents, []);
       assert.deepEqual([view.recentProofs[0]!.publicSignals, view.recentProofs[0]!.proof], [[], undefined]);
     }

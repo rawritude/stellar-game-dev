@@ -362,7 +362,7 @@
     display: none;
   }
   /* What is left of the map above an open sheet belongs to the hexes */
-  .app-shell:has(.right-drawer:not(.collapsed), .left-dock:not(.collapsed)) :is(.map-controls, .home-pill) {
+  .app-shell:has(.right-drawer:not(.collapsed), .left-dock:not(.collapsed), .onboarding-dock) :is(.map-controls, .home-pill) {
     visibility: hidden;
   }
   .center-top-dock,

@@ -10,6 +10,7 @@
     "test:bridge": "pnpm --filter @hex-and-dagger/stellar-bridge test",
     "build:circuits": "pnpm --filter @hex-and-dagger/circuits build",
     "test:circuits": "pnpm --filter @hex-and-dagger/circuits test",
+    "vkeys": "node scripts/upload-vkeys.mjs",
     "build:contracts": "scripts/build-contracts.sh",
     "test:contracts": "cargo test --workspace",
     "test:unit": "pnpm --filter @hex-and-dagger/game-core test && pnpm --filter @hex-and-dagger/node exec tsx src/fog.test.ts && pnpm --filter @hex-and-dagger/node exec tsx src/auth.test.ts && pnpm test:mechanics",

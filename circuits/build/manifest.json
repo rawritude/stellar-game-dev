@@ -2,7 +2,7 @@
   "protocol": "groth16",
   "curve": "bn128",
   "ptauPower": 12,
-  "builtAt": "2026-12-24T00:35:27.891Z",
+  "builtAt": "2026-12-27T23:50:50.499Z",
   "circuits": {
     "garrison_commit": {
       "wires": 1103,

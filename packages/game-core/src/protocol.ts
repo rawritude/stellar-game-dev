@@ -19,6 +19,10 @@ export interface RealmSummary {
   speedMultiplier: number;
   stakesLabel: string;
   lordCount: number;
+  /** Signed-in lords connected right now. */
+  online?: number;
+  /** Gold it takes to settle here. */
+  bondCost?: number;
   softCap?: number;
   isCrowded?: boolean;
   ownedTileCount: number;
@@ -29,6 +33,21 @@ export interface RealmSummary {
   isCrowned?: boolean;
   crowned?: boolean;
   crownWinner?: CrownWinner | null;
+}
+
+/** Where a newcomer should start: not full or finished, standard stakes first, then where people are playing. */
+export function pickNewcomerShard<T extends RealmSummary>(realms: readonly T[], pace: SeasonPace): T | null {
+  const open = realms.filter((r) => (r.pace ?? 'blitz') === pace && !r.isCrowned && !r.crownWinner);
+  const roomy = open.filter((r) => !r.isCrowded);
+  return (
+    [...(roomy.length > 0 ? roomy : open)].sort(
+      (a, b) =>
+        (a.bondCost ?? 0) - (b.bondCost ?? 0) ||
+        (b.online ?? 0) - (a.online ?? 0) ||
+        a.lordCount - b.lordCount ||
+        a.realmId - b.realmId,
+    )[0] ?? null
+  );
 }
 
 export interface RealmsListResponse {

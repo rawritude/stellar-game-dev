@@ -1537,6 +1537,7 @@ a.testnet-verify-badge:hover {
 
 .arena-launch-btn {
   width: 100%;
+  margin-bottom: 9px;
   padding: 9px 12px;
   font-size: 13px;
 }
@@ -1603,11 +1604,6 @@ a.testnet-verify-badge:hover {
   border-color: rgba(192, 132, 252, 0.55);
   color: #fff9f0;
   transform: translateY(-1px);
-}
-
-.rail-icon-btn.is-last {
-  background: rgba(91, 75, 183, 0.24);
-  border-color: rgba(167, 139, 250, 0.28);
 }
 
 .rail-icon-label {

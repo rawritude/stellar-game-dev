@@ -474,6 +474,8 @@ export interface LordProfile {
   victories: number;
   riftsClaimed: number;
   joinedAt: number;
+  /** Hexes held. Public, because Deeds count towards the Crown. */
+  deeds?: number;
   upkeepPerMin?: number;
   grossYieldPerMin?: number;
   netIncomePerMin?: number;

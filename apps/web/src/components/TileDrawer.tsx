@@ -1923,7 +1923,7 @@ export const TileDrawer: React.FC<TileDrawerProps> = ({
                         >
                           {!isCollapsedReady && isEmpoweredRift
                             ? 'Early extract skips Empowered Relic NFT — wait for full collapse to mint it!'
-                            : 'Early Extract: 50% Gold/Ess (No Relic) · Full Collapse: 100% + SEP-50 Relic'}
+                            : 'Leave early: half the loot, no Relic · Wait for the collapse: all of it, and a Relic'}
                         </div>
                       )}
                     </>
