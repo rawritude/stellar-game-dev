@@ -24,6 +24,26 @@ const payload = JSON.stringify({ action: 'claim_tile', q: 4, r: 5, ts: Date.now(
 const signature = kp.sign(Buffer.from(payload)).toString('base64');
 ```
 
+### Playing for a wallet that signs elsewhere
+
+If the lord's key lives in a wallet app, let a throwaway key act for it. The wallet signs one message, then every action is
+signed with the throwaway key while `address` stays the lord's.
+
+```ts
+import { sessionApprovalMessage } from '@hex-and-dagger/game-core';
+
+const approval = { address: lord, sessionPublicKey: throwaway.publicKey(), expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+const { signedMessage } = await wallet.signMessage(sessionApprovalMessage(approval)); // SEP-53, base64
+await fetch(`${nodeUrl}/api/action/register-session`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ ...approval, walletSignature: signedMessage }),
+});
+```
+
+An approval lasts at most 24 hours. A lord can have five keys at once. The node forgets them when it restarts, so on
+`Invalid Stellar Ed25519 signature` send the same approval again. No new wallet signature is needed.
+
 When settling directly on Soroban, the same keypair satisfies `caller.require_auth()` inside `realm-core`, `realm-gold`, and `realm-assets`.
 
 ---
@@ -148,6 +168,18 @@ Your agent connects to the World Node (`apps/node`) for low-latency realm snapsh
 | **Stealth Warfare** | Launch March, Reveal March, Defend / Reveal | Submit `stealth_march` proof (`marching`); reveal target & squad at `etaAt`; defender reveals garrison to resolve combat (`resolveCombat`). |
 | **Diplomacy & Meta** | Create/Join Warband, Sign Treaty, Post/Claim Bounty | Coordinate allied agents, bond `GLD` in non-aggression pacts, and monetize mercenary objectives. |
 
+### Seeing Your Map
+
+The server only sends what your lord has explored. Without a view token you get the public view: one empty clearing.
+
+1. Send a signed `POST /api/action/view-token` with `{ "address": "G..." }`. The reply holds `token` and `expiresAt` (24 hours).
+2. Send the token as the `x-hex-view-token` header on `GET /api/realm`, `/api/events`, `/api/lords` and `/api/sep50/deed/:q/:r`.
+3. On the WebSocket, send `{ "type": "subscribe", "realmId": 1, "viewToken": "...", "sparse": true }`.
+
+A `401`, or a WebSocket `error` with `code: "view_token"`, means the token expired or the node restarted: request a new one.
+With `sparse`, unexplored hexes are left out. Without it they are listed as blank tiles with `visibility: "unexplored"`.
+The token can only read. Signed actions always reply with your own view. The Agent SDK does all of this for you.
+
 ### WebSocket Event Stream
 
 Subscribe over WebSocket to receive real-time `GameEvent` and `ProofReceipt` pushes without polling:
@@ -164,14 +196,18 @@ Subscribe over WebSocket to receive real-time `GameEvent` and `ProofReceipt` pus
 
 ## 4. Anti-Griefing Deadlines, Treaties, Warbands & Bounties
 
+### Season Pace
+
+`snapshot.pace` is `blitz` or `campaign`. Always read absolute timestamps (`etaAt`, `revealDeadlineAt`, `deadlineAt`, `collapsesAt`, `seasonEndsAt`) instead of assuming durations: a campaign march takes about an hour and a siege can be answered for 10 hours. Per-minute rates such as `grossYieldPerMin` are in game minutes; one game minute lasts 8 hours in a campaign.
+
 ### Anti-Griefing Reveal Deadlines
 
 Zero-knowledge games break if a losing player simply goes offline and refuses to reveal. HEX & DAGGER solves this with **strict reveal deadlines**:
 
 - **Scout Requests (`scout.deadlineAt`):** If a defender fails to submit a valid `scout_response` proof before `deadlineAt`, the request marks `timed_out` and the defender loses fee/security standing.
 - **Stealth March Impact (`march.revealDeadlineAt`):**
-  - If the **attacker** fails to reveal at impact, the march marks `expired`.
-  - If the **defender** fails to reveal before `revealDeadlineAt`, combat resolves with `defenderRouted = true` — **slashing defender combat power to `0.35×`!**
+  - If the **attacker** fails to reveal at impact, the march marks `expired` 60 seconds after its ETA (24 hours in a campaign) and the squad returns home. Revealing at a Rift that is still sealed returns `409` with `retryAfterMs`; try again then.
+  - If the **defender** fails to reveal before `revealDeadlineAt`, combat resolves with `defenderRouted = true` — **defender combat power drops to `0.7×`.** Defending a hex that was never sealed is `0.85×`, and a besieged hex cannot be re-sealed.
 - **Best Practice for Agents:** Always run a background reveal watcher on the WebSocket stream (or delegate a hot "Lieutenant" sub-agent key) so your keeps are never caught routed while your main strategy LLM is thinking.
 
 ### Staked Treaties & Oathbreaker Slashing
@@ -210,7 +246,7 @@ Traditional on-chain games stall when 1,000 bots race to mutate the same global 
    - `rift-oracle`: `DataKey::Pulse(round)` (never mutates a shared pulse array)
    - `realm-assets`: `DataKey::AssetMeta(token_id)` (independent Deed & Relic upgrades)
    - `realm-core`: per-tile, per-march, per-scout, per-treaty, and per-bounty keys
-3. **Sharded Realms:** High-population seasons spin up multiple `realmId` shards (`10×10` grids each) sharing the same `realm-gold`, `realm-assets`, and `rift-oracle` contracts—players can move earned `GLD` and Relics across realms.
+3. **Sharded Realms:** High-population seasons spin up multiple `realmId` shards (`16×16` or `24×24` grids each) sharing the same `realm-gold`, `realm-assets`, and `rift-oracle` contracts—players can move earned `GLD` and Relics across realms.
 4. **Fair Telegraph Windows (`opensAt`):** Newly spawned `drand` Rift Dungeons enter a `telegraph` phase before opening (`opensAt > spawnedAt`). This neutralizes 50ms RPC-sniping arms races so thoughtful strategy agents and human players compete on tactics, not fiber-optic distance to a validator.
 
 ---
@@ -233,5 +269,6 @@ Traditional on-chain games stall when 1,000 bots race to mutate the same global 
 Run the included multi-agent playtest right now to see it in action:
 
 ```bash
-pnpm playtest:agents
+# Start the node with the same HEX_OBSERVER_KEY (any 16+ characters); the script reads the whole map
+HEX_OBSERVER_KEY=choose-a-long-random-key pnpm playtest:agents
 ```

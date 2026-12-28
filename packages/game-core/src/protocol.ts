@@ -8,6 +8,7 @@ import type {
   CrownWinner,
   ExposedHex,
   RealmSnapshot,
+  SeasonPace,
   TacticalBeacon,
 } from './index.js';
 
@@ -18,14 +19,35 @@ export interface RealmSummary {
   speedMultiplier: number;
   stakesLabel: string;
   lordCount: number;
+  /** Signed-in lords connected right now. */
+  online?: number;
+  /** Gold it takes to settle here. */
+  bondCost?: number;
   softCap?: number;
   isCrowded?: boolean;
   ownedTileCount: number;
   totalTiles: number;
   activeRiftCount: number;
+  pace?: SeasonPace;
+  seasonEndsAt?: number | null;
   isCrowned?: boolean;
   crowned?: boolean;
   crownWinner?: CrownWinner | null;
+}
+
+/** Where a newcomer should start: not full or finished, standard stakes first, then where people are playing. */
+export function pickNewcomerShard<T extends RealmSummary>(realms: readonly T[], pace: SeasonPace): T | null {
+  const open = realms.filter((r) => (r.pace ?? 'blitz') === pace && !r.isCrowned && !r.crownWinner);
+  const roomy = open.filter((r) => !r.isCrowded);
+  return (
+    [...(roomy.length > 0 ? roomy : open)].sort(
+      (a, b) =>
+        (a.bondCost ?? 0) - (b.bondCost ?? 0) ||
+        (b.online ?? 0) - (a.online ?? 0) ||
+        a.lordCount - b.lordCount ||
+        a.realmId - b.realmId,
+    )[0] ?? null
+  );
 }
 
 export interface RealmsListResponse {
@@ -120,7 +142,6 @@ export interface PlaceBeaconRequest {
   r: number;
   kind: BeaconKind;
   note?: string;
-  fogView?: boolean;
 }
 
 export interface PlaceBeaconResponse {
@@ -133,7 +154,6 @@ export interface PlaceBeaconResponse {
 export interface BroadcastLocationRequest {
   q: number;
   r: number;
-  fogView?: boolean;
 }
 
 export interface BroadcastLocationResponse {
@@ -147,7 +167,6 @@ export interface BroadcastLocationResponse {
 
 export interface ImportMapChartRequest {
   chart: CartographerChart;
-  fogView?: boolean;
 }
 
 export interface ImportMapChartResponse {
@@ -156,4 +175,26 @@ export interface ImportMapChartResponse {
   totalExplored: number;
   exportedByCallsign: string;
   snapshot?: RealmSnapshot;
+}
+
+export interface SessionApproval {
+  address: string;
+  sessionPublicKey: string;
+  expiresAt: number;
+}
+
+/**
+ * What an extension wallet shows its owner when they sign in. The wallet signs this text (SEP-53), so the
+ * browser key can play for that lord until it expires. The server rebuilds the text and checks the signature.
+ */
+export function sessionApprovalMessage({ address, sessionPublicKey, expiresAt }: SessionApproval): string {
+  return [
+    'Sign in to HEX & DAGGER',
+    '',
+    'This lets this browser play as your lord. It cannot sign transactions or move your funds.',
+    '',
+    `Lord: ${address}`,
+    `Browser key: ${sessionPublicKey}`,
+    `Until: ${new Date(expiresAt).toISOString()}`,
+  ].join('\n');
 }

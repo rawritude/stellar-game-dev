@@ -9,6 +9,7 @@
     "preview": "vite preview --host 0.0.0.0 --port 5173"
   },
   "dependencies": {
+    "@creit.tech/stellar-wallets-kit": "2.8.0",
     "@hex-and-dagger/game-core": "workspace:*",
     "@hex-and-dagger/game-juice": "workspace:*",
     "@stellar/stellar-sdk": "^13.1.0",

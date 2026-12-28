@@ -1,136 +1,91 @@
 import React from 'react';
-import {
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
-} from '@hex-and-dagger/game-core';
-import { BookOpen, Castle, Compass, Crown, EyeOff, Loader2, ShieldCheck } from 'lucide-react';
+import { getPaceRules, pickNewcomerShard, type RealmSnapshot, type RealmSummary, type SeasonPace } from '@hex-and-dagger/game-core';
+import { Castle, Loader2, Wallet } from 'lucide-react';
 import { getKeepSprite } from '../lib/sprites';
 
+const PACES: Array<{ pace: SeasonPace; name: string; note: string }> = [
+  { pace: 'blitz', name: 'Quick match', note: 'About 10 minutes' },
+  { pace: 'campaign', name: 'Long season', note: 'Two weeks' },
+];
+
 interface OnboardingOverlayProps {
+  snapshot: RealmSnapshot;
+  realms: RealmSummary[];
+  onSwitchRealm: (realmId: number) => void;
   busy: boolean;
   proving?: boolean;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
-  suggestedCoord?: { q: number; r: number } | null;
   onDropKeep: () => void;
-  tutorialEnabled?: boolean;
-  onToggleTutorial?: () => void;
-  onOpenFieldGuide?: () => void;
+  /** Set when a connected wallet must approve this browser before its realm can be shown. */
+  signInAs?: string | null;
+  onSignIn: () => void;
 }
 
 export const OnboardingOverlay: React.FC<OnboardingOverlayProps> = ({
+  snapshot,
+  realms,
+  onSwitchRealm,
   busy,
   proving = false,
   leftCollapsed,
   rightCollapsed,
-  suggestedCoord = null,
   onDropKeep,
-  tutorialEnabled = true,
-  onToggleTutorial,
-  onOpenFieldGuide,
+  signInAs = null,
+  onSignIn,
 }) => {
+  const working = busy || proving;
+  const pace = snapshot.pace ?? 'blitz';
+  const shardFor = (p: SeasonPace) => pickNewcomerShard(realms, p);
+  const canChoose = !signInAs && PACES.every((p) => shardFor(p.pace));
+  const shieldMs = getPaceRules(pace).spawnShieldMs;
   return (
-    <div
+    <section
       className={`onboarding-dock ${leftCollapsed ? 'left-collapsed' : ''} ${rightCollapsed ? 'right-collapsed' : ''}`}
-      role="region"
-      aria-label="Enter the Frontier"
+      aria-label={signInAs ? 'Sign in' : 'Start playing'}
     >
       <div className="game-panel onboarding-card">
         <div className="onboarding-card-top">
-          <img
-            src={getKeepSprite(1)}
-            alt="Starter Critter Keep"
-            className="pixel-art float-bob onboarding-keep-sprite"
-          />
+          <img src={getKeepSprite(1)} alt="" className="pixel-art float-bob onboarding-keep-sprite" />
           <div className="onboarding-copy">
-            <h2 className="font-display onboarding-title">Enter the Frontier</h2>
+            <h2 className="font-display onboarding-title">{signInAs ? `Welcome back, ${signInAs}` : 'Claim your first hex'}</h2>
             <p className="onboarding-subtitle">
-              Drop your Keep to claim your clearing, scout the mist for Rifts, and race to the Crown!
+              {signInAs
+                ? 'Your wallet approves this browser once a day. Sign in to see your realm.'
+                : `Tap a “Settle?” hex, or let us pick. You’re safe for the first ${
+                    shieldMs >= 86_400_000 ? 'day' : `${Math.round(shieldMs / 1000)} seconds`
+                  }.`}
             </p>
           </div>
         </div>
-
-        <div className="onboarding-expect-list" aria-label="What to Expect">
-          <div className="onboarding-expect-item">
-            <span className="onboarding-expect-icon" style={{ background: 'rgba(45, 212, 191, 0.16)', borderColor: 'rgba(45, 212, 191, 0.45)' }}>
-              <ShieldCheck size={14} color="#5eead4" />
-            </span>
-            <p>
-              <b>Safe 90s Start &amp; Mist:</b> Protected in the Outer Rim — scan glowing mist edges to uncover hexes &amp; Rift Seismic Echoes.
-            </p>
-          </div>
-          <div className="onboarding-expect-item">
-            <span className="onboarding-expect-icon" style={{ background: 'rgba(192, 132, 252, 0.18)', borderColor: 'rgba(192, 132, 252, 0.48)' }}>
-              <EyeOff size={14} color="#d8b4fe" />
-            </span>
-            <p>
-              <b>Cloaked ZK Armies:</b> Your browser proves your hidden defense (~1s) so rivals can&apos;t see your traps or march target.
-            </p>
-          </div>
-          <div className="onboarding-expect-item">
-            <span className="onboarding-expect-icon" style={{ background: 'rgba(250, 204, 21, 0.16)', borderColor: 'rgba(250, 204, 21, 0.45)' }}>
-              <Crown size={14} color="#fde047" />
-            </span>
-            <p>
-              <b>Race for the Crown:</b> Claim linked hexes &amp; Rift Dungeons ({CROWN_ESSENCE_TARGET}E or {CROWN_DEEDS_TARGET} Deeds + {CROWN_DEEDS_ESSENCE_TARGET}E wins!).
-            </p>
-          </div>
-        </div>
-
+        {canChoose && (
+          <fieldset className="pace-choice" disabled={working}>
+            <legend className="sr-only">How long do you want to play?</legend>
+            {PACES.map((p) => (
+              <label key={p.pace} className="pace-option">
+                <input
+                  type="radio"
+                  name="pace"
+                  className="sr-only"
+                  checked={pace === p.pace}
+                  onChange={() => onSwitchRealm(shardFor(p.pace)!.realmId)}
+                />
+                <span className="font-display">{p.name}</span>
+                <small>{p.note}</small>
+              </label>
+            ))}
+          </fieldset>
+        )}
         <button
           type="button"
-          className="btn-chunky btn-mint onboarding-cta"
-          disabled={busy}
-          onClick={onDropKeep}
+          className={`btn-chunky ${signInAs ? 'btn-gold' : 'btn-mint'} onboarding-cta`}
+          disabled={working}
+          onClick={signInAs ? onSignIn : onDropKeep}
         >
-          {busy || proving ? (
-            <Loader2 size={17} className="spin-slow" />
-          ) : (
-            <Castle size={17} />
-          )}
-          <span>
-            {proving
-              ? 'Planting & Cloaking Keep...'
-              : suggestedCoord
-                ? `Drop Your Critter Keep (${suggestedCoord.q}, ${suggestedCoord.r})`
-                : 'Drop Your Critter Keep'}
-          </span>
+          {working ? <Loader2 size={17} className="spin-slow" /> : signInAs ? <Wallet size={17} /> : <Castle size={17} />}
+          <span>{signInAs ? 'Sign in with your wallet' : proving ? 'Building your keep…' : 'Drop Your Critter Keep'}</span>
         </button>
-
-        <div className="onboarding-helper">
-          <Compass size={12} color="#99f6e4" />
-          <span>Or click any lit clearing hex to choose your landing spot</span>
-        </div>
-
-        {(onToggleTutorial || onOpenFieldGuide) && (
-          <div className="onboarding-footer-row">
-            {onToggleTutorial ? (
-              <button
-                type="button"
-                className={`onboarding-toggle-btn ${tutorialEnabled ? 'is-on' : 'is-off'}`}
-                onClick={onToggleTutorial}
-                aria-pressed={tutorialEnabled}
-              >
-                <span className="onboarding-toggle-dot" aria-hidden="true" />
-                <span>Guided Tutorial: {tutorialEnabled ? 'ON' : 'OFF'}</span>
-              </button>
-            ) : (
-              <span />
-            )}
-            {onOpenFieldGuide && (
-              <button
-                type="button"
-                className="onboarding-guide-link"
-                onClick={onOpenFieldGuide}
-              >
-                <BookOpen size={12} />
-                <span>Full Field Guide</span>
-              </button>
-            )}
-          </div>
-        )}
       </div>
-    </div>
+    </section>
   );
 };

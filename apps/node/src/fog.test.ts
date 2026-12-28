@@ -18,6 +18,7 @@ import {
   type TileState,
 } from '@hex-and-dagger/game-core';
 import { WorldEngine } from './engine.js';
+import { isObserverKey, issueViewToken, verifyViewToken } from './auth.js';
 import { filterEventsForViewer, projectSnapshotForViewer } from './fog.js';
 import {
   getRealmsIndexPath,
@@ -805,6 +806,61 @@ async function main(): Promise<void> {
       eveView.recentEvents.some((e) => e.id === 101 && e.type === 'location_exposed'),
       'location_exposed Chronicle event must be globally visible',
     );
+  });
+
+  await runTest('A viewer who has not signed in gets one empty clearing, never the map', () => {
+    const snap = makeBaseSnapshot(16);
+    // Every hex but a few belongs to someone, so any clearing overlaps rival land
+    snap.tiles = snap.tiles.map((t) => (t.q % 4 === 0 ? { ...t, owner: RIVAL, reserveUnits: 9 } : t));
+    snap.lords[RIVAL] = makeLord(RIVAL, { callsign: 'Rival', gold: 321 });
+    snap.recentProofs = [
+      { id: 'p1', circuit: 'stealth_march', prover: RIVAL, publicSignals: ['1', '5', '4', '8'], verified: true, timestamp: 1, proof: {} },
+    ];
+    snap.recentEvents = [
+      { id: 1, type: 'stronghold_claimed', timestamp: 1, summary: 'Rival settled (4,8)', payload: { address: RIVAL, q: 4, r: 8 } },
+    ];
+    for (const viewer of [null, undefined, '', EVE]) {
+      const view = projectSnapshotForViewer(snap, viewer, new Map());
+      const lit = view.tiles.filter((t) => t.visibility !== 'unexplored');
+      assert.equal(view.fogMode, true);
+      assert.ok(lit.length > 0 && lit.length <= 19, `${lit.length} hexes visible`);
+      assert.equal(view.tiles.some((t) => t.owner), false, 'A clearing must not show rival land');
+      assert.equal(view.lords[RIVAL]?.gold, 0);
+      assert.equal(view.lords[RIVAL]?.deeds, 64, 'Deeds count towards the Crown, so the ranking shows them all');
+      assert.deepEqual(view.recentEvents, []);
+      assert.deepEqual([view.recentProofs[0]!.publicSignals, view.recentProofs[0]!.proof], [[], undefined]);
+    }
+    assert.deepEqual(projectSnapshotForViewer(snap, RIVAL, new Map()).recentProofs[0]!.publicSignals, ['1', '5', '4', '8']);
+
+    // An exposed hex somewhere else must not cost a newcomer their clearing
+    snap.exposedHexes = [
+      { q: 0, r: 0, exposedBy: RIVAL, exposedByCallsign: 'Rival', exposedAt: snap.serverTime, expiresAt: snap.serverTime + 60_000 },
+    ];
+    assert.ok(projectSnapshotForViewer(snap, EVE, new Map(), { sparse: true }).tiles.length > 1);
+  });
+
+  await runTest('View tokens cannot be forged, moved to another lord or used after a day', () => {
+    const lord = 'GB46OU6TMJFHW6XCTEALXTWI274IO3ASXDUR3C5DXLAE5Q5I7DTBGS3K';
+    const other = 'GA7QC6CLWMR453G4VKCEZTMU544CM6EBETQY7HKSCQVYYVRLRA4TTV3J';
+    const now = Date.now();
+    const { token, expiresAt } = issueViewToken(lord, now);
+    assert.equal(verifyViewToken(token, now), lord);
+    assert.equal(verifyViewToken(token, expiresAt), null, 'expired');
+    assert.equal(verifyViewToken(token.replace(lord, other), now), null, 'moved to another lord');
+    assert.equal(verifyViewToken(token.replace(String(expiresAt), String(expiresAt + 1)), now), null, 'extended');
+    for (const bad of [undefined, null, '', lord, `${lord}.${expiresAt}.`, `${token}.x`, {}]) {
+      assert.equal(verifyViewToken(bad, now), null);
+    }
+
+    const saved = process.env.HEX_OBSERVER_KEY;
+    delete process.env.HEX_OBSERVER_KEY;
+    assert.equal(isObserverKey(''), false, 'no key configured');
+    process.env.HEX_OBSERVER_KEY = 'short';
+    assert.equal(isObserverKey('short'), false, 'short keys are refused');
+    process.env.HEX_OBSERVER_KEY = 'a-long-enough-key';
+    assert.deepEqual([isObserverKey('a-long-enough-key'), isObserverKey('a-long-enough-kez')], [true, false]);
+    if (saved === undefined) delete process.env.HEX_OBSERVER_KEY;
+    else process.env.HEX_OBSERVER_KEY = saved;
   });
 
   await runTest('Wave 22 Cartographer Map Chart HMAC export/import roundtrip & tamper rejection', () => {

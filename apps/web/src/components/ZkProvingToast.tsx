@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, ShieldCheck, Sparkles } from 'lucide-react';
+import { ExternalLink, ShieldCheck, Sparkles, X } from 'lucide-react';
 
 export interface ToastItem {
   id: number;
@@ -16,6 +16,7 @@ interface ZkProvingToastProps {
   toasts: ToastItem[];
   leftCollapsed?: boolean;
   hasBattleReport?: boolean;
+  onDismiss: (id: number) => void;
 }
 
 export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
@@ -23,6 +24,7 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
   toasts,
   leftCollapsed = false,
   hasBattleReport = false,
+  onDismiss,
 }) => {
   return (
     <>
@@ -48,7 +50,7 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
                   background: '#581c87',
                   color: '#e9d5ff',
                   borderColor: '#a855f7',
-                  fontSize: 9.5,
+                  fontSize: 11.5,
                   padding: '1px 6px',
                   fontWeight: 700,
                 }}
@@ -63,12 +65,15 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
         </div>
       )}
 
-      {toasts.length > 0 && (
-        <div
-          className={`toast-stack ${leftCollapsed ? 'left-collapsed' : ''} ${hasBattleReport ? 'has-battle-report' : ''}`}
-        >
+      {/* Always mounted: a live region only announces messages added after it exists */}
+      <div
+        className={`toast-stack ${leftCollapsed ? 'left-collapsed' : ''} ${hasBattleReport ? 'has-battle-report' : ''}`}
+        role="region"
+        aria-label="Notifications"
+        aria-live="polite"
+      >
           {toasts.map((t) => (
-            <div key={t.id} className={`toast-item toast-${t.kind}`}>
+            <div key={t.id} data-toast={t.id} className={`toast-item toast-${t.kind}`}>
               <div style={{ display: 'flex', alignItems: 'flex-start', gap: 7 }}>
                 <ShieldCheck
                   size={15}
@@ -89,11 +94,13 @@ export const ZkProvingToast: React.FC<ZkProvingToastProps> = ({
                     </a>
                   )}
                 </div>
+                <button type="button" className="toast-close" aria-label="Close message" onClick={() => onDismiss(t.id)}>
+                  <X size={14} />
+                </button>
               </div>
             </div>
           ))}
-        </div>
-      )}
+      </div>
     </>
   );
 };

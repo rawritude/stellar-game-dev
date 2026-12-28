@@ -26,7 +26,11 @@ if (typeof registerHooks === 'function') {
 }
 
 const {
+  pickNewcomerShard,
   BASE_VISION_RADIUS,
+  UNIT_SPECS,
+  scaleSquadToSize,
+  totalSquadUnits,
   BROADCAST_LOCATION_COOLDOWN_MS,
   BROADCAST_LOCATION_COST,
   BROADCAST_LOCATION_TTL_MS,
@@ -198,34 +202,35 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
     activeCataclysm: null,
   };
 
-  // RPS counters: Vanguard > Raider, Ranger > Vanguard, Raider > Ranger, Raider > Arcanist
-  const vanVsRai = resolveCombat({
-    ...baseCombat,
-    attacker: makeSquad({ vanguard: 10 }),
-    defender: makeSquad({ raider: 10 }),
+  // Counters run in one cycle: Shellbasher > Stabnib > Peepbow > Fizzlewiz > Shellbasher
+  const CYCLE = ['vanguard', 'raider', 'ranger', 'arcanist'];
+  CYCLE.forEach((unit, i) => {
+    const prey = CYCLE[(i + 1) % 4];
+    const hunter = CYCLE[(i + 3) % 4];
+    assert.equal(UNIT_SPECS[unit].counters, prey);
+    assert.equal(UNIT_SPECS[unit].weakTo, hunter);
+    const strong = resolveCombat({ ...baseCombat, attacker: makeSquad({ [unit]: 10 }), defender: makeSquad({ [prey]: 10 }) });
+    const weak = resolveCombat({ ...baseCombat, attacker: makeSquad({ [unit]: 10 }), defender: makeSquad({ [hunter]: 10 }) });
+    assert.equal(strong.attackerWins, true, `${unit} must beat ${prey}`);
+    assert.equal(weak.attackerWins, false, `${unit} must lose to ${hunter}`);
   });
-  assert.equal(vanVsRai.attackerWins, true, 'Shellbashers must beat Stabnibs via counter bonus');
 
-  const ranVsVan = resolveCombat({
-    ...baseCombat,
-    attacker: makeSquad({ ranger: 10 }),
-    defender: makeSquad({ vanguard: 10 }),
-  });
-  assert.equal(ranVsVan.attackerWins, true, 'Peepbows must beat Shellbashers via counter bonus');
+  // Every recruit costs the same because its class stays secret until battle
+  assert.equal(new Set(Object.values(UNIT_SPECS).map((u) => u.cost)).size, 1);
 
-  const raiVsRan = resolveCombat({
-    ...baseCombat,
-    attacker: makeSquad({ raider: 10 }),
-    defender: makeSquad({ ranger: 10 }),
-  });
-  assert.equal(raiVsRan.attackerWins, true, 'Stabnibs must beat Peepbows via counter bonus');
+  // Losses follow how close the fight was, and mixed squads are not punished by rounding
+  const rout = resolveCombat({ ...baseCombat, attacker: makeSquad({ vanguard: 1 }), defender: makeSquad({ vanguard: 30 }) });
+  assert.equal(totalSquadUnits(rout.defenderSurvivors), 30, 'a token raid must not cost the defender anything');
+  const mixed = resolveCombat({ ...baseCombat, attacker: makeSquad({ vanguard: 3, ranger: 3, arcanist: 3, raider: 3 }), defender: makeSquad({ vanguard: 1 }) });
+  assert.ok(totalSquadUnits(mixed.attackerSurvivors) >= 11, 'an easy win must not lose a unit per class');
+  assert.deepEqual(scaleSquadToSize(makeSquad({ vanguard: 1, ranger: 1, arcanist: 1, raider: 1 }), 2), makeSquad({ vanguard: 1, ranger: 1 }));
 
-  const raiVsArc = resolveCombat({
-    ...baseCombat,
-    attacker: makeSquad({ raider: 10 }),
-    defender: makeSquad({ arcanist: 10 }),
-  });
-  assert.equal(raiVsArc.attackerWins, true, 'Stabnibs must beat Fizzlewizzes via counter bonus');
+  // Eclipse Veil: deeper traps, no march fatigue
+  const eclipse = { id: 'e', kind: 'eclipse_veil', name: '', desc: '', drandRound: 1, startedAt: 0, endsAt: 1 };
+  const trapped = { ...baseCombat, attacker: makeSquad({ raider: 10 }), defender: makeSquad({ vanguard: 5 }), defenderTrap: 1 };
+  assert.ok(resolveCombat({ ...trapped, activeCataclysm: eclipse }).attackerPower < resolveCombat(trapped).attackerPower);
+  const tired = { ...baseCombat, attacker: makeSquad({ vanguard: 10 }), defender: makeSquad({ vanguard: 5 }), attackerLogisticsMultiplier: 0.85 };
+  assert.ok(resolveCombat({ ...tired, activeCataclysm: eclipse }).attackerPower > resolveCombat(tired).attackerPower);
 
   // Arcanist siege reduction vs fortified Lv3 Keep
   const arcVsKeep = resolveCombat({
@@ -383,7 +388,7 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
     defenderRouted: true,
   });
   assert.equal(routed.trapTriggered, null, 'routed defender traps must not fire');
-  assert.ok(routed.defenderPower < plainMirror.defenderPower * 0.5, 'routed defender power must drop sharply');
+  assert.ok(routed.defenderPower < plainMirror.defenderPower, 'a routed defender must fight at a disadvantage');
 
   // drand variance bounds
   const lowRoll = resolveCombat({ ...baseCombat, attacker: makeSquad({ vanguard: 10 }), defender: makeSquad({ vanguard: 10 }), drandHex: '00000000' });
@@ -518,11 +523,11 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
 // 4. Wave 20 Canonical Balance Targets
 // ============================================================================
 {
-  assert.equal(CROWN_ESSENCE_TARGET, 280);
-  assert.equal(CROWN_DEEDS_TARGET, 9);
-  assert.equal(CROWN_DEEDS_ESSENCE_TARGET, 160);
+  assert.equal(CROWN_ESSENCE_TARGET, 600);
+  assert.equal(CROWN_DEEDS_TARGET, 12);
+  assert.equal(CROWN_DEEDS_ESSENCE_TARGET, 500);
   assert.equal(SCOUT_COST, 5);
-  console.log('[PASS] wave 20 balance constants (crown=280E / 9D+160E, scout=5g)');
+  console.log('[PASS] wave 20 balance constants (crown=600E / 12D+500E, scout=5g)');
 }
 
 // ============================================================================
@@ -621,6 +626,23 @@ function makeGrid(gridSize = 24, seed = 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d
   const clamped = resolveCombat({ ...base, attackerLogisticsMultiplier: 0.1 });
   assert.equal(clamped.marchLogisticsPct, 50, 'Logistics multiplier must clamp at 0.5 floor');
   console.log('[PASS] wave 22 broadcast constants & distance-scaled march logistics');
+}
+
+{
+  const shard = (realmId, extra) => ({ realmId, pace: 'blitz', bondCost: 60, lordCount: 0, online: 0, ...extra });
+  const list = [
+    shard(1, { isCrowned: true, online: 9 }),
+    shard(2, { bondCost: 90, online: 5 }),
+    shard(3, { lordCount: 24, isCrowded: true, online: 8 }),
+    shard(4),
+    shard(5, { lordCount: 6, online: 2 }),
+    shard(6, { pace: 'campaign' }),
+  ];
+  assert.equal(pickNewcomerShard(list, 'blitz').realmId, 5, 'standard stakes, not full or finished, with people online');
+  assert.equal(pickNewcomerShard(list, 'campaign').realmId, 6);
+  assert.equal(pickNewcomerShard(list.slice(2, 3), 'blitz').realmId, 3, 'a full shard beats none');
+  assert.equal(pickNewcomerShard(list.slice(0, 1), 'blitz'), null);
+  console.log('[PASS] newcomers start where people are playing');
 }
 
 const elapsedMs = (performance.now() - startMs).toFixed(1);

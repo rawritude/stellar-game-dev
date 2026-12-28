@@ -20,6 +20,9 @@ export interface ProjectFogOptions {
 
 const ZERO_SQUAD: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
 
+/** Stands in for the address of a viewer who has not signed in. No lord can have it. */
+export const SPECTATOR = 'spectator';
+
 const GLOBAL_EVENT_TYPES = new Set([
   'crown_claimed',
   'shard_crowned',
@@ -214,7 +217,7 @@ export function getWarbandMemberSet(
   return members;
 }
 
-function redactRivalProfile(lord: LordProfile): LordProfile {
+export function redactRivalProfile(lord: LordProfile): LordProfile {
   return {
     ...lord,
     gold: 0,
@@ -227,21 +230,15 @@ function redactRivalProfile(lord: LordProfile): LordProfile {
 
 export function projectSnapshotForViewer(
   snapshot: RealmSnapshot,
-  viewerAddress: string | null | undefined,
+  viewer: string | null | undefined,
   exploredByLord: ReadonlySet<string> | ReadonlyMap<string, ReadonlySet<string>>,
   options?: ProjectFogOptions,
 ): RealmSnapshot {
   const now = snapshot.serverTime || Date.now();
   const activeExposedHexes = (snapshot.exposedHexes ?? []).filter((e) => e.expiresAt > now);
 
-  if (!viewerAddress) {
-    return {
-      ...snapshot,
-      beacons: [],
-      exposedHexes: activeExposedHexes,
-    };
-  }
-
+  // Someone who has not proved who they are sees what a newcomer would: one empty clearing.
+  const viewerAddress = viewer || SPECTATOR;
   const warbandMembers = getWarbandMemberSet(snapshot, viewerAddress);
   const viewerWarbandId = snapshot.lords[viewerAddress]?.warbandId ?? null;
 
@@ -267,6 +264,7 @@ export function projectSnapshotForViewer(
   }
 
   // Realm-wide exposed hexes are added to effectiveExplored for every viewer (secret garrison fields stay redacted).
+  const hasExplored = effectiveExplored.size > 0;
   for (const exp of activeExposedHexes) {
     effectiveExplored.add(coordKey(exp.q, exp.r));
   }
@@ -276,7 +274,7 @@ export function projectSnapshotForViewer(
   // Pre-spawn landing clearing: reveal a cozy radius-2 clearing around the viewer's
   // deterministic outer-rim spawn hex without leaking the rest of the map or mutating explored sets.
   const viewerOwnsTile = snapshot.tiles.some((tile) => tile.owner === viewerAddress);
-  if (!viewerOwnsTile && effectiveExplored.size === 0 && activeVision.size === 0) {
+  if (!viewerOwnsTile && !hasExplored && activeVision.size === 0) {
     const landing = pickBestSpawnHex(
       snapshot.tiles,
       snapshot.rifts,
@@ -285,7 +283,8 @@ export function projectSnapshotForViewer(
     );
     if (landing) {
       for (const tile of snapshot.tiles) {
-        if (hexDistance(tile.q, tile.r, landing.q, landing.r) <= BASE_VISION_RADIUS) {
+        // Anyone can make a new wallet for a fresh clearing, so it never shows another lord's hex
+        if (!tile.owner && hexDistance(tile.q, tile.r, landing.q, landing.r) <= BASE_VISION_RADIUS) {
           activeVision.add(coordKey(tile.q, tile.r));
         }
       }
@@ -402,6 +401,11 @@ export function projectSnapshotForViewer(
     (b) => b.author === viewerAddress || (viewerWarbandId !== null && b.warbandId === viewerWarbandId),
   );
 
+  // A march proof's public signals contain the hex it left from
+  const projectedProofs = snapshot.recentProofs.map((receipt) =>
+    warbandMembers.has(receipt.prover) ? receipt : { ...receipt, publicSignals: [], proof: undefined },
+  );
+
   const projectedEvents = filterEventsForViewer(
     snapshot.recentEvents,
     viewerAddress,
@@ -435,8 +439,10 @@ export function projectSnapshotForViewer(
     if (!profile) continue;
     const isSelfOrAlly = addr === viewerAddress || warbandMembers.has(addr);
     const isVisibleOrExploredOwner = knownOwners.has(addr);
-    projectedLords[addr] =
-      isSelfOrAlly || isVisibleOrExploredOwner ? profile : redactRivalProfile(profile);
+    projectedLords[addr] = {
+      ...(isSelfOrAlly || isVisibleOrExploredOwner ? profile : redactRivalProfile(profile)),
+      deeds: deedsByLord.get(addr) ?? 0,
+    };
   }
 
   return {
@@ -454,6 +460,7 @@ export function projectSnapshotForViewer(
     treaties: projectedTreaties,
     ...(snapshot.pinnedIntel !== undefined ? { pinnedIntel: projectedPinnedIntel } : {}),
     beacons: projectedBeacons,
+    recentProofs: projectedProofs,
     exposedHexes: activeExposedHexes,
     lords: projectedLords,
     recentEvents: projectedEvents,

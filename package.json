@@ -10,13 +10,19 @@
     "test:bridge": "pnpm --filter @hex-and-dagger/stellar-bridge test",
     "build:circuits": "pnpm --filter @hex-and-dagger/circuits build",
     "test:circuits": "pnpm --filter @hex-and-dagger/circuits test",
+    "vkeys": "node scripts/upload-vkeys.mjs",
     "build:contracts": "scripts/build-contracts.sh",
     "test:contracts": "cargo test --workspace",
-    "test:unit": "pnpm --filter @hex-and-dagger/game-core test && pnpm --filter @hex-and-dagger/node exec tsx src/fog.test.ts",
+    "test:unit": "pnpm --filter @hex-and-dagger/game-core test && pnpm --filter @hex-and-dagger/node exec tsx src/fog.test.ts && pnpm --filter @hex-and-dagger/node exec tsx src/auth.test.ts && pnpm test:mechanics",
+    "test:mechanics": "pnpm --filter @hex-and-dagger/node exec tsx src/mechanics.test.ts",
+    "sim:balance": "pnpm --filter @hex-and-dagger/node exec tsx src/testkit/sim.ts",
     "test:dark-forest": "pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-dark-forest.mjs",
     "test:testnet-onchain": "pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-testnet-onchain.mjs",
     "check": "node scripts/check.mjs",
     "playtest:agents": "pnpm --filter @hex-and-dagger/agent-sdk playtest"
+  },
+  "engines": {
+    "node": ">=22.15"
   },
   "packageManager": "pnpm@10.0.0"
 }

@@ -194,6 +194,20 @@ export function getViewportLayout(
   leftCollapsed: boolean,
   rightCollapsed: boolean,
 ): ViewportLayout {
+  // Phone: a two-row header and the map buttons on top, navigation or an open sheet below
+  // (sheet heights match responsive.css).
+  if (rectW <= 760) {
+    const topReserve = 146;
+    const bottomReserve = !rightCollapsed ? rectH * 0.56 + 46 : !leftCollapsed ? rectH * 0.62 : 128;
+    return {
+      leftReserve: 12,
+      rightReserve: 12,
+      topReserve,
+      bottomReserve,
+      centerScreenX: rectW / 2,
+      centerScreenY: topReserve + Math.max(100, rectH - topReserve - bottomReserve) / 2,
+    };
+  }
   const leftReserve = leftCollapsed
     ? rectW >= 900
       ? 64

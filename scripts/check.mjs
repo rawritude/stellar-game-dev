@@ -7,7 +7,8 @@
  *   2. TypeScript typechecks (`node`, `agent-sdk`, `mcp-server`)
  *   3. Production `@hex-and-dagger/web` build (`tsc --noEmit && vite build`)
  *   4. Fast unit suites (`pnpm test:unit` + `pnpm test:juice`)
- *   5. Rust Soroban workspace tests (`cargo test --workspace --quiet`)
+ *   5. ZK keys and proofs (`pnpm test:circuits`)
+ *   6. Rust Soroban workspace tests (`cargo test --workspace --quiet`)
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -147,7 +148,11 @@ const STEPS = [
     run: () => runCommand('pnpm', ['test:juice']),
   },
   {
-    name: '5. Soroban tests (cargo test --workspace --quiet)',
+    name: '5. ZK keys and proofs (pnpm test:circuits)',
+    run: () => runCommand('pnpm', ['test:circuits']),
+  },
+  {
+    name: '6. Soroban tests (cargo test --workspace --quiet)',
     run: () => runCommand('cargo', ['test', '--workspace', '--quiet']),
   },
 ];

@@ -1,17 +1,23 @@
 import React from 'react';
 import {
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
+  RECRUIT_COST,
+  ROUTED_DEFENSE_MULT,
+  UNSEALED_DEFENSE_MULT,
+  formatDuration,
+  getPaceRules,
+  harvestStorageMs,
+  type RealmSnapshot,
   TRAP_SPECS,
   UNIT_SPECS,
   type TrapType,
   type UnitKey,
 } from '@hex-and-dagger/game-core';
 import { BookOpen, Coins, Compass, Crown, Flag, Footprints, Keyboard, MapPin, Play, Radio, Share2, ShieldCheck, Sparkles, Swords, X } from 'lucide-react';
+import { crownGoal } from '../lib/season';
 import { FX_ZK_SHIELD, TRAP_ICONS, UNIT_PORTRAITS } from '../lib/sprites';
 
 interface FieldGuideModalProps {
+  snapshot: RealmSnapshot | null;
   onClose: () => void;
   onStartTutorial?: () => void;
 }
@@ -34,7 +40,9 @@ const STACK = [
   { badge: 'CAP-74/75', color: '#e9d5ff', bg: '#6b21a8', desc: 'Protocol 25 BN254 Groth16 + Poseidon ZK fog-of-war' },
 ];
 
-export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onStartTutorial }) => {
+export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ snapshot, onClose, onStartTutorial }) => {
+  const rules = getPaceRules(snapshot?.pace);
+  const goal = crownGoal(snapshot);
   return (
     <div
       className="modal-backdrop"
@@ -51,7 +59,7 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
               <h2 className="font-display" style={{ fontSize: 18, fontWeight: 700, color: '#fef08a', lineHeight: 1.1 }}>
                 Field Guide
               </h2>
-              <div style={{ fontSize: 11, color: '#b8b0d8' }}>
+              <div style={{ fontSize: 12, color: '#b8b0d8' }}>
                 How to win, RPS counters, secret traps, RTS controls &amp; Stellar stack
               </div>
             </div>
@@ -94,45 +102,47 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
             <div className="field-guide-section-title" style={{ color: '#fde047' }}>
               <Crown size={14} /> How to Win (Crown Victory)
             </div>
-            <div style={{ fontSize: 11.5, color: '#fef9c3', marginBottom: 7, lineHeight: 1.35 }}>
+            <div style={{ fontSize: 12, color: '#fef9c3', marginBottom: 7, lineHeight: 1.35 }}>
               First Lord to hit{' '}
-              <b className="mono" style={{ color: '#fde047' }}>{CROWN_ESSENCE_TARGET}E</b>{' '}
+              <b className="mono" style={{ color: '#fde047' }}>{goal.essence.toLocaleString()} Essence</b>{' '}
               OR{' '}
               <b className="mono" style={{ color: '#5eead4' }}>
-                {CROWN_DEEDS_TARGET} Deeds + {CROWN_DEEDS_ESSENCE_TARGET}E
+                {goal.deeds} Deeds + {goal.deedsEssence.toLocaleString()} Essence
               </b>{' '}
-              claims the Shard Crown!
+              claims the Shard Crown.
+              {rules.seasonMs !== null &&
+                ` If nobody gets there in ${formatDuration(rules.seasonMs)}, the lord with the most Essence wins.`}
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 6 }}>
               <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#fde047' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, color: '#fde047' }}>
                   <Coins size={12} color="#fbbf24" /> Gold (G)
                 </div>
-                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
                   Recruit squads, upgrade Keeps &amp; Vaults, arm traps, and send Scouts.
                 </div>
               </div>
               <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#f9a8d4' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, color: '#f9a8d4' }}>
                   <Sparkles size={12} color="#f472b6" /> Essence (E)
                 </div>
-                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
                   Your victory points — earned from Deeds, Keep/Vault Lv.2+, Rift raids &amp; PvP siphons.
                 </div>
               </div>
               <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#5eead4' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, color: '#5eead4' }}>
                   <MapPin size={12} color="#2dd4bf" /> Deeds (Territory)
                 </div>
-                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
                   Claimed hexes earn Gold &amp; Essence, unlock adjacent Links, and speed up Crown Victory.
                 </div>
               </div>
               <div className="field-guide-trap-card" style={{ padding: '6px 8px' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 700, color: '#f472b6' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 700, color: '#f472b6' }}>
                   <Crown size={12} color="#f472b6" /> Rift Dungeons
                 </div>
-                <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
+                <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.3, marginTop: 2 }}>
                   Follow Seismic Echoes in the mist to capture &amp; delve Rifts for huge Essence bursts + Relics!
                 </div>
               </div>
@@ -145,7 +155,7 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
                 marginTop: 7,
                 paddingTop: 6,
                 borderTop: '1px solid rgba(253, 224, 71, 0.22)',
-                fontSize: 10.5,
+                fontSize: 11.5,
                 color: '#e2e8f0',
                 lineHeight: 1.35,
               }}
@@ -155,8 +165,8 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
                 <span>
                   <b style={{ color: '#e9d5ff' }}>Space Zones:</b>{' '}
                   <span style={{ color: '#6ee7b7' }}>Outer Rim</span> →{' '}
-                  <span style={{ color: '#7dd3fc' }}>Borderlands +15%g</span> →{' '}
-                  <span style={{ color: '#d8b4fe' }}>Abyssal Core +30%g +2E/m</span>
+                  <span style={{ color: '#7dd3fc' }}>Borderlands +15% Gold</span> →{' '}
+                  <span style={{ color: '#d8b4fe' }}>Abyssal Core +30% Gold, extra Essence</span>
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -201,6 +211,13 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
             <div className="field-guide-section-title" style={{ color: '#fdba74' }}>
               <Swords size={14} /> 4 Monsters &amp; RPS Counters
             </div>
+            <div style={{ fontSize: 12, color: '#cbd5e1', marginBottom: 7, lineHeight: 1.35 }}>
+              Every recruit costs {RECRUIT_COST}g and joins a shared reserve. You pick classes in secret when you seal or
+              march. Seal before a siege lands: an unsealed hex fights at {Math.round(UNSEALED_DEFENSE_MULT * 100)}%, a
+              missed reveal at {Math.round(ROUTED_DEFENSE_MULT * 100)}%. Hexes store {formatDuration(harvestStorageMs(1, rules))}
+              of income at Vault Lv.1, so harvest regularly. A siege gives you {formatDuration(rules.siegeWindowMs)} to
+              answer.
+            </div>
             <div className="field-guide-unit-grid">
               {UNIT_ORDER.map((key) => {
                 const spec = UNIT_SPECS[key];
@@ -219,12 +236,12 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
                         <span className="font-display" style={{ fontSize: 13, fontWeight: 700, color: spec.color }}>
                           {spec.name}
                         </span>
-                        <span className="mono" style={{ fontSize: 10, color: '#fde047' }}>
-                          {spec.power}P · {spec.cost}g
+                        <span className="mono" style={{ fontSize: 11.5, color: '#fde047' }}>
+                          ATK {spec.power} · DEF {spec.defense}
                         </span>
                       </div>
-                      <div style={{ fontSize: 10.5, color: '#cbd5e1', marginTop: 1 }}>{spec.title}</div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4, fontSize: 9.5 }}>
+                      <div style={{ fontSize: 11.5, color: '#cbd5e1', marginTop: 1 }}>{spec.title}</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4, fontSize: 11.5 }}>
                         <span className="guide-chip win">Beats {beats}</span>
                         <span className="guide-chip lose">Weak to {weak}</span>
                       </div>
@@ -253,12 +270,12 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
                         <div className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#fbcfe8', lineHeight: 1.1 }}>
                           {trap.name}
                         </div>
-                        <div className="mono" style={{ fontSize: 9.5, color: '#fde047' }}>
+                        <div className="mono" style={{ fontSize: 11.5, color: '#fde047' }}>
                           {trap.cost}g
                         </div>
                       </div>
                     </div>
-                    <div style={{ fontSize: 10.5, color: '#cbd5e1', lineHeight: 1.35, marginTop: 4 }}>
+                    <div style={{ fontSize: 11.5, color: '#cbd5e1', lineHeight: 1.35, marginTop: 4 }}>
                       {trap.desc}
                     </div>
                   </div>
@@ -277,7 +294,7 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
                 {CONTROLS.map((c) => (
                   <div key={c.keys} className="field-guide-control-row">
                     <kbd className="guide-kbd mono">{c.keys}</kbd>
-                    <span style={{ fontSize: 11, color: '#e2e8f0', lineHeight: 1.3 }}>{c.desc}</span>
+                    <span style={{ fontSize: 12, color: '#e2e8f0', lineHeight: 1.3 }}>{c.desc}</span>
                   </div>
                 ))}
               </div>
@@ -295,7 +312,7 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
                       style={{
                         background: s.bg,
                         color: s.color,
-                        fontSize: 9.5,
+                        fontSize: 11.5,
                         padding: '1px 6px',
                         flexShrink: 0,
                         marginTop: 1,
@@ -303,7 +320,7 @@ export const FieldGuideModal: React.FC<FieldGuideModalProps> = ({ onClose, onSta
                     >
                       {s.badge}
                     </span>
-                    <span style={{ fontSize: 11, color: '#e2e8f0', lineHeight: 1.3 }}>{s.desc}</span>
+                    <span style={{ fontSize: 12, color: '#e2e8f0', lineHeight: 1.3 }}>{s.desc}</span>
                   </div>
                 ))}
               </div>

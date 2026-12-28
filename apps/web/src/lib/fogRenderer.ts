@@ -282,7 +282,7 @@ export function drawUnexploredHex(
     ctx.strokeStyle = '#5eead4';
     ctx.stroke();
     ctx.fillStyle = '#ccfbf1';
-    ctx.font = '700 8px Fredoka, sans-serif';
+    ctx.font = '700 9.5px Fredoka, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText('SCAN', cx, py + 9.4);
   } else if (isHovered) {

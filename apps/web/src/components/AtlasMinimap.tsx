@@ -393,9 +393,9 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
       ? Math.max(0, Math.min(100, Math.round((exploredCount / Math.max(1, gridSize * gridSize)) * 100)))
       : null;
   const mapLabel =
-    exploredPct !== null ? `${gridSize}×${gridSize} · ${exploredPct}%` : `${gridSize}×${gridSize} Map`;
+    exploredPct !== null ? `${exploredPct}% explored` : 'Map';
   const headerLabel =
-    exploredPct !== null ? `${gridSize}×${gridSize} · ${exploredPct}%` : `${gridSize}×${gridSize} Atlas`;
+    exploredPct !== null ? `${exploredPct}% explored` : 'Map';
   const riftLabel =
     activeRiftCount > 0
       ? `${activeRiftCount} ${activeRiftCount === 1 ? 'Rift' : 'Rifts'}`
@@ -412,10 +412,10 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
         border: '1px solid rgba(192, 132, 252, 0.45)',
         borderRadius: 999,
         padding: '0 6px',
-        fontSize: 10.5,
+        fontSize: 11.5,
       }}
     >
-      {hiddenRiftCount} Hidden
+      {hiddenRiftCount} hidden {hiddenRiftCount === 1 ? 'Rift' : 'Rifts'}
     </span>
   ) : null;
 
@@ -520,15 +520,8 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
         }}
       />
       {showChartRow && (
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 3,
-            width: '100%',
-            paddingTop: 1,
-          }}
-        >
+        <details className="fold minimap-share">
+          <summary>Share map</summary>
           <div style={{ display: 'flex', gap: 3, width: '100%', flexWrap: 'wrap' }}>
             {onExportMapChart && (
               <button
@@ -549,7 +542,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   background: 'rgba(56, 189, 248, 0.16)',
                   color: '#bae6fd',
                   fontFamily: 'var(--font-display)',
-                  fontSize: 8.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   lineHeight: 1.1,
                   whiteSpace: 'nowrap',
@@ -558,7 +551,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                 }}
               >
                 <Download size={9} strokeWidth={2.5} />
-                <span>{exportBusy ? 'Saving...' : 'Export Chart'}</span>
+                <span>{exportBusy ? 'Saving…' : 'Save chart'}</span>
               </button>
             )}
             {onImportMapChart && (
@@ -580,7 +573,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   background: importOpen ? 'rgba(168, 85, 247, 0.28)' : 'rgba(168, 85, 247, 0.16)',
                   color: '#e9d5ff',
                   fontFamily: 'var(--font-display)',
-                  fontSize: 8.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   lineHeight: 1.1,
                   whiteSpace: 'nowrap',
@@ -588,7 +581,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                 }}
               >
                 <Upload size={9} strokeWidth={2.5} />
-                <span>Import Chart</span>
+                <span>Load chart</span>
               </button>
             )}
           </div>
@@ -616,7 +609,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   border: '1px solid rgba(192, 132, 252, 0.5)',
                   background: 'rgba(9, 11, 29, 0.94)',
                   color: '#f1f5f9',
-                  fontSize: 9.5,
+                  fontSize: 11.5,
                   outline: 'none',
                 }}
               />
@@ -631,7 +624,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
                   background: importText.trim() ? '#9333ea' : 'rgba(75, 67, 118, 0.6)',
                   color: '#faf5ff',
                   fontFamily: 'var(--font-display)',
-                  fontSize: 8.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   cursor: importBusy || !importText.trim() ? 'not-allowed' : 'pointer',
                   opacity: importBusy || !importText.trim() ? 0.65 : 1,
@@ -642,7 +635,7 @@ export const AtlasMinimap: React.FC<AtlasMinimapProps> = ({
               </button>
             </div>
           )}
-        </div>
+        </details>
       )}
     </div>
   );

@@ -11,7 +11,7 @@
   --border-glow: rgba(167, 139, 250, 0.28);
   --text-main: #fff9f0;
   --text-muted: #b8b0d8;
-  --text-dim: #8279a8;
+  --text-dim: #a097c6;
 
   --gold: #fbbf24;
   --gold-dark: #b45309;
@@ -71,7 +71,6 @@ body,
 }
 
 .sidebar-scroll,
-.relic-vault-popover,
 .wallet-popover,
 .chronicle-list {
   scrollbar-width: thin;
@@ -83,6 +82,7 @@ body,
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: radial-gradient(circle at 50% 40%, #241e4d 0%, #141029 70%, #0d0a1c 100%);
 }

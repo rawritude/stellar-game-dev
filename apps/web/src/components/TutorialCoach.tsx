@@ -1,10 +1,5 @@
 import React from 'react';
 import {
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
-} from '@hex-and-dagger/game-core';
-import {
   ArrowRight,
   BookOpen,
   Castle,
@@ -35,7 +30,6 @@ export interface TutorialStepSpec {
   shortTitle: string;
   title: string;
   whatToDo: string;
-  whatToExpect: string;
   actionLabel: string;
 }
 
@@ -44,66 +38,49 @@ export const TUTORIAL_STEPS: TutorialStepSpec[] = [
     id: 'drop_keep',
     index: 1,
     shortTitle: 'Keep',
-    title: 'Drop Your Keep',
-    whatToDo:
-      'Click any lit Outer Rim clearing hex or press the button below to plant your starting Stronghold.',
-    whatToExpect:
-      'Your Keep opens with a 90s Spawn Veil against raids, and your browser runs a ~1s local ZK proof to cloak your starting garrison.',
-    actionLabel: 'Drop Your Keep',
+    title: 'Drop your keep',
+    whatToDo: 'Pick a lit clearing. This is your home, and it starts shielded.',
+    actionLabel: 'Drop my keep',
   },
   {
     id: 'scan_mist',
     index: 2,
     shortTitle: 'Scan',
-    title: 'Scan the Mist',
-    whatToDo:
-      'Click glowing fog-edge hexes or enable Auto-Scan to push outward and uncover fresh terrain and Rifts.',
-    whatToExpect:
-      'Scans consume regenerating Scan Energy. Watch for Rift Seismic Echoes pulsing through the mist to guide your expansion.',
-    actionLabel: 'Toggle Auto-Scan',
+    title: 'Scan the mist',
+    whatToDo: 'Click a glowing hex at the edge of the fog, or let Auto-Scan do it.',
+    actionLabel: 'Auto-Scan',
   },
   {
     id: 'capture_hex',
     index: 3,
     shortTitle: 'March',
-    title: 'Capture a Hex',
-    whatToDo:
-      'Aim a march from your Keep onto a nearby neutral clearing to claim your second Land Deed.',
-    whatToExpect:
-      'Preview live flight-arc & ETA before launching. Adjacent hexes form +10% Gold Domain Links, and neutral captures preserve your 90s Spawn Veil.',
-    actionLabel: 'Aim March from Keep',
+    title: 'Capture a hex',
+    whatToDo: 'March from your keep onto a neighboring hex to own it.',
+    actionLabel: 'Pick a target',
   },
   {
     id: 'recruit_build',
     index: 4,
     shortTitle: 'Build',
-    title: 'Recruit & Build',
-    whatToDo:
-      'Open Recruit & Build on your Keep, hire a monster squad, and upgrade your Keep or Vault when you have the Gold.',
-    whatToExpect:
-      'Monsters follow RPS counters (check Field Guide for matchups). Upgrading your Keep or Vault to Lv.2 unlocks +5E/m Essence income.',
-    actionLabel: 'Open Recruit & Build',
+    title: 'Recruit and build',
+    whatToDo: 'Hire critters, then upgrade your keep or vault for more income.',
+    actionLabel: 'Recruit',
   },
   {
     id: 'seal_trap',
     index: 5,
     shortTitle: 'Trap',
-    title: 'Seal a Secret Trap',
-    whatToDo:
-      'Open Secret Defense on your Keep, pick a hidden trap, and commit Hide + Trap to seal your garrison.',
-    whatToExpect:
-      'A local ZK proof hides both your trap and army count on-chain—forcing rivals to spend 5g on Scouts or march blindly into an ambush.',
-    actionLabel: 'Open Secret Defense',
+    title: 'Hide your defense',
+    whatToDo: 'Seal your critters with a trap. Attackers will not know what is waiting.',
+    actionLabel: 'Set a trap',
   },
   {
     id: 'hunt_rift',
     index: 6,
     shortTitle: 'Crown',
-    title: 'Hunt Rifts & Crown',
-    whatToDo:
-      'Chase Rift Seismic Echoes or push Auto-Scan into the Abyssal Core to delve Rifts and rally allies.',
-    whatToExpect: `Abyssal Core hexes yield +30%g +2E/m and Rift Delves burst Essence + Relics. First Lord to ${CROWN_ESSENCE_TARGET}E or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E claims the Crown!`,
-    actionLabel: 'Find Rift / Push Core',
+    title: 'Hunt a Rift',
+    whatToDo: 'Rifts pay the most essence, and essence wins the Crown.',
+    actionLabel: 'Find a Rift',
   },
 ];
 
@@ -188,7 +165,7 @@ export const TutorialCoach: React.FC<TutorialCoachProps> = ({
             </>
           )}
           <span className="font-display">
-            Guide · {completedCount}/{TUTORIAL_STEPS.length}
+            Guide · {allComplete ? 'done' : `step ${currentSpec.index} of ${TUTORIAL_STEPS.length}`}
           </span>
         </button>
       ) : allComplete ? (
@@ -227,7 +204,7 @@ export const TutorialCoach: React.FC<TutorialCoachProps> = ({
             <div>
               <h3 className="font-display tutorial-celebration-title">Frontier Ready!</h3>
               <p className="tutorial-celebration-copy">
-                You mastered mist scans, marches, upgrades, secret ZK traps, and Rift hunting. Go claim the Crown!
+                You know the basics. Now go take the Crown.
               </p>
             </div>
           </div>
@@ -258,7 +235,7 @@ export const TutorialCoach: React.FC<TutorialCoachProps> = ({
             <div className="tutorial-coach-kicker">
               <Compass size={13} color="#5eead4" />
               <span>
-                How to Play · Step {currentSpec.index}/{TUTORIAL_STEPS.length}
+                Step {currentSpec.index} of {TUTORIAL_STEPS.length}
               </span>
             </div>
             <div className="tutorial-coach-header-actions">
@@ -283,27 +260,6 @@ export const TutorialCoach: React.FC<TutorialCoachProps> = ({
             </div>
           </div>
 
-          <div className="tutorial-step-dots" role="tablist" aria-label="Tutorial steps">
-            {TUTORIAL_STEPS.map((step) => {
-              const isDone = completedSet.has(step.id);
-              const isActive = step.id === currentSpec.id;
-              return (
-                <button
-                  key={step.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  aria-label={`Step ${step.index}: ${step.title}${isDone ? ' (completed)' : ''}`}
-                  title={`${step.index}. ${step.title}`}
-                  className={`tutorial-step-dot ${isActive ? 'is-active' : ''} ${isDone ? 'is-done' : ''}`}
-                  onClick={() => onSelectStep(step.id)}
-                >
-                  {isDone ? <Check size={11} strokeWidth={3} /> : <span>{step.index}</span>}
-                </button>
-              );
-            })}
-          </div>
-
           <div className="tutorial-step-body">
             <div className="tutorial-step-heading">
               <span
@@ -323,13 +279,7 @@ export const TutorialCoach: React.FC<TutorialCoachProps> = ({
               )}
             </div>
 
-            <div className="tutorial-what-to-do">
-              <span className="tutorial-label-todo">What to do:</span> {currentSpec.whatToDo}
-            </div>
-
-            <div className="tutorial-expect-box">
-              <span className="tutorial-label-expect">What to expect:</span> {currentSpec.whatToExpect}
-            </div>
+            <div className="tutorial-what-to-do">{currentSpec.whatToDo}</div>
           </div>
 
           <div className="tutorial-coach-footer">

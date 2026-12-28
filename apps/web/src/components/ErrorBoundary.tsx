@@ -147,7 +147,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             className="game-card mono"
             style={{
               padding: '9px 11px',
-              fontSize: 11.5,
+              fontSize: 12,
               color: '#fda4af',
               background: 'rgba(15, 10, 32, 0.85)',
               borderColor: 'rgba(251, 113, 133, 0.35)',
@@ -161,7 +161,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
           </div>
 
           {this.state.componentStack && (
-            <details style={{ fontSize: 10.5, color: '#94a3b8' }}>
+            <details style={{ fontSize: 11.5, color: '#94a3b8' }}>
               <summary style={{ cursor: 'pointer', userSelect: 'none', color: '#c4b5fd', fontWeight: 600 }}>
                 Technical Stack Details
               </summary>
@@ -173,7 +173,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
                   borderRadius: 8,
                   background: 'rgba(10, 7, 24, 0.8)',
                   color: '#cbd5e1',
-                  fontSize: 9.5,
+                  fontSize: 11.5,
                   maxHeight: 130,
                   overflow: 'auto',
                   whiteSpace: 'pre-wrap',
@@ -193,7 +193,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               borderRadius: 8,
               background: 'rgba(13, 148, 136, 0.14)',
               border: '1px solid rgba(45, 212, 191, 0.35)',
-              fontSize: 11,
+              fontSize: 12,
               color: '#99f6e4',
             }}
           >

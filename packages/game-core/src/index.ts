@@ -19,8 +19,10 @@ export interface UnitSpec {
   tagline: string;
   cost: number;
   trainSeconds: number;
+  /** Combat power per unit when attacking, before matchups. */
   power: number;
-  speed: number; // hexes per minute baseline (scaled by realm speed)
+  /** Combat power per unit when defending, before matchups. */
+  defense: number;
   counters: UnitKey;
   weakTo: UnitKey;
   color: string;
@@ -28,18 +30,26 @@ export interface UnitSpec {
   avatar: string;
 }
 
+/**
+ * Recruits join their hex's shared reserve, and you secretly pick their class when you seal a
+ * garrison or launch a march. The class is hidden behind ZK, so it cannot be priced: every
+ * recruit costs and trains the same, and classes differ only by matchup and role.
+ */
+export const RECRUIT_COST = 14;
+export const RECRUIT_SECONDS = 9;
+
 export const UNIT_SPECS: Record<UnitKey, UnitSpec> = {
   vanguard: {
     key: 'vanguard',
     name: 'Shellbasher',
     title: 'Armored Tank',
-    tagline: 'Grumpy tortoise-goblin with an absurdly huge shield. Crushes Stabnibs & tanks traps.',
-    cost: 12,
-    trainSeconds: 8,
+    tagline: 'Grumpy tortoise-goblin with an absurdly huge shield. Crushes Stabnibs & shrugs off traps.',
+    cost: RECRUIT_COST,
+    trainSeconds: RECRUIT_SECONDS,
     power: 14,
-    speed: 1.0,
+    defense: 14,
     counters: 'raider',
-    weakTo: 'ranger',
+    weakTo: 'arcanist',
     color: '#2dd4bf',
     accent: '#0f766e',
     avatar: '/assets/unit-vanguard.jpg',
@@ -48,12 +58,12 @@ export const UNIT_SPECS: Record<UnitKey, UnitSpec> = {
     key: 'ranger',
     name: 'Peepbow',
     title: 'Sneaky Archer',
-    tagline: 'Wide-eyed leafy owl-gremlin lobbing glowing berry arrows. Melts Shellbashers & boosts recon.',
-    cost: 14,
-    trainSeconds: 9,
-    power: 13,
-    speed: 1.15,
-    counters: 'vanguard',
+    tagline: 'Wide-eyed leafy owl-gremlin lobbing glowing berry arrows. Pops Fizzlewizzes before they finish casting.',
+    cost: RECRUIT_COST,
+    trainSeconds: RECRUIT_SECONDS,
+    power: 14,
+    defense: 14,
+    counters: 'arcanist',
     weakTo: 'raider',
     color: '#84cc16',
     accent: '#3f6212',
@@ -63,13 +73,13 @@ export const UNIT_SPECS: Record<UnitKey, UnitSpec> = {
     key: 'arcanist',
     name: 'Fizzlewiz',
     title: 'Chaos Siege Mage',
-    tagline: 'Bubblegum puff-imp in an oversized hat. Blasts enemy Keeps & disarms traps.',
-    cost: 18,
-    trainSeconds: 12,
+    tagline: 'Bubblegum puff-imp in an oversized hat. Melts Shellbashers & blasts holes in enemy Keeps.',
+    cost: RECRUIT_COST,
+    trainSeconds: RECRUIT_SECONDS,
     power: 16,
-    speed: 0.9,
+    defense: 15,
     counters: 'vanguard',
-    weakTo: 'raider',
+    weakTo: 'ranger',
     color: '#c084fc',
     accent: '#7e22ce',
     avatar: '/assets/unit-arcanist.jpg',
@@ -78,11 +88,11 @@ export const UNIT_SPECS: Record<UnitKey, UnitSpec> = {
     key: 'raider',
     name: 'Stabnib',
     title: 'Turbo Assassin',
-    tagline: 'Cheeky fiery fox-goblin with twin sparkly daggers. Zooms fast & ambushes Peepbows/Fizzlewizzes.',
-    cost: 15,
-    trainSeconds: 7,
-    power: 15,
-    speed: 1.6,
+    tagline: 'Cheeky fiery fox-goblin with twin sparkly daggers. Hits hardest & ambushes Peepbows.',
+    cost: RECRUIT_COST,
+    trainSeconds: RECRUIT_SECONDS,
+    power: 16,
+    defense: 14,
     counters: 'ranger',
     weakTo: 'vanguard',
     color: '#fb923c',
@@ -95,9 +105,9 @@ export type TrapType = 0 | 1 | 2 | 3; // 0=None, 1=SpikePits, 2=ArcaneSnare, 3=D
 
 export const TRAP_SPECS: Record<TrapType, { id: TrapType; name: string; cost: number; desc: string }> = {
   0: { id: 0, name: 'No Trap', cost: 0, desc: 'No hidden trap armed.' },
-  1: { id: 1, name: 'Spiky Pit', cost: 25, desc: 'Shreds Stabnib raiders (-35% Raider power on impact).' },
-  2: { id: 2, name: 'Fizzle Snare', cost: 30, desc: 'Zaps Fizzlewiz mages (-35% Arcanist power on impact).' },
-  3: { id: 3, name: 'Goofy Decoy Banner', cost: 20, desc: 'Spoofs your ZK Threat Tier by +1 to bluff rivals!' },
+  1: { id: 1, name: 'Spiky Pit', cost: 25, desc: 'Shreds Stabnib raiders (-35% Raider power on impact). Paid only when it springs.' },
+  2: { id: 2, name: 'Fizzle Snare', cost: 30, desc: 'Zaps Fizzlewiz mages (-35% Arcanist power on impact). Paid only when it springs.' },
+  3: { id: 3, name: 'Goofy Decoy Banner', cost: 20, desc: 'Spoofs your ZK Threat Tier by +1 to bluff rivals! Paid when a siege calls the bluff.' },
 };
 
 export interface Squad {
@@ -145,12 +155,133 @@ export interface TileState {
 
 export type RiftTier = 1 | 2 | 3;
 
-export const CROWN_ESSENCE_TARGET = 280;
-export const CROWN_DEEDS_TARGET = 9;
-export const CROWN_DEEDS_ESSENCE_TARGET = 160;
+export const CROWN_ESSENCE_TARGET = 600;
+export const CROWN_DEEDS_TARGET = 12;
+export const CROWN_DEEDS_ESSENCE_TARGET = 500;
 export const SCOUT_COST = 5;
 export const SCOUT_DEFENDER_REWARD = 5;
 export const DEFENDER_REVEAL_WINDOW_MS = 14_000;
+/** A march nobody reveals turns around this long after it arrives. */
+export const MARCH_RECALL_MS = 60_000;
+/** Extra power against the class you counter, scaled by its share of the enemy squad. */
+export const COUNTER_BONUS = 0.3;
+/** Trap bite on the class it targets; Scout Intel halves it, an Eclipse Veil deepens it. */
+export const TRAP_REDUCTION = 0.35;
+export const TRAP_REDUCTION_ECLIPSE = 0.5;
+/** Defense when a sealed garrison is not revealed in time, and when it was never sealed. */
+export const ROUTED_DEFENSE_MULT = 0.7;
+export const UNSEALED_DEFENSE_MULT = 0.85;
+
+/** Vault Boss is the gamble, Side-Vault the safe bet. Rewards are per Rift tier. */
+export const DELVE = {
+  smashChance: 0.65,
+  smashChanceThin: 0.48,
+  /** Garrison per tier needed for the better smash odds. */
+  smashGarrisonPerTier: 4,
+  smashWin: { gold: 40, essence: 18 },
+  smashLoss: { gold: 5, essence: 3 },
+  smashRelicBonusBps: 350,
+  sneak: { gold: 12, essence: 8 },
+  sneakExtraMs: 20_000,
+} as const;
+
+/** Reward per tier for repelling a Rift Surge. */
+export const SURGE_REWARD = { gold: 15, essence: 3 } as const;
+
+/** Passive Essence per minute from any held hex, and from a Keep or Vault by level. */
+export const LAND_ESSENCE_PER_MIN = 0.4;
+export const STRUCTURE_ESSENCE_PER_MIN: readonly number[] = [0, 0, 5, 10];
+
+/**
+ * How fast a season runs. Every rule is written in "game time"; a pace says how much real time that
+ * takes. Blitz is 1:1. In a campaign one game second lasts 8 minutes, so a march takes about an hour,
+ * a Rift lasts a day, and two weeks hold 42 game minutes.
+ *
+ * Anything a person has to react to gets its own real-time window, because people sleep.
+ */
+export type SeasonPace = 'blitz' | 'campaign';
+
+export interface PaceRules {
+  id: SeasonPace;
+  label: string;
+  /** Real milliseconds per game millisecond. */
+  timeScale: number;
+  /** The season ends after this long even if nobody reached the Crown target. */
+  seasonMs: number | null;
+  siegeWindowMs: number;
+  scoutWindowMs: number;
+  /** An unrevealed march turns around this long after it arrives. */
+  recallMs: number;
+  spawnShieldMs: number;
+  scanRegenScale: number;
+  /** Real hours or minutes of income a hex can hold. */
+  storageMs: { base: number; perVault: number };
+  /** How long finished marches, scouts and pacts stay visible. */
+  historyMs: number;
+  crown: { essence: number; deeds: number; deedsEssence: number };
+}
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+export const PACE_RULES: Readonly<Record<SeasonPace, PaceRules>> = {
+  blitz: {
+    id: 'blitz',
+    label: 'Blitz',
+    timeScale: 1,
+    seasonMs: null,
+    siegeWindowMs: DEFENDER_REVEAL_WINDOW_MS,
+    scoutWindowMs: 25_000,
+    recallMs: MARCH_RECALL_MS,
+    spawnShieldMs: 90_000,
+    scanRegenScale: 1,
+    storageMs: { base: 10 * MINUTE, perVault: 2 * MINUTE },
+    historyMs: 5 * MINUTE,
+    crown: { essence: CROWN_ESSENCE_TARGET, deeds: CROWN_DEEDS_TARGET, deedsEssence: CROWN_DEEDS_ESSENCE_TARGET },
+  },
+  campaign: {
+    id: 'campaign',
+    label: 'Two-week season',
+    timeScale: 480,
+    seasonMs: 14 * DAY,
+    siegeWindowMs: 10 * HOUR,
+    scoutWindowMs: 10 * HOUR,
+    recallMs: DAY,
+    spawnShieldMs: DAY,
+    scanRegenScale: 120,
+    storageMs: { base: 20 * HOUR, perVault: 4 * HOUR },
+    historyMs: 2 * DAY,
+    crown: { essence: 5500, deeds: 18, deedsEssence: 5000 },
+  },
+};
+
+export function getPaceRules(pace?: SeasonPace | null): PaceRules {
+  return PACE_RULES[pace ?? 'blitz'] ?? PACE_RULES.blitz;
+}
+
+/** Hexes stop piling up Gold & Essence after this long, so harvesting is a rhythm, not an AFK win. */
+export function harvestStorageMs(vaultLevel: number, rules: PaceRules = PACE_RULES.blitz): number {
+  return rules.storageMs.base + rules.storageMs.perVault * Math.max(0, vaultLevel);
+}
+
+/** Per-minute game rates as players see them: per minute in Blitz, per hour in a campaign. */
+export function displayRate(perGameMinute: number, rules: PaceRules): { value: number; unit: 'min' | 'h' } {
+  if (rules.timeScale === 1) return { value: Math.round(perGameMinute * 10) / 10, unit: 'min' };
+  return { value: Math.round(((perGameMinute * 60) / rules.timeScale) * 10) / 10, unit: 'h' };
+}
+
+/** "45s", "3m 20s", "5h 12m", "2d 4h": the two units that matter. */
+export function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const pair = (a: number, au: string, b: number, bu: string) => (b > 0 ? `${a}${au} ${b}${bu}` : `${a}${au}`);
+  if (s < 3600) return pair(Math.floor(s / 60), 'm', s % 60, 's');
+  const m = Math.floor(s / 60);
+  if (m < 1440) return pair(Math.floor(m / 60), 'h', m % 60, 'm');
+  const h = Math.floor(m / 60);
+  return pair(Math.floor(h / 24), 'd', h % 24, 'h');
+}
 export const BROADCAST_LOCATION_COST = 15;
 export const BROADCAST_LOCATION_TTL_MS = 180_000;
 export const BROADCAST_LOCATION_COOLDOWN_MS = 60_000;
@@ -204,6 +335,10 @@ export interface RiftDungeon {
   delveChoice?: 'smash_boss' | 'sneak_vault' | null;
   delveOutcome?: string | null;
   relicBonusBps?: number;
+  /** sha256 of the secret mixed into this Rift's delve roll; revealed when it is delved. */
+  delveCommit?: string;
+  /** Essence has been accrued up to this moment. */
+  accruedAt?: number;
 }
 
 export interface StealthMarch {
@@ -223,6 +358,8 @@ export interface StealthMarch {
   revealedSquad?: Squad;
   zkProofVerified: boolean;
   outcomeSummary?: string;
+  /** sha256 of the secret mixed into this march's battle roll; revealed in the battle report. */
+  rollCommit?: string;
 }
 
 export type ScoutQueryType = 0 | 1 | 2 | 3 | 4; // 0..3 units, 4=trapArmed
@@ -337,6 +474,8 @@ export interface LordProfile {
   victories: number;
   riftsClaimed: number;
   joinedAt: number;
+  /** Hexes held. Public, because Deeds count towards the Crown. */
+  deeds?: number;
   upkeepPerMin?: number;
   grossYieldPerMin?: number;
   netIncomePerMin?: number;
@@ -406,6 +545,15 @@ export interface CrownWinner {
   warbandName?: string | null;
 }
 
+export interface InboxEntry {
+  id: number;
+  type: string;
+  timestamp: number;
+  summary: string;
+  q?: number;
+  r?: number;
+}
+
 export interface RealmSnapshot {
   realmId: number;
   name: string;
@@ -415,8 +563,20 @@ export interface RealmSnapshot {
   bondCost?: number;
   maxActiveRifts?: number;
   crownTargetEssence?: number;
+  crownDeedsTarget?: number;
+  crownDeedsEssenceTarget?: number;
   crownWinner?: CrownWinner | null;
+  /** Champions of earlier seasons on this shard, newest first. */
+  pastWinners?: Array<CrownWinner & { seasonNumber: number }>;
   seasonNumber?: number;
+  pace?: SeasonPace;
+  /** Gold multiplier of this shard (high-stakes shards pay more). */
+  yieldMultiplier?: number;
+  seasonStartedAt?: number;
+  /** When the season ends on points; null if only the Crown can end it. */
+  seasonEndsAt?: number | null;
+  /** What happened to the viewing lord recently, for catching up after time away. */
+  inbox?: InboxEntry[];
   fogMode?: boolean;
   sparseMode?: boolean;
   exploredCount?: number;
@@ -680,6 +840,10 @@ export interface BattleReport {
   defenderRouted: boolean;
   critMultiplierBps: number;
   drandRound: number;
+  /** Provably fair roll: sha256(rollSecret) was published at launch; roll = sha256(secret:drand:marchId). */
+  rollCommit?: string;
+  rollSecret?: string;
+  trapCostGold?: number;
   deedTransferred?: number | null;
   riftClaimed?: boolean;
   rewardGold?: number;
@@ -705,13 +869,80 @@ export interface CombatResult {
   marchLogisticsPct?: number;
 }
 
+/**
+ * Raw squad power against `enemy`, before forts, relics and variance. Accepts fractional
+ * counts so trap losses can be applied first.
+ * Matchups run in a cycle: Shellbasher > Stabnib > Peepbow > Fizzlewiz > Shellbasher.
+ */
+export function squadPower(
+  mine: Squad,
+  enemy: Squad,
+  side: 'attack' | 'defense',
+  raiderBoost = 1,
+): number {
+  const enemyTotal = Math.max(1, totalSquadUnits(enemy));
+  let power = 0;
+  for (const spec of Object.values(UNIT_SPECS)) {
+    const boost = spec.key === 'raider' ? raiderBoost : 1;
+    const matchup = 1 + COUNTER_BONUS * (enemy[spec.counters] / enemyTotal);
+    power += mine[spec.key] * (side === 'attack' ? spec.power : spec.defense) * boost * matchup;
+  }
+  return power;
+}
+
+/** Defense multiplier from Keep, biome, linked hexes and relics. Fizzlewizzes melt the Keep part. */
+export function fortificationMultiplier(params: {
+  keepLevel: number;
+  biome: Biome;
+  attackingArcanists: number;
+  domainLinks?: number;
+  relicBonusBps?: number;
+}): number {
+  const { keepLevel, biome, attackingArcanists, domainLinks = 0, relicBonusBps = 0 } = params;
+  const siege = Math.min(0.6, attackingArcanists * 0.04);
+  return (
+    1 +
+    Math.max(0, keepLevel) * 0.18 * (1 - siege) +
+    (biome === 'peaks' ? 0.2 : 0) +
+    Math.min(3, Math.max(0, domainLinks)) * 0.08 +
+    relicBonusBps / 10000
+  );
+}
+
+/** Shrinks a squad to `target` units, keeping its class mix (largest-remainder rounding). */
+export function scaleSquadToSize(squad: Squad, target: number): Squad {
+  const total = totalSquadUnits(squad);
+  const goal = Math.max(0, Math.floor(target));
+  if (total <= goal) return { ...squad };
+  const keys: UnitKey[] = ['vanguard', 'ranger', 'arcanist', 'raider'];
+  const exact = keys.map((key) => ({ key, value: (squad[key] * goal) / total }));
+  const out: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
+  let left = goal;
+  for (const { key, value } of exact) {
+    out[key] = Math.floor(value);
+    left -= out[key];
+  }
+  exact.sort((a, b) => (b.value % 1) - (a.value % 1) || squad[b.key] - squad[a.key]);
+  for (const { key } of exact) {
+    if (left <= 0) break;
+    if (out[key] < squad[key]) {
+      out[key] += 1;
+      left -= 1;
+    }
+  }
+  return out;
+}
+
 export function resolveCombat(params: {
   attacker: Squad;
   defender: Squad;
   defenderTrap: TrapType;
   defenderKeepLevel: number;
   defenderBiome: Biome;
+  /** Sealed garrison that was not revealed in time. */
   defenderRouted: boolean;
+  /** Garrison that was never sealed. */
+  defenderUnsealed?: boolean;
   drandHex: string;
   activeCataclysm: CataclysmEvent | null;
   attackerRelicBonusBps?: number;
@@ -728,6 +959,7 @@ export function resolveCombat(params: {
     defenderKeepLevel,
     defenderBiome,
     defenderRouted,
+    defenderUnsealed = false,
     drandHex,
     activeCataclysm,
     attackerRelicBonusBps = 0,
@@ -738,77 +970,45 @@ export function resolveCombat(params: {
     attackerLogisticsMultiplier = 1,
   } = params;
 
-  let trapTriggered: string | null = null;
-  let atkRaiderEff = attacker.raider;
-  let atkArcanistEff = attacker.arcanist;
-  const trapReduction = scoutedIntelAdvantage ? 0.175 : 0.35;
-
-  if (!defenderRouted && defenderTrap === 1 && attacker.raider > 0) {
-    trapTriggered = scoutedIntelAdvantage
-      ? 'Spiky Pit shredded Stabnibs (50% negated by Scout Intel)!'
-      : 'Spiky Pit shredded Stabnibs!';
-    atkRaiderEff = attacker.raider * (1 - trapReduction);
-  } else if (!defenderRouted && defenderTrap === 2 && attacker.arcanist > 0) {
-    trapTriggered = scoutedIntelAdvantage
-      ? 'Fizzle Snare zapped Fizzlewizzes (50% negated by Scout Intel)!'
-      : 'Fizzle Snare zapped Fizzlewizzes!';
-    atkArcanistEff = attacker.arcanist * (1 - trapReduction);
-  }
-
-  // Blood Moon cataclysm boosts Raiders
+  const eclipse = activeCataclysm?.kind === 'eclipse_veil';
   const raiderBoost = activeCataclysm?.kind === 'blood_moon' ? 1.2 : 1.0;
 
-  // Base power
-  let atkPow =
-    attacker.vanguard * UNIT_SPECS.vanguard.power +
-    attacker.ranger * UNIT_SPECS.ranger.power +
-    atkArcanistEff * UNIT_SPECS.arcanist.power +
-    atkRaiderEff * UNIT_SPECS.raider.power * raiderBoost;
+  // Traps bite before the clash, so they also weaken the class's matchup and siege bonuses.
+  let trapTriggered: string | null = null;
+  const effective: Squad = { ...attacker };
+  const trapBite = (eclipse ? TRAP_REDUCTION_ECLIPSE : TRAP_REDUCTION) * (scoutedIntelAdvantage ? 0.5 : 1);
+  const intelNote = scoutedIntelAdvantage ? ' (50% negated by Scout Intel)' : '';
+  if (!defenderRouted && defenderTrap === 1 && attacker.raider > 0) {
+    trapTriggered = `Spiky Pit shredded Stabnibs${intelNote}!`;
+    effective.raider = attacker.raider * (1 - trapBite);
+  } else if (!defenderRouted && defenderTrap === 2 && attacker.arcanist > 0) {
+    trapTriggered = `Fizzle Snare zapped Fizzlewizzes${intelNote}!`;
+    effective.arcanist = attacker.arcanist * (1 - trapBite);
+  }
 
-  let defPow =
-    defender.vanguard * UNIT_SPECS.vanguard.power +
-    defender.ranger * UNIT_SPECS.ranger.power +
-    defender.arcanist * UNIT_SPECS.arcanist.power +
-    defender.raider * UNIT_SPECS.raider.power * raiderBoost;
+  let atkPow = squadPower(effective, defender, 'attack', raiderBoost);
+  let defPow = squadPower(defender, attacker, 'defense', raiderBoost);
 
-  // Tactical RPS Counter bonuses (+25% against countered class!)
-  const defTotal = Math.max(1, totalSquadUnits(defender));
-  const atkTotal = Math.max(1, totalSquadUnits(attacker));
-
-  const atkCounterBonus =
-    (attacker.vanguard * (defender.raider / defTotal) +
-      attacker.ranger * (defender.vanguard / defTotal) +
-      atkRaiderEff * ((defender.ranger + defender.arcanist) / defTotal)) *
-    4.5;
-
-  const defCounterBonus =
-    (defender.vanguard * (attacker.raider / atkTotal) +
-      defender.ranger * (attacker.vanguard / atkTotal) +
-      defender.raider * ((attacker.ranger + attacker.arcanist) / atkTotal)) *
-    4.5;
-
-  atkPow += atkCounterBonus;
-  defPow += defCounterBonus;
-
-  // Fortification, Biome & Connected Domain bonuses (Arcanists melt forts!)
-  const arcanistSiegeReduction = Math.min(0.6, atkArcanistEff * 0.04);
-  const fortBonus = Math.max(0, defenderKeepLevel * 0.18 * (1 - arcanistSiegeReduction));
-  const biomeDefBonus = defenderBiome === 'peaks' ? 0.2 : 0;
-  const domainDefBonus = Math.min(3, Math.max(0, defenderDomainLinks)) * 0.08;
+  defPow *= fortificationMultiplier({
+    keepLevel: defenderKeepLevel,
+    biome: defenderBiome,
+    attackingArcanists: effective.arcanist,
+    domainLinks: defenderDomainLinks,
+    relicBonusBps: defenderRelicBonusBps,
+  });
   const warbandRallyBps = attackerWarbandRally ? 2000 : 0;
   const scoutIntelBps = scoutedIntelAdvantage ? 1000 : 0;
-
-  defPow *= 1 + fortBonus + biomeDefBonus + domainDefBonus + defenderRelicBonusBps / 10000;
   atkPow *= 1 + (attackerRelicBonusBps + warbandRallyBps + scoutIntelBps) / 10000;
 
-  // Distance-scaled March Logistics penalty (offset by origin Barracks)
-  const logisticsMult = Math.max(0.5, Math.min(1, attackerLogisticsMultiplier ?? 1));
+  // Long marches tire the attacker, unless an Eclipse Veil hides the road.
+  const logisticsMult = eclipse ? 1 : Math.max(0.5, Math.min(1, attackerLogisticsMultiplier ?? 1));
   const marchLogisticsPct = Math.round(logisticsMult * 100);
   atkPow *= logisticsMult;
 
-  // Offline / Failed-Reveal Anti-Griefing Penalty!
   if (defenderRouted) {
-    defPow *= 0.35;
+    defPow *= ROUTED_DEFENSE_MULT;
+  } else if (defenderUnsealed) {
+    defPow *= UNSEALED_DEFENSE_MULT;
   }
 
   // Verifiable drand variance (±12%)
@@ -817,26 +1017,23 @@ export function resolveCombat(params: {
   atkPow = Math.round(atkPow * (critMultiplierBps / 10000));
   defPow = Math.round(defPow);
 
+  // The loser is wiped out; the winner bleeds in proportion to how close the fight was.
+  // An even clash costs ~72% of the squad, a token raid costs nothing.
   const attackerWins = atkPow > defPow;
-  const ratio = attackerWins
-    ? Math.max(0.15, Math.min(0.9, 1 - defPow / Math.max(1, atkPow) * 0.72))
-    : Math.max(0.15, Math.min(0.9, 1 - atkPow / Math.max(1, defPow) * 0.72));
-
-  const scaleSquad = (s: Squad, keep: number): Squad => ({
-    vanguard: Math.floor(s.vanguard * keep),
-    ranger: Math.floor(s.ranger * keep),
-    arcanist: Math.floor(s.arcanist * keep),
-    raider: Math.floor(s.raider * keep),
-  });
-
+  const survivors = (squad: Squad, winPow: number, losePow: number): Squad => {
+    const closeness = Math.min(1, losePow / Math.max(1, winPow));
+    const total = totalSquadUnits(squad);
+    const kept = Math.round(total * (1 - 0.72 * closeness ** 1.5));
+    return scaleSquadToSize(squad, total > 0 ? Math.max(1, kept) : 0);
+  };
   const empty: Squad = { vanguard: 0, ranger: 0, arcanist: 0, raider: 0 };
 
   return {
     attackerWins,
     attackerPower: atkPow,
     defenderPower: defPow,
-    attackerSurvivors: attackerWins ? scaleSquad(attacker, ratio) : empty,
-    defenderSurvivors: attackerWins ? empty : scaleSquad(defender, ratio),
+    attackerSurvivors: attackerWins ? survivors(attacker, atkPow, defPow) : empty,
+    defenderSurvivors: attackerWins ? empty : survivors(defender, defPow, atkPow),
     trapTriggered,
     critMultiplierBps,
     ...(attackerWarbandRally ? { warbandRallyApplied: true } : {}),
@@ -905,4 +1102,5 @@ export const RELIC_CATALOG: Array<{
 ];
 
 export * from './fog.js';
+export * from './economy.js';
 export * from './protocol.js';

@@ -8,6 +8,25 @@
   }
 }
 
+@media (max-width: 1380px) {
+  .battle-report-card {
+    width: min(318px, calc(100vw - 384px));
+  }
+}
+
+/* Between the battle card and the minimap there is no free floor for toasts, so they drop from the top */
+@media (min-width: 761px) and (max-width: 1599px) {
+  .toast-stack,
+  .toast-stack.left-collapsed,
+  .toast-stack.has-battle-report {
+    top: 70px;
+    bottom: auto;
+  }
+  .app-shell:has(.center-top-dock) .toast-stack {
+    top: 132px;
+  }
+}
+
 @media (max-width: 1200px) {
   .hud-header,
   .header-hud {
@@ -62,9 +81,7 @@
   .battle-report-card {
     width: min(320px, calc(100vw - 340px));
   }
-  .quest-steps-row {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+
   .map-controls {
     left: 320px;
   }
@@ -102,19 +119,17 @@
   .shard-pill {
     height: 28px;
     padding: 0 7px;
-    font-size: 10.5px;
+    font-size: 11.5px;
     gap: 4px;
   }
-  .shard-size-tag {
-    display: none;
-  }
+
   .hud-pills {
     gap: 4px;
   }
   .stat-pill {
     height: 28px;
     padding: 0 7px;
-    font-size: 11px;
+    font-size: 12px;
     gap: 4px;
   }
   .stat-pill .label {
@@ -123,28 +138,19 @@
   .cataclysm-pill {
     max-width: 150px;
   }
-  .relics-pill-trigger {
-    height: 22px;
-    padding: 0 3px;
-    font-size: 11px;
-    gap: 3px;
-  }
+
   .treasury-pill {
     padding-right: 4px;
   }
   .collect-pill-btn {
     height: 20px;
     padding: 0 6px;
-    font-size: 9.5px;
+    font-size: 11.5px;
   }
   .hud-right-group {
     gap: 4px;
   }
-  .auto-reveal-pill {
-    height: 28px;
-    padding: 0 7px;
-    font-size: 10px;
-  }
+
   .mute-icon-btn {
     width: 28px;
     height: 28px;
@@ -156,7 +162,7 @@
     height: 28px;
     max-width: 120px;
     padding: 0 7px;
-    font-size: 10.5px;
+    font-size: 11.5px;
   }
   .wallet-pill.onchain-active {
     max-width: 170px;
@@ -190,8 +196,7 @@
   }
   .map-controls,
   .map-controls.left-collapsed {
-    left: 50%;
-    transform: translateX(-50%);
+    left: 12px;
     bottom: 12px;
   }
   .minimap-dock,
@@ -202,5 +207,248 @@
   .minimap-canvas {
     width: 118px;
     height: 118px;
+  }
+}
+
+/* ============================================================================
+   Phone: two-row header, bottom navigation, panels as bottom sheets.
+   One sheet is open at a time (see isPhone in App.tsx), so the map stays usable.
+   ============================================================================ */
+@media (max-width: 760px) {
+  :root {
+    --nav-h: calc(58px + env(safe-area-inset-bottom, 0px));
+    --header-h: calc(92px + env(safe-area-inset-top, 0px));
+  }
+
+  .hud-header,
+  .header-hud {
+    height: var(--header-h);
+    padding: env(safe-area-inset-top, 0px) 10px 0;
+    flex-wrap: wrap;
+    align-content: center;
+    gap: 6px 8px;
+    border-radius: 0 0 14px 14px;
+  }
+  .brand-title {
+    display: none;
+  }
+  .hud-pills {
+    order: 3;
+    flex: 1 0 100%;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .stat-pill,
+  .shard-pill,
+  .wallet-pill {
+    height: 36px;
+    font-size: 13px;
+  }
+  .mute-icon-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .cataclysm-pill img,
+  .stat-pill .label,
+  .wallet-name {
+    display: none;
+  }
+  .collect-pill-btn {
+    height: 28px;
+    font-size: 12px;
+  }
+  .hud-header .btn-chunky {
+    min-height: 36px;
+    height: 36px;
+  }
+  .map-controls > * {
+    flex-shrink: 0;
+  }
+  .map-controls .btn-sm {
+    padding-inline: 7px !important;
+    font-size: 12px !important;
+  }
+  .map-controls .btn-sm svg {
+    display: none;
+  }
+
+  /* Popovers span the screen instead of hanging off their pill */
+  .hud-popover {
+    position: fixed;
+    top: calc(var(--header-h) + 6px);
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: calc(100dvh - var(--header-h) - var(--nav-h) - 16px);
+  }
+
+  /* Bottom navigation */
+  .left-dock.collapsed.left-icon-rail {
+    top: auto;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: none;
+    height: var(--nav-h);
+    padding: 4px 8px env(safe-area-inset-bottom, 0px);
+    flex-direction: row;
+    justify-content: space-around;
+    border-radius: 16px 16px 0 0;
+    z-index: 30;
+  }
+  .rail-icon-btn {
+    flex: 1;
+    max-width: 76px;
+    height: 48px;
+  }
+
+  /* Sheets */
+  .left-dock:not(.collapsed),
+  .right-drawer:not(.collapsed) {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: none;
+    height: auto;
+    max-height: 62dvh;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    border-radius: 18px 18px 0 0;
+    z-index: 34;
+    animation: sheetIn 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .left-dock:not(.collapsed) {
+    height: 62dvh;
+  }
+  /* The navigation stays reachable under an open hex sheet */
+  .right-drawer:not(.collapsed) {
+    bottom: calc(var(--nav-h) - 12px);
+    max-height: 56dvh;
+    padding-bottom: 12px;
+    z-index: 29;
+  }
+  .right-drawer:not(.collapsed) > div:first-child button svg,
+  .left-dock:not(.collapsed) > div:first-child > button svg {
+    rotate: 90deg;
+  }
+  .left-dock:not(.collapsed) > div:first-child > button svg {
+    rotate: -90deg;
+  }
+  .right-drawer.collapsed {
+    top: auto;
+    right: 10px;
+    bottom: calc(var(--nav-h) + 10px);
+  }
+
+  .map-controls,
+  .map-controls.left-collapsed {
+    top: calc(var(--header-h) + 8px);
+    bottom: auto;
+    left: 10px;
+    transform: none;
+    max-width: calc(100vw - 20px);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .status-strip {
+    left: 10px !important;
+    bottom: calc(var(--nav-h) + 10px) !important;
+    max-width: calc(100vw - 110px);
+  }
+  .minimap-dock,
+  .minimap-pill {
+    display: none;
+  }
+  /* What is left of the map above an open sheet belongs to the hexes */
+  .app-shell:has(.right-drawer:not(.collapsed), .left-dock:not(.collapsed), .onboarding-dock) :is(.map-controls, .home-pill) {
+    visibility: hidden;
+  }
+  .center-top-dock,
+  .center-top-dock.left-collapsed,
+  .center-top-dock.right-collapsed {
+    top: calc(var(--header-h) + 80px);
+    left: 10px;
+    right: 10px;
+  }
+
+  .onboarding-dock,
+  .onboarding-dock.left-collapsed,
+  .onboarding-dock.right-collapsed {
+    left: 10px;
+    right: 10px;
+    bottom: calc(var(--nav-h) + 10px);
+  }
+  .onboarding-card {
+    width: 100%;
+  }
+
+  .tutorial-coach-dock,
+  .tutorial-coach-dock.left-collapsed,
+  .tutorial-coach-dock.has-top-banner {
+    top: auto;
+    left: 10px;
+    right: 10px;
+    bottom: calc(var(--nav-h) + 68px);
+    width: auto;
+    max-width: none;
+  }
+  .targeting-legend {
+    display: none;
+  }
+
+  .battle-report-dock,
+  .battle-report-dock.left-collapsed {
+    left: 10px;
+    right: 10px;
+    bottom: calc(var(--nav-h) + 10px);
+    z-index: 36;
+  }
+  .battle-report-card {
+    width: 100%;
+  }
+  .toast-stack,
+  .toast-stack.left-collapsed,
+  .toast-stack.has-battle-report {
+    top: calc(var(--header-h) + 78px);
+    bottom: auto;
+    left: 10px;
+    right: 10px;
+    transform: none;
+    max-width: none;
+  }
+}
+
+@keyframes sheetIn {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+/* Fingers need more room than a mouse pointer (WCAG 2.5.5) */
+@media (pointer: coarse) {
+  .btn-chunky,
+  .btn-sm,
+  .today-row,
+  .leaderboard-row,
+  .tab-btn,
+  .tutorial-icon-btn {
+    min-height: 44px;
+  }
+  .tutorial-icon-btn,
+  .stepper-btn {
+    min-width: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

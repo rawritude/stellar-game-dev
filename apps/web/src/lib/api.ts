@@ -18,8 +18,9 @@ import type {
   TileState,
   TrapType,
   UnitKey,
+  SeasonPace,
 } from '@hex-and-dagger/game-core';
-import { signActionPayload, type ActionAuthHeaders } from './wallet';
+import { resendWalletApproval, signActionPayload, type ActionAuthHeaders } from './wallet';
 
 export type {
   ExploreTileDiscovery,
@@ -320,6 +321,98 @@ let activeWs: WebSocket | null = null;
 let currentRealmId = 1;
 let currentViewer: string | null = null;
 let wsReqCounter = 1;
+/** Whose map the open subscription shows. Snapshots for anyone else arrived late and are dropped. */
+let expectedViewer: string | null = null;
+let subscribeCounter = 0;
+let viewTokenCache: { address: string; token: string; expiresAt: number } | null = null;
+let pendingViewToken: { address: string; promise: Promise<string | null> } | null = null;
+let onViewDenied: (() => void) | null = null;
+let viewTokenRejected = false;
+
+/** Called when the server will not show the wallet's own map, so the player sees the public view instead. */
+export function setViewDeniedHandler(handler: (() => void) | null): void {
+  onViewDenied = handler;
+}
+
+async function requestViewToken(address: string, retry = true): Promise<string | null> {
+  const body = { address };
+  const auth = await signActionPayload(body);
+  if (!auth) return null;
+  const res = await fetch('/api/action/view-token', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-stellar-address': auth.address,
+      'x-stellar-timestamp': auth.timestamp,
+      'x-stellar-signature': auth.signature,
+    },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401 && retry && resendWalletApproval()) return requestViewToken(address, false);
+  if (!res.ok) throw new Error(`Could not sign in to your map (${res.status})`);
+  const data = (await res.json()) as { token: string; expiresAt: number };
+  viewTokenCache = { address, token: data.token, expiresAt: data.expiresAt };
+  return data.token;
+}
+
+/** The server shows a lord's map only to whoever can sign for that lord. Null means: use the public view. */
+async function getViewToken(address: string | null): Promise<string | null> {
+  if (!address) return null;
+  if (viewTokenCache?.address === address && viewTokenCache.expiresAt - Date.now() > 60_000) {
+    return viewTokenCache.token;
+  }
+  if (pendingViewToken?.address !== address) {
+    const entry = {
+      address,
+      promise: requestViewToken(address).finally(() => {
+        if (pendingViewToken === entry) pendingViewToken = null;
+      }),
+    };
+    pendingViewToken = entry;
+  }
+  return pendingViewToken!.promise;
+}
+
+async function sendSubscribe(asPublic = false): Promise<void> {
+  const attempt = ++subscribeCounter;
+  const viewer = currentViewer;
+  expectedViewer = viewer;
+  let viewToken: string | null = null;
+  try {
+    if (!asPublic) viewToken = await getViewToken(viewer);
+  } catch {
+    // An unreachable server is handled by reconnecting; a refusal leaves the public view
+  }
+  if (attempt !== subscribeCounter || !activeWs || activeWs.readyState !== WebSocket.OPEN) return;
+  if (viewer && !viewToken) {
+    expectedViewer = null;
+    onViewDenied?.();
+  }
+  try {
+    activeWs.send(
+      JSON.stringify({
+        type: 'subscribe',
+        realmId: currentRealmId,
+        sparse: true,
+        ...(viewToken ? { viewToken } : {}),
+      }),
+    );
+  } catch {
+    // reconnect handler will re-send subscribe
+  }
+}
+
+/** Reads something that depends on what the viewer has explored, signing in again once if the token went stale. */
+async function fetchAsViewer(path: string, viewer: string | null): Promise<Response> {
+  const attempt = async () => {
+    const token = await getViewToken(viewer).catch(() => null);
+    return fetch(path, token ? { headers: { 'x-hex-view-token': token } } : undefined);
+  };
+  const res = await attempt();
+  if (res.status !== 401) return res;
+  viewTokenCache = null;
+  return attempt();
+}
 const pendingWsActions = new Map<string, PendingWsAction>();
 
 export function getActiveRealmId(): number {
@@ -335,20 +428,7 @@ export function subscribeRealm(realmId: number, viewer?: string | null): void {
   if (viewer !== undefined) {
     currentViewer = viewer;
   }
-  if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-    try {
-      activeWs.send(
-        JSON.stringify({
-          type: 'subscribe',
-          realmId,
-          sparse: true,
-          ...(currentViewer ? { viewer: currentViewer } : {}),
-        }),
-      );
-    } catch {
-      // reconnect handler will re-send subscribe
-    }
-  }
+  if (isRealmSocketOpen()) void sendSubscribe();
 }
 
 export const switchRealmSubscription = subscribeRealm;
@@ -466,13 +546,27 @@ export function fetchCircuitArtifactViaWs(
 async function postAction(
   path: string,
   body: Record<string, unknown>,
+  timeoutMs?: number,
+): Promise<ActionResponse> {
+  try {
+    return await sendAction(path, body, timeoutMs);
+  } catch (err) {
+    // Refused before anything happened, so sending the action again is safe
+    const unknownSigner = err instanceof Error && err.message === 'Invalid Stellar Ed25519 signature';
+    if (!unknownSigner || !resendWalletApproval()) throw err;
+    return sendAction(path, body, timeoutMs);
+  }
+}
+
+async function sendAction(
+  path: string,
+  body: Record<string, unknown>,
   timeoutMs = 5000,
 ): Promise<ActionResponse> {
   const actionName = path.replace(/^\/api\/action\//, '');
   const needsAuth = !AUTH_EXEMPT_ACTIONS.has(actionName);
   const payloadWithRealm: Record<string, unknown> = {
     realmId: currentRealmId,
-    ...(needsAuth && body.fogView === undefined ? { fogView: true } : {}),
     ...body,
   };
 
@@ -502,6 +596,8 @@ async function postAction(
     headers['x-stellar-address'] = httpAuth.address;
     headers['x-stellar-timestamp'] = httpAuth.timestamp;
     headers['x-stellar-signature'] = httpAuth.signature;
+  } else if (viewTokenCache && viewTokenCache.address === currentViewer) {
+    headers['x-hex-view-token'] = viewTokenCache.token;
   }
 
   const res = await fetch(path, {
@@ -528,10 +624,7 @@ export async function fetchRealmSnapshot(
     realmId: String(realmId),
     sparse: '1',
   });
-  if (effectiveViewer) {
-    params.set('viewer', effectiveViewer);
-  }
-  const res = await fetch(`/api/realm?${params.toString()}`);
+  const res = await fetchAsViewer(`/api/realm?${params.toString()}`, effectiveViewer);
   if (!res.ok) {
     throw new Error(`Failed to fetch realm (${res.status})`);
   }
@@ -549,10 +642,7 @@ export async function fetchEvents(
   if (typeof since === 'number' && Number.isFinite(since)) {
     params.set('since', String(since));
   }
-  if (effectiveViewer) {
-    params.set('viewer', effectiveViewer);
-  }
-  const res = await fetch(`/api/events?${params.toString()}`);
+  const res = await fetchAsViewer(`/api/events?${params.toString()}`, effectiveViewer);
   if (!res.ok) {
     throw new Error(`Failed to fetch events (${res.status})`);
   }
@@ -622,7 +712,7 @@ export async function fetchShardLords(
   if (trimmed) {
     params.set('search', trimmed);
   }
-  const res = await fetch(`/api/lords?${params.toString()}`);
+  const res = await fetchAsViewer(`/api/lords?${params.toString()}`, currentViewer);
   if (!res.ok) {
     throw new Error(`Failed to fetch shard lords (${res.status})`);
   }
@@ -680,6 +770,7 @@ export async function spawnRealm(
   name?: string,
   highStakes = false,
   gridSize: 16 | 24 = 16,
+  pace: SeasonPace = 'blitz',
 ): Promise<SpawnRealmResponse> {
   const res = await fetch('/api/realms/spawn', {
     method: 'POST',
@@ -688,6 +779,7 @@ export async function spawnRealm(
       name: name?.trim() || undefined,
       highStakes,
       gridSize,
+      pace,
     }),
   });
   const data = (await res.json().catch(() => ({}))) as Partial<SpawnRealmResponse> & {
@@ -739,12 +831,7 @@ export const realmApi = {
     q: number;
     r: number;
     scanHash?: string;
-    fogView?: boolean;
-  }) =>
-    postAction('/api/action/explore-tile', {
-      ...payload,
-      fogView: payload.fogView ?? true,
-    }) as unknown as Promise<ExploreTileResponse>,
+  }) => postAction('/api/action/explore-tile', payload) as unknown as Promise<ExploreTileResponse>,
 
   harvest: (payload: { address: string; q: number; r: number }) =>
     postAction('/api/action/harvest', payload),
@@ -926,18 +1013,7 @@ export function connectRealmSocket(
       ws.onopen = () => {
         if (ws && activeWs === ws) {
           onStatus(true);
-          try {
-            ws.send(
-              JSON.stringify({
-                type: 'subscribe',
-                realmId: currentRealmId,
-                sparse: true,
-                ...(currentViewer ? { viewer: currentViewer } : {}),
-              }),
-            );
-          } catch {
-            // ignore transient send error
-          }
+          void sendSubscribe();
         }
       };
 
@@ -951,7 +1027,17 @@ export function connectRealmSocket(
             data?: RealmSnapshot | RealmSummary[] | ActionResponse;
             base64?: string;
             error?: string;
+            code?: string;
+            viewer?: string | null;
           };
+
+          if (msg.type === 'error' && msg.code === 'view_token') {
+            // Usually the server restarted since we signed in. Try once more, then settle for the public view.
+            viewTokenCache = null;
+            void sendSubscribe(viewTokenRejected);
+            viewTokenRejected = true;
+            return;
+          }
 
           if (msg.type === 'realms' && Array.isArray(msg.data)) {
             onRealms?.(msg.data as RealmSummary[]);
@@ -960,6 +1046,8 @@ export function connectRealmSocket(
 
           if (msg.type === 'snapshot' && msg.data) {
             const snap = msg.data as RealmSnapshot;
+            if ((msg.viewer ?? null) !== expectedViewer) return;
+            viewTokenRejected = false;
             const incomingRealmId = msg.realmId ?? snap.realmId;
             if (incomingRealmId !== undefined && incomingRealmId !== currentRealmId) {
               return;

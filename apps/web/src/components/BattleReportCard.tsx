@@ -164,7 +164,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
               >
                 {outcomeTitle}
               </div>
-              <div style={{ fontSize: 10.5, color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: 5, marginTop: 1 }}>
+              <div style={{ fontSize: 11.5, color: '#cbd5e1', display: 'flex', alignItems: 'center', gap: 5, marginTop: 1 }}>
                 {report.isRift && report.riftName ? (
                   <span style={{ color: '#f9a8d4', fontWeight: 700 }}>{report.riftName}</span>
                 ) : (
@@ -177,7 +177,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                     background: '#171230',
                     color: '#7dd3fc',
                     cursor: 'pointer',
-                    fontSize: 10,
+                    fontSize: 11.5,
                     padding: '1px 6px',
                   }}
                   title="Jump camera to battle hex"
@@ -214,7 +214,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
               <span
                 className="font-display"
                 style={{
-                  fontSize: 11.5,
+                  fontSize: 12,
                   fontWeight: 700,
                   color: '#fdba74',
                   overflow: 'hidden',
@@ -224,7 +224,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
               >
                 {report.attackerName}
               </span>
-              <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: '#fef08a' }}>
+              <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: '#fef08a' }}>
                 {report.attackerPower}
               </span>
             </div>
@@ -236,12 +236,12 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                 </span>
               ))}
               {UNIT_KEYS.every((k) => report.attackerSquad[k] === 0) && (
-                <span style={{ fontSize: 10, color: '#94a3b8' }}>No units</span>
+                <span style={{ fontSize: 11.5, color: '#94a3b8' }}>No units</span>
               )}
             </div>
           </div>
 
-          <span className="font-display" style={{ fontSize: 11, fontWeight: 700, color: '#c4b5fd' }}>
+          <span className="font-display" style={{ fontSize: 12, fontWeight: 700, color: '#c4b5fd' }}>
             VS
           </span>
 
@@ -251,7 +251,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
               <span
                 className="font-display"
                 style={{
-                  fontSize: 11.5,
+                  fontSize: 12,
                   fontWeight: 700,
                   color: '#7dd3fc',
                   overflow: 'hidden',
@@ -261,7 +261,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
               >
                 {report.defenderName}
               </span>
-              <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: '#5eead4' }}>
+              <span className="mono" style={{ fontSize: 12, fontWeight: 700, color: '#5eead4' }}>
                 {report.defenderPower}
               </span>
             </div>
@@ -273,7 +273,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                 </span>
               ))}
               {UNIT_KEYS.every((k) => report.defenderSquad[k] === 0) && (
-                <span style={{ fontSize: 10, color: '#94a3b8' }}>Undefended</span>
+                <span style={{ fontSize: 11.5, color: '#94a3b8' }}>Undefended</span>
               )}
             </div>
           </div>
@@ -310,7 +310,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
           >
             <span
               style={{
-                fontSize: 9,
+                fontSize: 11.5,
                 fontWeight: 700,
                 textTransform: 'uppercase',
                 letterSpacing: '0.04em',
@@ -328,7 +328,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   background: 'rgba(6, 182, 212, 0.24)',
                   color: '#a5f3fc',
                   borderColor: '#22d3ee',
-                  fontSize: 10,
+                  fontSize: 11.5,
                 }}
               >
                 <img src={BADGE_WARBAND} alt="Warband Rally" className="pixel-art" style={{ width: 13, height: 13 }} />
@@ -343,7 +343,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   background: 'rgba(13, 148, 136, 0.25)',
                   color: '#5eead4',
                   borderColor: '#2dd4bf',
-                  fontSize: 10,
+                  fontSize: 11.5,
                 }}
               >
                 <Eye size={10} /> Scout Intel +10%
@@ -357,7 +357,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   background: 'rgba(217, 119, 6, 0.24)',
                   color: '#fde68a',
                   borderColor: '#f59e0b',
-                  fontSize: 10,
+                  fontSize: 11.5,
                 }}
               >
                 <Footprints size={10} /> Long March -{100 - report.marchLogisticsPct!}%
@@ -371,7 +371,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   background: 'rgba(236, 72, 153, 0.25)',
                   color: '#fbcfe8',
                   borderColor: '#f472b6',
-                  fontSize: 10,
+                  fontSize: 11.5,
                 }}
               >
                 {trapIcon && (
@@ -388,10 +388,10 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   background: isHighCrit ? 'rgba(250, 204, 21, 0.22)' : 'rgba(56, 189, 248, 0.16)',
                   color: isHighCrit ? '#fde047' : '#7dd3fc',
                   borderColor: isHighCrit ? '#fbbf24' : '#38bdf8',
-                  fontSize: 10,
+                  fontSize: 11.5,
                 }}
               >
-                <Radio size={10} /> Crit {critMult}× {report.drandRound ? `· #${report.drandRound}` : ''}
+                <Radio size={10} /> Luck {critMult}×
               </span>
             )}
 
@@ -402,7 +402,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   background: 'rgba(251, 113, 133, 0.2)',
                   color: '#fecdd3',
                   borderColor: '#fb7185',
-                  fontSize: 10,
+                  fontSize: 11.5,
                 }}
               >
                 <ShieldAlert size={10} /> Defender Routed
@@ -415,13 +415,13 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
         {hasRewards && (
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginTop: 6 }}>
             {report.deedTransferred && (
-              <span className="badge" style={{ background: '#0f766e', color: '#99f6e4', fontSize: 10.5 }}>
+              <span className="badge" style={{ background: '#0f766e', color: '#99f6e4', fontSize: 11.5 }}>
                 <Trophy size={10} /> Deed Captured!
               </span>
             )}
 
             {(report.rewardGold ?? 0) > 0 && (
-              <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 10.5 }}>
+              <span className="badge" style={{ background: '#78350f', color: '#fde047', fontSize: 11.5 }}>
                 <Coins size={10} /> +{Math.round(report.rewardGold!)}g
               </span>
             )}
@@ -433,7 +433,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
                   background: 'rgba(192, 38, 211, 0.26)',
                   color: '#f5d0fe',
                   borderColor: '#e879f9',
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                 }}
               >
                 <Sparkles size={10} /> +{Math.round(report.essenceSiphoned!)}E Siphoned
@@ -441,7 +441,7 @@ export const BattleReportCard: React.FC<BattleReportCardProps> = ({
             )}
 
             {(report.rewardEssence ?? 0) > 0 && (
-              <span className="badge" style={{ background: '#701a75', color: '#f5d0fe', fontSize: 10.5 }}>
+              <span className="badge" style={{ background: '#701a75', color: '#f5d0fe', fontSize: 11.5 }}>
                 <Sparkles size={10} /> +{Math.round(report.rewardEssence!)}E
               </span>
             )}

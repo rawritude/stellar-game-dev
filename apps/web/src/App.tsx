@@ -1,14 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   coordKey,
-  CROWN_DEEDS_ESSENCE_TARGET,
-  CROWN_DEEDS_TARGET,
-  CROWN_ESSENCE_TARGET,
+  formatDuration,
+  previewHoldings,
   getFrontierFogCoords,
   getMaxMarchRange,
   hexDistance,
   pickBestSpawnHex,
-  UNIT_SPECS,
   type BeaconKind,
   type Bounty,
   type CartographerChart,
@@ -16,6 +14,7 @@ import {
   type ExposedHex,
   type RealmSnapshot,
   type RelicNFT,
+  type SeasonPace,
   type ScoutQueryType,
   type ScoutRequest,
   type Squad,
@@ -27,7 +26,9 @@ import {
 } from '@hex-and-dagger/game-core';
 import { HexAtlasCanvas } from './components/HexAtlasCanvas';
 import { HeaderHUD } from './components/HeaderHUD';
-import { LeftSidebarTabs } from './components/LeftSidebarTabs';
+import { LeftSidebarTabs, type LeftTab } from './components/LeftSidebarTabs';
+import { alertState, notify } from './lib/alerts';
+import { buildAgenda, crownGoal, scanRegenMs } from './lib/season';
 import { OnboardingOverlay } from './components/OnboardingOverlay';
 import { TileDrawer } from './components/TileDrawer';
 import { BattleReportCard } from './components/BattleReportCard';
@@ -46,6 +47,7 @@ import {
   isRealmSocketOpen,
   realmApi,
   spawnRealm,
+  setViewDeniedHandler,
   switchRealmSubscription,
   type ArenaDemoAgentInfo,
   type BattleReportPayload,
@@ -59,10 +61,14 @@ import {
 import { sound } from './lib/sound';
 import { RELIC_ICONS } from './lib/sprites';
 import {
-  connectFreighterWallet,
+  connectWallet,
   createQuickPlayWallet,
   importSecretWallet,
+  loadKnownLords,
   loadSavedWallet,
+  needsWalletSignIn,
+  saveWallet,
+  WalletCancelled,
   signActionPayload,
   signStellarXdr,
   type WalletIdentity,
@@ -101,6 +107,30 @@ async function computeLocalScanHash(q: number, r: number, realmId: number): Prom
 }
 
 const AUTO_REVEAL_KEY = 'hex_dagger_auto_reveal';
+
+const HOME_SHARD_KEY = 'hex_dagger_home_shard';
+const PAGE_LOADED_AT = Date.now();
+const PAGE_TITLE = document.title;
+
+function readSeen(key: string): number {
+  try {
+    return Number(localStorage.getItem(key)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const list = window.matchMedia(query);
+    const update = () => setMatches(list.matches);
+    update();
+    list.addEventListener('change', update);
+    return () => list.removeEventListener('change', update);
+  }, [query]);
+  return matches;
+}
 const ON_CHAIN_MODE_KEY = 'hex_dagger_onchain_mode';
 const TUTORIAL_STORAGE_KEY = 'hex_dagger_tutorial_v1';
 const MAX_CHRONICLE_ENTRIES = 15;
@@ -249,7 +279,7 @@ export function App() {
   const [hasConnectedOnce, setHasConnectedOnce] = useState(false);
   const [wallet, setWallet] = useState<WalletIdentity | null>(() => loadSavedWallet());
   const [selectedCoord, setSelectedCoord] = useState<{ q: number; r: number } | null>({ q: 7, r: 7 });
-  const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number } | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ q: number; r: number; nonce: number; zoom?: number | 'keep' } | null>(null);
 
   // Auto-Strike / Auto-Reveal on Arrival (default ON!)
   const [autoReveal, setAutoReveal] = useState<boolean>(() => {
@@ -288,6 +318,18 @@ export function App() {
   // Panel layout state — both side panels start collapsed on cold boot so OnboardingOverlay is the single CTA!
   const [leftCollapsed, setLeftCollapsed] = useState(true);
   const [rightCollapsed, setRightCollapsed] = useState(true);
+  const [leftTab, setLeftTab] = useState<LeftTab>('today');
+  const isPhone = useMediaQuery('(max-width: 760px)');
+
+  const onePanel = useMediaQuery('(max-width: 1499px)');
+
+  // Phones and laptops have room for the map and one panel: the one opened last wins.
+  useEffect(() => {
+    if (onePanel && !leftCollapsed) setRightCollapsed(true);
+  }, [onePanel, leftCollapsed]);
+  useEffect(() => {
+    if (onePanel && !rightCollapsed) setLeftCollapsed(true);
+  }, [onePanel, rightCollapsed]);
 
   // Dark Forest Auto-Explorer & Manual Tile Scanning state
   const [autoExplore, setAutoExplore] = useState(false);
@@ -310,6 +352,15 @@ export function App() {
 
   // Active tactical Battle Report card & modals
   const [activeBattleReport, setActiveBattleReport] = useState<BattleReportPayload | null>(null);
+  // The card covers most of an open sheet on a phone, so opening another panel puts it away.
+  // Every fight stays in the battle log.
+  useEffect(() => {
+    if (isPhone && !leftCollapsed) setActiveBattleReport(null);
+  }, [isPhone, leftCollapsed, leftTab]);
+  // A result that just arrived makes room for itself the same way
+  useEffect(() => {
+    if (isPhone && activeBattleReport) setRightCollapsed(true);
+  }, [isPhone, activeBattleReport]);
   const [showFieldGuide, setShowFieldGuide] = useState(false);
   const [dismissedWinnerKey, setDismissedWinnerKey] = useState<string | null>(null);
 
@@ -369,22 +420,31 @@ export function App() {
   const hasConnectedOnceRef = useRef(false);
   const prevWsConnectedRef = useRef(false);
   const inFlightRevealsRef = useRef<Set<string>>(new Set());
+  const autoDefendTriesRef = useRef<Map<string, number>>(new Map());
+  const autoScoutBusyRef = useRef(false);
   const scanningRef = useRef(false);
   const walletAddrRef = useRef<string | null>(wallet?.address ?? null);
   walletAddrRef.current = wallet?.address ?? null;
   const snapshotRef = useRef<RealmSnapshot | null>(null);
   snapshotRef.current = snapshot;
 
+  const dismissToast = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
   const pushToast = useCallback(
     (kind: ToastItem['kind'], message: string, link?: ToastItem['link']) => {
       const id = toastIdRef.current++;
       setToasts((prev) => [...prev.slice(-3), { id, kind, message, link }]);
       const durationMs = link ? 8500 : 4400;
-      window.setTimeout(() => {
-        setToasts((prev) => prev.filter((t) => t.id !== id));
-      }, durationMs);
+      const expire = () => {
+        // Never pull a message away from someone who has tabbed into it
+        if (document.activeElement?.closest(`[data-toast="${id}"]`)) window.setTimeout(expire, 1500);
+        else dismissToast(id);
+      };
+      window.setTimeout(expire, durationMs);
     },
-    [],
+    [dismissToast],
   );
 
   const refreshTestnetBalance = useCallback(async (address?: string) => {
@@ -590,8 +650,8 @@ export function App() {
       pushToast(
         'info',
         next
-          ? 'Auto-Reveal ON: arriving marches auto-strike & reinforce!'
-          : 'Auto-Reveal OFF: reveal arriving marches manually.',
+          ? 'Auto-Battle ON: marches strike on arrival, sieges and scouts are answered for you!'
+          : 'Auto-Battle OFF: reveal marches and answer sieges yourself.',
       );
       return next;
     });
@@ -639,7 +699,10 @@ export function App() {
         if (cancelled) return;
         if (list.length > 0) setRealms(list);
         if (recId !== undefined) setRecommendedRealmId(recId);
+        // Returning lords go back to the shard they live in; only newcomers get a suggestion.
+        const home = readSeen(HOME_SHARD_KEY);
         const targetId =
+          list.find((r) => r.realmId === home)?.realmId ??
           recId ??
           list.find((r) => !r.isCrowned && !r.crownWinner)?.realmId ??
           list[0]?.realmId ??
@@ -660,6 +723,16 @@ export function App() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    setViewDeniedHandler(() =>
+      // The sign-in card already explains a wallet that has to approve this browser again
+      needsWalletSignIn(loadSavedWallet())
+        ? undefined
+        : pushToast('error', 'This lord could not sign in, so you only see the public map.'),
+    );
+    return () => setViewDeniedHandler(null);
+  }, [pushToast]);
 
   useEffect(() => {
     if (!bootRealmReady) return;
@@ -732,6 +805,11 @@ export function App() {
       setTargetingFrom(null);
       setPickedTarget(null);
       setActiveBattleReport(null);
+      if (isPhone) {
+        // An open sheet would hide the new shard's map and its "Drop Your Critter Keep" card
+        setLeftCollapsed(true);
+        setRightCollapsed(true);
+      }
       setAutoExplore(false);
       setScanningCoord(null);
       setRiftEchoLog([]);
@@ -745,7 +823,6 @@ export function App() {
       if (summary) {
         const center = Math.floor(summary.gridSize / 2);
         setSelectedCoord({ q: center, r: center });
-        pushToast('info', `Entered ${summary.name} (${summary.gridSize}×${summary.gridSize})!`);
       }
 
       if (!isRealmSocketOpen()) {
@@ -755,24 +832,21 @@ export function App() {
             setSnapshot(snap);
             const center = Math.floor(snap.gridSize / 2);
             setSelectedCoord({ q: center, r: center });
-            if (!summary) {
-              pushToast('info', `Entered ${snap.name} (${snap.gridSize}×${snap.gridSize})!`);
-            }
           })
           .catch(() => {
             // WS reconnect will still hydrate snapshot
           });
       }
     },
-    [pushToast, realms],
+    [pushToast, realms, isPhone],
   );
 
   const handleSpawnRealm = useCallback(
-    async (name?: string, highStakes = false, gridSize: 16 | 24 = 16) => {
+    async (name?: string, highStakes = false, gridSize: 16 | 24 = 16, pace: SeasonPace = 'blitz') => {
       sound.play('click');
       setBusy(true);
       try {
-        const res = await spawnRealm(name, highStakes, gridSize);
+        const res = await spawnRealm(name, highStakes, gridSize, pace);
         setRealms(res.realms);
         handleSwitchRealm(res.realm.realmId);
         sound.play('claim');
@@ -827,12 +901,10 @@ export function App() {
             typeof res.march === 'object' && res.march !== null && 'outcomeSummary' in res.march
               ? String((res.march as { outcomeSummary?: string }).outcomeSummary ?? '')
               : '';
-          pushToast(
-            'success',
-            summary
-              ? `Auto-Revealed: ${summary}`
-              : `Auto-Revealed march at (${witness.targetQ},${witness.targetR})!`,
-          );
+          // The battle card already tells the story of a fight
+          if (!res.battleReport) {
+            pushToast('success', summary || `Your march reached (${witness.targetQ},${witness.targetR})!`);
+          }
         })
         .catch(() => {
           // Allow retry after brief cooldown on transient errors
@@ -840,6 +912,96 @@ export function App() {
             inFlightRevealsRef.current.delete(key);
           }, 4000);
         });
+    }
+  }, [autoReveal, wallet, snapshot, nowMs, activeRealmId, pushToast, recordBattleChronicle]);
+
+  // Auto-defend: agents answer sieges and scouts instantly, so give humans the same safety net.
+  // Uses only the garrison sealed in this browser; without it the manual buttons still apply.
+  useEffect(() => {
+    if (!autoReveal || !wallet || !snapshot) return;
+    const me = wallet.address;
+
+    const retryLater = (key: string) => {
+      const tries = (autoDefendTriesRef.current.get(key) ?? 0) + 1;
+      autoDefendTriesRef.current.set(key, tries);
+      if (tries < 3) window.setTimeout(() => inFlightRevealsRef.current.delete(key), 1500);
+    };
+    /** The commitment that must be opened on this hex, or null when it was never sealed. */
+    const sealedCommitment = (q: number, r: number): string | null => {
+      const rift = snapshot.rifts.find((x) => x.q === q && x.r === r && x.status === 'claimed' && x.claimer === me);
+      const tile = snapshot.tiles.find((t) => t.q === q && t.r === r);
+      return rift?.claimerCommitment ?? tile?.garrisonCommitment ?? null;
+    };
+
+    for (const march of snapshot.marches) {
+      const { revealedTargetQ: q, revealedTargetR: r } = march;
+      if (march.status !== 'awaiting_defender_reveal' || march.attacker === me) continue;
+      if (q === undefined || r === undefined) continue;
+      const rift = snapshot.rifts.find((x) => x.q === q && x.r === r && x.status === 'claimed');
+      const defender = rift?.claimer ?? snapshot.tiles.find((t) => t.q === q && t.r === r)?.owner;
+      if (defender !== me) continue;
+
+      const key = `${activeRealmId}:defend:${march.id}`;
+      if (inFlightRevealsRef.current.has(key)) continue;
+      const commitment = sealedCommitment(q, r);
+      const witness = getGarrisonWitness(me, q, r);
+      if (commitment && witness?.commitment !== commitment) continue;
+
+      inFlightRevealsRef.current.add(key);
+      void realmApi
+        .resolveBattle({
+          address: me,
+          marchId: march.id,
+          ...(commitment && witness
+            ? { defenderSquad: witness.squad, defenderTrap: witness.trap, defenderSalt: witness.salt }
+            : {}),
+        })
+        .then((res) => {
+          if (activeRealmIdRef.current !== activeRealmId) return;
+          if (res.snapshot) setSnapshot(res.snapshot);
+          if (res.battleReport) {
+            const enriched = enrichBattleReport(res.battleReport, res);
+            setActiveBattleReport(enriched);
+            recordBattleChronicle(enriched, { realmId: activeRealmId });
+          }
+          pushToast('info', `Auto-Defended the siege at (${q},${r})`);
+        })
+        .catch(() => retryLater(key));
+    }
+
+    const scout = snapshot.scouts.find((s) => {
+      if (s.defender !== me || s.status !== 'pending' || nowMs >= s.deadlineAt) return false;
+      if (inFlightRevealsRef.current.has(`${activeRealmId}:scout:${s.id}`)) return false;
+      const witness = getGarrisonWitness(me, s.q, s.r);
+      return Boolean(witness && witness.commitment === sealedCommitment(s.q, s.r));
+    });
+    if (scout && !autoScoutBusyRef.current) {
+      const key = `${activeRealmId}:scout:${scout.id}`;
+      inFlightRevealsRef.current.add(key);
+      autoScoutBusyRef.current = true; // one proof at a time
+      void (async () => {
+        try {
+          const proved = await proveScoutResponseBrowser({
+            witness: getGarrisonWitness(me, scout.q, scout.r)!,
+            queryType: scout.queryType,
+            threshold: scout.threshold,
+          });
+          const res = await realmApi.respondScout({
+            address: me,
+            requestId: scout.id,
+            meetsThreshold: proved.meetsThreshold,
+            proof: proved.proof,
+            publicSignals: proved.publicSignals,
+            provingMs: proved.provingMs,
+          });
+          if (res.snapshot && activeRealmIdRef.current === activeRealmId) setSnapshot(res.snapshot);
+          pushToast('info', `Auto-Answered a scout at (${scout.q},${scout.r}) without leaking counts`);
+        } catch {
+          retryLater(key);
+        } finally {
+          autoScoutBusyRef.current = false;
+        }
+      })();
     }
   }, [autoReveal, wallet, snapshot, nowMs, activeRealmId, pushToast, recordBattleChronicle]);
 
@@ -917,25 +1079,57 @@ export function App() {
     }
   };
 
-  const handleConnectFreighter = async () => {
+  /** Uses the name a lord already has on this shard. */
+  const findLord = (address: string) => snapshotRef.current?.lords[address];
+
+  /** Starts playing as a lord that is already saved in this browser. */
+  const enterAsLord = async (lord: WalletIdentity) => {
+    setWallet(lord);
+    // Signing in again as the same lord changes no address, so ask for that lord's map explicitly
+    switchRealmSubscription(activeRealmIdRef.current, lord.address);
+    registeredAddrRef.current = lord.address;
+    const res = await realmApi.register({
+      address: lord.address,
+      callsign: lord.callsign,
+      isAgent: false,
+      color: lord.color,
+    });
+    if (res.snapshot) setSnapshot(res.snapshot);
+    sound.play('claim');
+  };
+
+  const handleConnectWallet = async () => {
     sound.play('click');
     setBusy(true);
     try {
-      const connected = await connectFreighterWallet();
-      setWallet(connected);
-      registeredAddrRef.current = null;
-      const res = await realmApi.register({
-        address: connected.address,
-        callsign: connected.callsign,
-        isAgent: false,
-        color: connected.color,
-      });
-      if (res.snapshot) setSnapshot(res.snapshot);
-      sound.play('claim');
-      pushToast('success', `Freighter connected as ${connected.callsign}!`);
+      const connected = await connectWallet(findLord);
+      await enterAsLord(connected);
+      pushToast('success', `Signed in as ${connected.callsign}. Your wallet will ask again in 24 hours.`);
+    } catch (err) {
+      if (err instanceof WalletCancelled) return;
+      sound.play('error');
+      pushToast('error', err instanceof Error ? err.message : 'Your wallet could not connect');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchLord = async (address: string) => {
+    const lord = loadKnownLords().find((l) => l.address === address);
+    if (!lord) return;
+    if (needsWalletSignIn(lord)) {
+      await handleConnectWallet();
+      return;
+    }
+    sound.play('click');
+    setBusy(true);
+    try {
+      saveWallet(lord);
+      await enterAsLord(lord);
+      pushToast('success', `Playing as ${lord.callsign}`);
     } catch (err) {
       sound.play('error');
-      pushToast('error', err instanceof Error ? err.message : 'Freighter connection failed');
+      pushToast('error', err instanceof Error ? err.message : 'Could not switch lord');
     } finally {
       setBusy(false);
     }
@@ -945,7 +1139,7 @@ export function App() {
     sound.play('click');
     setBusy(true);
     try {
-      const imported = await importSecretWallet(secret);
+      const imported = await importSecretWallet(secret, findLord);
       setWallet(imported);
       registeredAddrRef.current = null;
       const res = await realmApi.register({
@@ -979,7 +1173,26 @@ export function App() {
   const handleSelectTile = (q: number, r: number) => {
     sound.play('click');
     setSelectedCoord({ q, r });
+    // On a phone the sheet would open on top of the hex that was just tapped.
+    if (isPhone) {
+      setFocusRequest({ q, r, nonce: Date.now(), zoom: 'keep' });
+      setActiveBattleReport(null);
+    }
     setRightCollapsed(false);
+  };
+
+  /** Lets the player tap a target. A phone needs the sheet out of the way and the whole range in view. */
+  const startTargeting = (q: number, r: number) => {
+    setTargetingFrom({ q, r });
+    if (!isPhone) return;
+    setActiveBattleReport(null);
+    setRightCollapsed(true);
+    setFocusRequest({ q, r, nonce: Date.now(), zoom: 0.6 });
+  };
+
+  const stopTargeting = () => {
+    setTargetingFrom(null);
+    if (isPhone) setRightCollapsed(false);
   };
 
   const handleFocusTile = (q: number, r: number) => {
@@ -1160,7 +1373,7 @@ export function App() {
     setIsClaimingKeep(true);
     try {
       const activeWallet = await ensureWallet();
-      const starterSquad: Squad = { vanguard: 3, ranger: 2, arcanist: 1, raider: 2 };
+      const starterSquad: Squad = { vanguard: 3, ranger: 3, arcanist: 2, raider: 2 };
       const starterTrap: TrapType = 0;
 
       setProvingLabel(`Sealing starter Critter Keep at (${q},${r}) with garrison_commit…`);
@@ -1271,7 +1484,6 @@ export function App() {
           q,
           r,
           scanHash,
-          fogView: true,
         });
         if (res.snapshot && activeRealmIdRef.current === realmId) {
           setSnapshot(res.snapshot);
@@ -1384,7 +1596,7 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('recruit');
-      pushToast('success', `Queued +${count} ${UNIT_SPECS[unit].name}${count === 1 ? '' : 's'} at (${q},${r})!`);
+      pushToast('success', `Recruiting ${count} critter${count === 1 ? '' : 's'} at (${q},${r})`);
       completeTutorialStep('recruit_build');
     } catch (err) {
       sound.play('error');
@@ -1709,10 +1921,7 @@ export function App() {
         typeof res.march === 'object' && res.march !== null && 'outcomeSummary' in res.march
           ? String((res.march as { outcomeSummary?: string }).outcomeSummary ?? '')
           : '';
-      pushToast(
-        'success',
-        summary || `Target (${w.targetQ},${w.targetR}) revealed!`,
-      );
+      if (!res.battleReport) pushToast('success', summary || `Your march reached (${w.targetQ},${w.targetR})!`);
     } catch (err) {
       inFlightRevealsRef.current.delete(key);
       sound.play('error');
@@ -1738,18 +1947,24 @@ export function App() {
       };
 
       if (asDefender && march.revealedTargetQ !== undefined && march.revealedTargetR !== undefined) {
-        const witness = getGarrisonWitness(wallet.address, march.revealedTargetQ, march.revealedTargetR);
-        if (!witness) {
-          throw new Error(
-            `No local ZK garrison witness found for (${march.revealedTargetQ},${march.revealedTargetR})!`,
-          );
+        const { revealedTargetQ: q, revealedTargetR: r } = march;
+        const sealed = Boolean(
+          snapshot?.tiles.find((t) => t.q === q && t.r === r)?.garrisonCommitment ||
+            snapshot?.rifts.find((x) => x.q === q && x.r === r && x.claimer === wallet.address)?.claimerCommitment,
+        );
+        const witness = getGarrisonWitness(wallet.address, q, r);
+        if (sealed && !witness) {
+          throw new Error(`No local ZK garrison witness found for (${q},${r})!`);
         }
-        payload = {
-          ...payload,
-          defenderSquad: witness.squad,
-          defenderTrap: witness.trap,
-          defenderSalt: witness.salt,
-        };
+        // An unsealed hex has nothing to reveal: it defends with a default squad.
+        if (sealed && witness) {
+          payload = {
+            ...payload,
+            defenderSquad: witness.squad,
+            defenderTrap: witness.trap,
+            defenderSalt: witness.salt,
+          };
+        }
       }
 
       const res = await realmApi.resolveBattle(payload);
@@ -1778,7 +1993,7 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('upgrade');
-      pushToast('success', `SEP-50 Relic #${tokenId} equipped at (${q},${r})!`);
+      pushToast('success', `Relic #${tokenId} equipped at (${q},${r})!`);
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Equip Relic failed');
@@ -1800,13 +2015,13 @@ export function App() {
         'success',
         mintedRelic
           ? `Rift collapsed! Loot burst + Relic "${mintedRelic.name}" (#${mintedRelic.tokenId})!`
-          : 'Rift collapsed! Loot burst + SEP-50 Relic NFT minted!',
+          : 'Rift collapsed! Loot burst + a Relic!',
       );
 
       // Non-blocking real Testnet SEP-50 Relic NFT mint when On-Chain Mode is ON
       if (onChainMode && mintedRelic) {
         const targetRealmId = activeRealmIdRef.current;
-        pushToast('info', `Minting SEP-50 Relic "${mintedRelic.name}" on Stellar Testnet…`);
+        pushToast('info', `Minting Relic "${mintedRelic.name}" on Stellar Testnet…`);
         void realmApi
           .testnetMintRelic({
             address: activeWallet.address,
@@ -1823,7 +2038,7 @@ export function App() {
             sound.play('zkSeal');
             pushToast(
               'success',
-              `SEP-50 Relic #${mintRes.tokenId} minted on Testnet Ledger #${mintRes.ledger}!`,
+              `Relic #${mintRes.tokenId} minted on Testnet Ledger #${mintRes.ledger}!`,
               mintRes.explorerUrl
                 ? { label: `TX ${mintRes.txHash.slice(0, 6)}…${mintRes.txHash.slice(-4)}`, href: mintRes.explorerUrl }
                 : undefined,
@@ -1953,7 +2168,7 @@ export function App() {
       if (res.snapshot) setSnapshot(res.snapshot);
       else await refreshRealm();
       sound.play('zkSeal');
-      pushToast('success', 'Staked Treaty accepted & active!');
+      pushToast('success', 'Treaty signed. You both earn more trade Gold.');
     } catch (err) {
       sound.play('error');
       pushToast('error', err instanceof Error ? err.message : 'Accept Treaty failed');
@@ -2055,7 +2270,6 @@ export function App() {
           r,
           kind,
           ...(note ? { note } : {}),
-          fogView: true,
         };
         const auth = await signActionPayload(body);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2112,7 +2326,6 @@ export function App() {
           address: activeWallet.address,
           q,
           r,
-          fogView: true,
         };
         const auth = await signActionPayload(body);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -2480,8 +2693,6 @@ export function App() {
   // Dark Forest Auto-Explorer loop (1600ms cadence, auto-pauses when fully explored or recharging energy)
   const frontierListRef = useRef(frontierList);
   frontierListRef.current = frontierList;
-  const myTilesRef = useRef(myTiles);
-  myTilesRef.current = myTiles;
   useEffect(() => {
     if (!autoExplore || !hasStronghold || !wallet) return;
     if (snapshot?.fogMode === false) {
@@ -2499,11 +2710,7 @@ export function App() {
       // Pause silently if scan energy is empty, auto-resuming once +1 energy regenerates
       const energyInfo = scanEnergyRef.current;
       if (energyInfo && energyInfo.energy < 1) {
-        let maxWtLv = 0;
-        for (const t of myTilesRef.current) {
-          if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
-        }
-        const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
+        const regenMs = scanRegenMs(snapshotRef.current, wallet.address);
         const gained = Math.floor(Math.max(0, Date.now() - energyInfo.updatedAt) / regenMs);
         const effective = Math.min(energyInfo.max, energyInfo.energy + gained);
         if (effective < 1) {
@@ -2578,18 +2785,6 @@ export function App() {
     }
   }, [exploreMode, hasStronghold, tutorial.enabled, tutorial.dismissed, completeTutorialStep]);
 
-  const handleToggleTutorialEnabled = useCallback(() => {
-    sound.play('click');
-    setTutorial((prev) => {
-      const nextEnabled = !prev.enabled;
-      return {
-        ...prev,
-        enabled: nextEnabled,
-        dismissed: nextEnabled ? false : prev.dismissed,
-      };
-    });
-  }, []);
-
   const handleStartTutorial = useCallback(() => {
     sound.play('click');
     manualTutorialStartRef.current = true;
@@ -2651,11 +2846,7 @@ export function App() {
           const energyInfo = scanEnergyRef.current;
           let canScanNow = true;
           if (energyInfo && energyInfo.energy < 1) {
-            let maxWtLv = 0;
-            for (const t of myTilesRef.current) {
-              if (t.structures.watchtower > maxWtLv) maxWtLv = t.structures.watchtower;
-            }
-            const regenMs = Math.max(2000, 5000 - maxWtLv * 800);
+            const regenMs = scanRegenMs(snap, wallet?.address ?? null);
             const gained = Math.floor(Math.max(0, Date.now() - energyInfo.updatedAt) / regenMs);
             canScanNow = Math.min(energyInfo.max, energyInfo.energy + gained) >= 1;
           }
@@ -2672,7 +2863,7 @@ export function App() {
         setFocusRequest({ q: keep.q, r: keep.r, nonce: Date.now() });
         setRightCollapsed(false);
         setRequestedDrawerTab({ tab: 'march', nonce: drawerTabNonceRef.current++ });
-        setTargetingFrom({ q: keep.q, r: keep.r });
+        startTargeting(keep.q, keep.r);
         return;
       }
 
@@ -2715,15 +2906,93 @@ export function App() {
         completeTutorialStep('hunt_rift');
       }
     },
-    [myTiles, handleDropBestKeep, handleExploreTile, pushToast, completeTutorialStep],
+    [myTiles, handleDropBestKeep, handleExploreTile, pushToast, completeTutorialStep, isPhone],
   );
 
   const tutorialAllComplete = useMemo(
     () => TUTORIAL_STEPS.every((s) => tutorial.completedSteps.includes(s.id)),
     [tutorial.completedSteps],
   );
+  // Catching up: what needs attention now, and what happened since the last visit.
+  const agenda = useMemo(
+    () =>
+      snapshot && wallet
+        ? buildAgenda(snapshot, wallet.address, nowMs, previewHoldings(snapshot, wallet.address, nowMs).fullAt)
+        : [],
+    [snapshot, wallet, nowMs],
+  );
+  const seenKey = wallet ? `hex_dagger_seen_${activeRealmId}_${wallet.address}` : null;
+  const newestInboxId = snapshot?.realmId === activeRealmId ? (snapshot.inbox?.[0]?.id ?? 0) : 0;
+  const todayOpen = !leftCollapsed && leftTab === 'today';
+  const [lastSeenId, setLastSeenId] = useState(0);
+  const greetedRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!seenKey || newestInboxId === 0 || greetedRef.current === seenKey) return;
+    greetedRef.current = seenKey;
+    const seen = readSeen(seenKey);
+    setLastSeenId(seen);
+    const happenedWhileAway = (snapshot?.inbox?.[0]?.timestamp ?? 0) < PAGE_LOADED_AT;
+    if (happenedWhileAway && newestInboxId > seen) {
+      setLeftTab('today');
+      setLeftCollapsed(false);
+    }
+  }, [seenKey, newestInboxId]);
+
+  useEffect(() => {
+    if (!hasStronghold || snapshot?.realmId !== activeRealmId) return;
+    try {
+      localStorage.setItem(HOME_SHARD_KEY, String(activeRealmId));
+    } catch {
+      // without storage the next visit simply starts on the suggested shard
+    }
+  }, [hasStronghold, snapshot?.realmId, activeRealmId]);
+
+  // Remember what was shown, but keep it marked as new until the panel closes.
+  useEffect(() => {
+    if (!seenKey || !todayOpen || newestInboxId === 0) return;
+    try {
+      localStorage.setItem(seenKey, String(newestInboxId));
+    } catch {
+      // storage is full or blocked; entries simply stay marked as new
+    }
+  }, [seenKey, todayOpen, newestInboxId]);
+  useEffect(() => {
+    if (seenKey && !todayOpen && greetedRef.current === seenKey) setLastSeenId(readSeen(seenKey));
+  }, [seenKey, todayOpen]);
+
+  // News for a tab in the background: a count in the title, and notifications if the player wants them.
+  const unseenCount = (snapshot?.inbox ?? []).filter((e) => e.id > lastSeenId).length;
+  const underSiege = agenda.some((a) => a.tone === 'danger');
+  useEffect(() => {
+    document.title = underSiege ? `Under attack! · ${PAGE_TITLE}` : unseenCount > 0 ? `(${unseenCount}) ${PAGE_TITLE}` : PAGE_TITLE;
+  }, [underSiege, unseenCount]);
+
+  const alertedRef = useRef<{ key: string; ids: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!seenKey || snapshot?.realmId !== activeRealmId) return;
+    const news = [
+      ...agenda.filter((a) => a.tone !== 'wait' && !a.id.startsWith('seal:')).map((a) => ({ id: `${a.id}:${a.tone}`, text: a.title })),
+      ...(snapshot.inbox ?? []).map((e) => ({ id: `event:${e.id}`, text: e.summary })),
+    ];
+    const known = alertedRef.current;
+    if (known?.key === seenKey && document.hidden && alertState() === 'on') {
+      for (const n of news.filter((x) => !known.ids.has(x.id)).slice(0, 3)) notify(n.text, n.id);
+    }
+    alertedRef.current = { key: seenKey, ids: new Set(news.map((n) => n.id)) };
+  }, [agenda, seenKey, snapshot, activeRealmId]);
+
   const showTutorialCoach = Boolean(hasStronghold && tutorial.enabled && !tutorial.dismissed);
-  const showTutorialSpotlight = Boolean(showTutorialCoach && !tutorial.minimized && !tutorialAllComplete);
+  // With the left panel open on a laptop, the full card would sit on top of the map's middle.
+  const coachCramped = onePanel && !isPhone && !leftCollapsed;
+  const coachMinimized = tutorial.minimized || coachCramped;
+  // Where Auto-Scan looks only matters while it runs, or while the guide points at it
+  const showScanMode = Boolean(
+    snapshot?.fogMode &&
+      hasStronghold &&
+      (autoExplore || (showTutorialCoach && !coachMinimized && tutorial.activeStep === 'hunt_rift')),
+  );
+  const showTutorialSpotlight = Boolean(showTutorialCoach && !coachMinimized && !tutorialAllComplete);
 
   // 5-stage progression hint guiding players from Keep drop all the way to Crown Victory
   const nextStepHint = useMemo(() => {
@@ -2750,7 +3019,7 @@ export function App() {
     if (!hasClaimedRift) {
       return 'Follow Rift Seismic Echoes (Auto-Scan) to find & raid a Rift Dungeon!';
     }
-    return `Delve claimed Rifts & upgrade Keep/Vault to race for the Crown (${CROWN_ESSENCE_TARGET}E or ${CROWN_DEEDS_TARGET} Deeds + ${CROWN_DEEDS_ESSENCE_TARGET}E)!`;
+    return `Delve claimed Rifts & upgrade Keep/Vault to race for the Crown : ${crownGoal(snapshot).text}.`;
   }, [snapshot, myTiles, wallet?.address]);
 
   const handleBattleReport = useCallback(
@@ -2849,13 +3118,15 @@ export function App() {
         selectedCoord={selectedCoord}
         onSelectTile={handleSelectTile}
         targetingFrom={targetingFrom}
+        pickedTarget={pickedTarget}
         targetingMaxRange={maxMarchRange}
         onPickTarget={(q, r) => {
           sound.play('click');
           setPickedTarget({ q, r });
-          setTargetingFrom(null);
-          pushToast('info', `Stealth target locked: (${q},${r})!`);
+          stopTargeting();
+          if (isPhone) setFocusRequest({ q, r, nonce: Date.now(), zoom: 'keep' });
         }}
+        onTargetOutOfRange={(dist, max) => pushToast('info', `Too far: ${dist} hexes away, and marches reach ${max}.`)}
         focusRequest={focusRequest}
         onBattleReport={handleBattleReport}
         leftCollapsed={leftCollapsed}
@@ -2885,8 +3156,15 @@ export function App() {
           sound.play('click');
           setShowFieldGuide(true);
         }}
+        onOpenToday={() => {
+          sound.play('click');
+          setLeftTab('today');
+          setLeftCollapsed(false);
+        }}
         onQuickPlay={handleQuickPlay}
-        onConnectFreighter={handleConnectFreighter}
+        onConnectWallet={handleConnectWallet}
+        walletNeedsSignIn={needsWalletSignIn(wallet)}
+        onSwitchLord={(address) => void handleSwitchLord(address)}
         onImportSecret={handleImportSecret}
         onHarvestAll={() => void handleHarvestAll()}
         realms={realms}
@@ -2906,8 +3184,6 @@ export function App() {
         fundingTestnet={fundingTestnet}
         onFundTestnet={() => void handleFundTestnet()}
         onRefreshTestnetBalance={() => void refreshTestnetBalance()}
-        onAnchorDrandPulse={() => void handleAnchorDrandPulse()}
-        anchoringDrand={anchoringDrand}
         selectedCoord={selectedCoord}
         onEquipRelic={handleEquipRelic}
         onFocusTile={handleFocusTile}
@@ -2925,14 +3201,12 @@ export function App() {
             <div className="targeting-banner">
               <Crosshair size={17} style={{ flexShrink: 0 }} />
               <span>
-                Range ≤ {maxMarchRange} from ({targetingFrom.q},{targetingFrom.r}):{' '}
-                <b style={{ color: '#a7f3d0' }}>Emerald = Reinforce</b> ·{' '}
-                <b style={{ color: '#fbcfe8' }}>Magenta = Rift</b> ·{' '}
-                <b style={{ color: '#fef08a' }}>Amber/Red = Conquer</b>
+                Tap a target up to {maxMarchRange} hexes away.{' '}
+                <span className="targeting-legend">Green: reinforce. Pink: Rift. Amber or red: conquer.</span>
               </span>
               <button
                 className="btn-chunky btn-slate btn-sm"
-                onClick={() => setTargetingFrom(null)}
+                onClick={stopTargeting}
               >
                 <X size={13} /> Cancel
               </button>
@@ -2972,7 +3246,7 @@ export function App() {
                   <div
                     className="mono"
                     style={{
-                      fontSize: 10,
+                      fontSize: 11.5,
                       color: 'rgba(226, 232, 240, 0.85)',
                       display: 'flex',
                       flexWrap: 'wrap',
@@ -3034,7 +3308,7 @@ export function App() {
                       border: `1.5px solid ${border}`,
                       background: bg,
                       color,
-                      fontSize: 10.5,
+                      fontSize: 11.5,
                       fontWeight: 700,
                       cursor: 'pointer',
                       boxShadow: '0 2px 0 #0e0a20, 0 0 12px rgba(0,0,0,0.4)',
@@ -3048,7 +3322,7 @@ export function App() {
                       <AlertTriangle size={11} color="#fb7185" />
                     )}
                     <span className="mono">
-                      {kindLabel} ({b.q},{b.r}) · {secsLeft}s
+                      {kindLabel} ({b.q},{b.r}) · {formatDuration(secsLeft * 1000)}
                     </span>
                   </button>
                 );
@@ -3074,7 +3348,7 @@ export function App() {
                       border: '1.5px solid #fb7185',
                       background: 'linear-gradient(135deg, rgba(159, 18, 57, 0.94) 0%, rgba(146, 64, 14, 0.92) 100%)',
                       color: '#fef3c7',
-                      fontSize: 10.5,
+                      fontSize: 11.5,
                       fontWeight: 700,
                       cursor: 'pointer',
                       boxShadow: '0 2px 0 #0e0a20, 0 0 14px rgba(244, 63, 94, 0.4)',
@@ -3082,7 +3356,7 @@ export function App() {
                   >
                     <Radio size={11} color="#fda4af" />
                     <span className="mono">
-                      EXPOSED ({e.q},{e.r}) · {secsLeft}s
+                      EXPOSED ({e.q},{e.r}) · {formatDuration(secsLeft * 1000)}
                     </span>
                   </button>
                 );
@@ -3093,8 +3367,9 @@ export function App() {
       )}
 
       {/* Compact Floating Strip above bottom-left map bar: In-Flight March Pill + Explore Mode Cycle Pill */}
-      {(myActiveMarches.length > 0 || (Boolean(snapshot?.fogMode) && hasStronghold)) && (
+      {(myActiveMarches.length > 0 || showScanMode) && (
         <div
+          className="status-strip"
           style={{
             position: 'fixed',
             bottom: 62,
@@ -3108,7 +3383,7 @@ export function App() {
             transition: 'left 220ms cubic-bezier(0.22, 1, 0.36, 1)',
           }}
         >
-          {Boolean(snapshot?.fogMode) && hasStronghold && (() => {
+          {showScanMode && (() => {
             const mMeta = EXPLORE_MODE_META[exploreMode];
             return (
               <button
@@ -3126,7 +3401,7 @@ export function App() {
                   border: `1.5px solid ${mMeta.color}`,
                   background: 'rgba(20, 15, 43, 0.94)',
                   color: mMeta.color,
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   cursor: 'pointer',
                   boxShadow: '0 2px 0 #0e0a20',
@@ -3164,8 +3439,8 @@ export function App() {
               : primary.status === 'awaiting_defender_reveal'
                 ? forceReady
                   ? 'Resolve Ready!'
-                  : `Def ${defSecs}s`
-                : `${secsToImpact}s`;
+                  : `Defender has ${formatDuration(defSecs * 1000)}`
+                : formatDuration(secsToImpact * 1000);
             return (
               <div
                 style={{
@@ -3180,7 +3455,7 @@ export function App() {
                     ? 'rgba(120, 53, 15, 0.94)'
                     : 'rgba(20, 15, 43, 0.94)',
                   color: '#fef3c7',
-                  fontSize: 10.5,
+                  fontSize: 11.5,
                   fontWeight: 700,
                   boxShadow: '0 2px 0 #0e0a20',
                 }}
@@ -3195,7 +3470,7 @@ export function App() {
                     type="button"
                     disabled={busy}
                     className="btn-chunky btn-gold btn-sm"
-                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    style={{ padding: '2px 7px', fontSize: 11.5, borderRadius: 999 }}
                     onClick={() => void handleRevealMarch(primary)}
                   >
                     Reveal
@@ -3205,7 +3480,7 @@ export function App() {
                     type="button"
                     disabled={busy}
                     className="btn-chunky btn-pink btn-sm"
-                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    style={{ padding: '2px 7px', fontSize: 11.5, borderRadius: 999 }}
                     onClick={() => void handleResolveBattle(primary, false)}
                   >
                     Resolve
@@ -3214,7 +3489,7 @@ export function App() {
                   <button
                     type="button"
                     className="btn-chunky btn-slate btn-sm"
-                    style={{ padding: '2px 7px', fontSize: 10, borderRadius: 999 }}
+                    style={{ padding: '2px 7px', fontSize: 11.5, borderRadius: 999 }}
                     onClick={() => {
                       sound.play('click');
                       handleFocusTile(hasTarget ? targetQ : primary.fromQ, hasTarget ? targetR : primary.fromR);
@@ -3232,27 +3507,25 @@ export function App() {
       {/* Zero-Confusion 1-Click Bottom-Center Onboarding Card */}
       {snapshot && !hasStronghold && !targetingFrom && !showVictoryModal && (
         <OnboardingOverlay
+          snapshot={snapshot}
+          realms={realms}
+          onSwitchRealm={handleSwitchRealm}
           busy={busy}
           proving={isClaimingKeep}
           leftCollapsed={leftCollapsed}
           rightCollapsed={rightCollapsed}
-          suggestedCoord={suggestedSpawnCoord}
           onDropKeep={() => void handleDropBestKeep()}
-          tutorialEnabled={tutorial.enabled}
-          onToggleTutorial={handleToggleTutorialEnabled}
-          onOpenFieldGuide={() => {
-            sound.play('click');
-            setShowFieldGuide(true);
-          }}
+          signInAs={needsWalletSignIn(wallet) ? wallet!.callsign : null}
+          onSignIn={() => void handleConnectWallet()}
         />
       )}
 
       {/* Interactive 6-Step Play-By-Doing Tutorial Coach */}
-      {showTutorialCoach && !showVictoryModal && (
+      {showTutorialCoach && !showVictoryModal && !(isPhone && (!leftCollapsed || !rightCollapsed || targetingFrom || activeBattleReport)) && (
         <TutorialCoach
           activeStep={tutorial.activeStep}
           completedSteps={tutorial.completedSteps}
-          minimized={tutorial.minimized}
+          minimized={coachMinimized}
           leftCollapsed={leftCollapsed}
           hasTopBanner={Boolean(targetingFrom)}
           allComplete={tutorialAllComplete}
@@ -3263,7 +3536,8 @@ export function App() {
           onRunStepAction={(step) => void handleTutorialAction(step)}
           onToggleMinimize={() => {
             sound.play('click');
-            setTutorial((prev) => ({ ...prev, minimized: !prev.minimized }));
+            if (coachCramped) setLeftCollapsed(true);
+            setTutorial((prev) => ({ ...prev, minimized: coachCramped ? false : !prev.minimized }));
           }}
           onSkip={handleDismissTutorial}
           onFinish={handleFinishTutorial}
@@ -3293,6 +3567,10 @@ export function App() {
         onClaimBounty={handleClaimBounty}
         onCancelBounty={handleCancelBounty}
         onAnchorProofOnChain={handleAnchorProofOnChain}
+        onAnchorDrandPulse={
+          onChainMode && Number(testnetXlmBalance ?? 0) > 0 ? () => void handleAnchorDrandPulse() : undefined
+        }
+        anchoringDrand={anchoringDrand}
         anchoringProofId={anchoringProofId}
         battleChronicle={battleChronicle}
         onOpenBattleReport={(report) => {
@@ -3304,6 +3582,10 @@ export function App() {
         arenaAgents={arenaAgentsByRealm[activeRealmId] ?? []}
         collapsed={leftCollapsed}
         onCollapsedChange={setLeftCollapsed}
+        tab={leftTab}
+        onTabChange={setLeftTab}
+        agenda={agenda}
+        lastSeenId={lastSeenId}
       />
 
       {/* Right Contextual Action Drawer */}
@@ -3317,15 +3599,15 @@ export function App() {
         pickedTarget={pickedTarget}
         onStartTargeting={(fromQ, fromR) => {
           sound.play('click');
-          setTargetingFrom({ q: fromQ, r: fromR });
+          startTargeting(fromQ, fromR);
         }}
-        onCancelTargeting={() => setTargetingFrom(null)}
+        onCancelTargeting={stopTargeting}
         onSelectTile={handleFocusTile}
         onQuickTargetTile={handleQuickTargetTile}
         onClaimStronghold={handleClaimStronghold}
         onUpgradeStructure={handleUpgradeStructure}
         onRecruit={handleRecruit}
-        onHarvest={handleHarvest}
+        onHarvest={onChainMode ? handleHarvest : undefined}
         onCommitGarrison={handleCommitGarrison}
         onLaunchStealthMarch={handleLaunchStealthMarch}
         onRequestScout={handleRequestScout}
@@ -3343,7 +3625,7 @@ export function App() {
           selectedCoord && frontierKeySet.has(coordKey(selectedCoord.q, selectedCoord.r)),
         )}
         scanningCoord={scanningCoord}
-        nextStepHint={showTutorialCoach && !tutorial.minimized ? null : nextStepHint}
+        nextStepHint={showTutorialCoach && !coachMinimized ? null : nextStepHint}
         activeTutorialStep={showTutorialSpotlight ? tutorial.activeStep : null}
         requestedTab={requestedDrawerTab}
         collapsed={rightCollapsed}
@@ -3369,6 +3651,7 @@ export function App() {
         toasts={toasts}
         leftCollapsed={leftCollapsed}
         hasBattleReport={Boolean(activeBattleReport)}
+        onDismiss={dismissToast}
       />
 
       {/* Joyful Dismissible Shard Crowned! Victory Podium Modal */}
@@ -3397,7 +3680,7 @@ export function App() {
                 alt="Shard Crown"
                 className="pixel-art float-bob victory-crown-sprite"
               />
-              <span className="badge" style={{ background: '#854d0e', color: '#fef08a', fontSize: 10.5 }}>
+              <span className="badge" style={{ background: '#854d0e', color: '#fef08a', fontSize: 11.5 }}>
                 <Trophy size={11} /> Season {seasonNumber} Complete
               </span>
               <h2 className="font-display victory-title">Shard Crowned!</h2>
@@ -3426,7 +3709,7 @@ export function App() {
                       background: 'rgba(13, 148, 136, 0.25)',
                       color: '#5eead4',
                       borderColor: '#2dd4bf',
-                      fontSize: 11,
+                      fontSize: 12,
                     }}
                   >
                     Crowned with {winnerWarbandName}
@@ -3515,7 +3798,7 @@ export function App() {
                             {lord.callsign}
                           </span>
                         </span>
-                        <span className="mono" style={{ fontSize: 11, color: '#f9a8d4', flexShrink: 0 }}>
+                        <span className="mono" style={{ fontSize: 12, color: '#f9a8d4', flexShrink: 0 }}>
                           {Math.floor(lord.essence)} Ess · {deeds}T
                         </span>
                       </div>
@@ -3550,6 +3833,7 @@ export function App() {
       {/* Quick Rules & RPS Cheat-Sheet Field Guide Modal */}
       {showFieldGuide && (
         <FieldGuideModal
+          snapshot={snapshot}
           onClose={() => setShowFieldGuide(false)}
           onStartTutorial={handleStartTutorial}
         />

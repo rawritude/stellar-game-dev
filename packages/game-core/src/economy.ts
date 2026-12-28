@@ -1,15 +1,19 @@
 import {
-  MAX_SCAN_ENERGY,
-  SCAN_ENERGY_REGEN_MS,
+  LAND_ESSENCE_PER_MIN,
   SPACE_ZONE_META,
+  STRUCTURE_ESSENCE_PER_MIN,
+  getPaceRules,
   getSpaceZone,
+  harvestStorageMs,
   hexNeighbors,
   type CataclysmEvent,
   type LordProfile,
+  type RealmSnapshot,
   type RelicNFT,
   type StakedTreaty,
   type TileState,
-} from '@hex-and-dagger/game-core';
+} from './index.js';
+import { MAX_SCAN_ENERGY, SCAN_ENERGY_REGEN_MS } from './fog.js';
 
 export interface LordEconomySummary {
   ownedTileCount: number;
@@ -33,17 +37,18 @@ export interface ScanEnergyState {
   regenMs: number;
 }
 
-export function getScanEnergyRegenMs(maxWatchtowerLv: number): number {
-  return Math.max(2000, SCAN_ENERGY_REGEN_MS - maxWatchtowerLv * 800);
+export function getScanEnergyRegenMs(maxWatchtowerLv: number, scale = 1): number {
+  return Math.max(2000, SCAN_ENERGY_REGEN_MS - maxWatchtowerLv * 800) * scale;
 }
 
 export function computeEffectiveScanEnergy(
   lord: LordProfile,
   maxWatchtowerLv: number,
   now = Date.now(),
+  regenScale = 1,
 ): ScanEnergyState {
   const maxScanEnergy = lord.maxScanEnergy ?? MAX_SCAN_ENERGY;
-  const regenMs = getScanEnergyRegenMs(maxWatchtowerLv);
+  const regenMs = getScanEnergyRegenMs(maxWatchtowerLv, regenScale);
   const baseEnergy = typeof lord.scanEnergy === 'number' ? lord.scanEnergy : maxScanEnergy;
   const baseUpdatedAt =
     typeof lord.scanEnergyUpdatedAt === 'number' ? lord.scanEnergyUpdatedAt : now;
@@ -203,12 +208,10 @@ export function computeTileEssencePerMin(params: {
   gridSize?: number;
 }): number {
   const { tile, hasCrown, domainLinks = 0, gridSize = 16 } = params;
-  let epm = 1.0;
-  if (tile.structures.keep >= 3) epm += 8.0;
-  else if (tile.structures.keep >= 2) epm += 5.0;
-  if (tile.structures.vault >= 3) epm += 8.0;
-  else if (tile.structures.vault >= 2) epm += 5.0;
-  if (domainLinks >= 3) epm += 1.5;
+  let epm = LAND_ESSENCE_PER_MIN;
+  epm += STRUCTURE_ESSENCE_PER_MIN[tile.structures.keep] ?? 0;
+  epm += STRUCTURE_ESSENCE_PER_MIN[tile.structures.vault] ?? 0;
+  if (domainLinks >= 3) epm += 0.6;
   const zone = getSpaceZone(tile.q, tile.r, gridSize);
   if (zone === 'core') epm += SPACE_ZONE_META.core.essencePerMin;
   if (tile.biome === 'marsh') epm *= 1.25;
@@ -299,6 +302,7 @@ export function computeEnrichedLords(params: {
   relics: readonly RelicNFT[];
   treaties: readonly StakedTreaty[];
   now?: number;
+  scanRegenScale?: number;
 }): Record<string, LordProfile> {
   const { lords, tiles, gridSize, yieldMultiplier, activeCataclysm, relics, treaties } = params;
   const now = params.now ?? Date.now();
@@ -357,7 +361,7 @@ export function computeEnrichedLords(params: {
     const roundedGross = Math.round(grossYieldPerMin);
     const netIncomePerMin = roundedGross - upkeepPerMin;
     const maxWt = maxWatchtowerByLord.get(address) ?? 0;
-    const energyState = computeEffectiveScanEnergy(lord, maxWt, now);
+    const energyState = computeEffectiveScanEnergy(lord, maxWt, now, params.scanRegenScale);
 
     enrichedLords[address] = {
       ...lord,
@@ -371,4 +375,63 @@ export function computeEnrichedLords(params: {
   }
 
   return enrichedLords;
+}
+
+export interface HoldingsPreview {
+  /** Gold and Essence waiting in the lord's hexes right now. */
+  gold: number;
+  essence: number;
+  goldPerMin: number;
+  upkeepPerMin: number;
+  essencePerMin: number;
+  /** When each hex stops storing income; in the past if it is already full. */
+  fullAt: Array<{ q: number; r: number; at: number }>;
+}
+
+/** What a harvest would pay, by the same rules the World Node uses. Limit it to one hex with `only`. */
+export function previewHoldings(
+  snapshot: RealmSnapshot,
+  address: string,
+  now: number,
+  only?: { q: number; r: number },
+): HoldingsPreview {
+  const rules = getPaceRules(snapshot.pace);
+  const { gridSize } = snapshot;
+  // Snapshots can be sparse, and neighbours are looked up by position.
+  const byPosition: TileState[] = [];
+  for (const t of snapshot.tiles) byPosition[t.r * gridSize + t.q] = t;
+
+  const owned = snapshot.tiles.filter((t) => t.owner === address);
+  const treatyBonus = getActiveTreatyPartnerBonus(address, snapshot.treaties);
+  const { upkeepPerMin } = computeUpkeepBracket(
+    owned.length,
+    owned.reduce((sum, t) => sum + t.reserveUnits, 0),
+  );
+  const out: HoldingsPreview = { gold: 0, essence: 0, goldPerMin: 0, upkeepPerMin, essencePerMin: 0, fullAt: [] };
+
+  for (const tile of owned) {
+    if (only && (tile.q !== only.q || tile.r !== only.r)) continue;
+    const domainLinks = countDomainLinks(tile, byPosition, gridSize);
+    const hasCrown = hasCrownOfShards(address, snapshot.relics, tile);
+    const gold = computeTileGrossYieldPerMin({
+      tile,
+      yieldMultiplier: snapshot.yieldMultiplier ?? 1,
+      activeCataclysm: snapshot.activeCataclysm,
+      domainLinks,
+      treatyBonus,
+      hasCrown,
+      gridSize,
+    });
+    const essence = computeTileEssencePerMin({ tile, hasCrown, domainLinks, gridSize });
+    const capMs = harvestStorageMs(tile.structures.vault, rules);
+    const minutes = Math.min(capMs, Math.max(0, now - tile.lastHarvestAt)) / 60_000 / rules.timeScale;
+    out.gold += (gold - upkeepPerMin / owned.length) * minutes;
+    out.essence += essence * minutes;
+    out.goldPerMin += gold;
+    out.essencePerMin += essence;
+    out.fullAt.push({ q: tile.q, r: tile.r, at: tile.lastHarvestAt + capMs });
+  }
+  out.gold = Math.max(0, Math.floor(out.gold));
+  out.essence = Math.floor(out.essence);
+  return out;
 }

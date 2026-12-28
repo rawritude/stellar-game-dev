@@ -17,10 +17,11 @@
  * Usage:
  *   pnpm test:dark-forest
  *   pnpm --filter @hex-and-dagger/node exec tsx ../../scripts/test-dark-forest.mjs
- *   HEX_NODE_URL=http://localhost:3001 node scripts/test-dark-forest.mjs
+ *   HEX_OBSERVER_KEY=<same as the node> HEX_NODE_URL=http://localhost:3001 node scripts/test-dark-forest.mjs
  */
 
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -42,6 +43,13 @@ const {
 } = await import(path.join(ROOT_DIR, 'circuits/prover.mjs'));
 
 const NODE_URL = (process.env.HEX_NODE_URL || 'http://localhost:3001').replace(/\/+$/, '');
+
+// The suite compares what lords see with the real map, so the node must be started with the same key.
+const OBSERVER_KEY = process.env.HEX_OBSERVER_KEY ?? '';
+if (OBSERVER_KEY.length < 16) {
+  console.error('Set HEX_OBSERVER_KEY (16+ characters) here and on the World Node to run this suite.');
+  process.exit(1);
+}
 const WS_URL = NODE_URL.replace(/^http/, 'ws') + '/ws';
 const EXPLORE_PACE_MS = 490;
 const COMPASS_DIRS = new Set(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']);
@@ -98,9 +106,12 @@ function hexNeighbors(q, r, gridSize) {
   return out;
 }
 
+const walletsByAddress = new Map();
 function makeWallet(label) {
   const kp = Keypair.random();
-  return { kp, address: kp.publicKey(), label };
+  const wallet = { kp, address: kp.publicKey(), label };
+  walletsByAddress.set(wallet.address, wallet);
+  return wallet;
 }
 
 function buildSignedRequest(realmId, wallet, body = {}) {
@@ -154,8 +165,9 @@ async function signedRealmPost(realmId, wallet, endpoint, body = {}) {
   return { res, status: res.status, data };
 }
 
-async function getJson(urlPath) {
-  const res = await fetch(`${NODE_URL}${urlPath}`);
+/** Reads with a wallet's view token, or the whole map with the observer key when `headers` says so. */
+async function getJson(urlPath, headers = {}) {
+  const res = await fetch(`${NODE_URL}${urlPath}`, { headers });
   let data = {};
   try {
     data = await res.json();
@@ -165,11 +177,22 @@ async function getJson(urlPath) {
   return { res, status: res.status, data };
 }
 
+const viewTokens = new Map();
+async function viewHeaders(address) {
+  if (!viewTokens.has(address)) {
+    const res = await signedPost(1, walletsByAddress.get(address), 'view-token');
+    assert.equal(res.status, 200, `view-token failed (${res.status}): ${res.data.error}`);
+    viewTokens.set(address, res.data.token);
+  }
+  return { 'x-hex-view-token': viewTokens.get(address) };
+}
+
 async function getRealm(realmId, opts = {}) {
   const params = new URLSearchParams({ realmId: String(realmId) });
   if (opts.viewer) params.set('viewer', opts.viewer);
   if (opts.sparse) params.set('sparse', '1');
-  const { status, data } = await getJson(`/api/realm?${params.toString()}`);
+  const headers = opts.viewer ? await viewHeaders(opts.viewer) : { 'x-hex-observer-key': OBSERVER_KEY };
+  const { status, data } = await getJson(`/api/realm?${params.toString()}`, headers);
   assert.equal(status, 200, `GET /api/realm?${params} failed (${status}): ${JSON.stringify(data)}`);
   return data;
 }
@@ -528,7 +551,7 @@ async function runSuite() {
       'Expected distant corner (0,0) to be unexplored for newly registered Alice',
     );
 
-    const eventsRes = await getJson(`/api/events?realmId=${shardId}&viewer=${encodeURIComponent(alice.address)}`);
+    const eventsRes = await getJson(`/api/events?realmId=${shardId}&viewer=${encodeURIComponent(alice.address)}`, await viewHeaders(alice.address));
     assert.equal(eventsRes.status, 200, `GET /api/events failed (${eventsRes.status})`);
     for (const evt of eventsRes.data.events ?? []) {
       const coords = extractEventCoords(evt.payload);
@@ -544,6 +567,7 @@ async function runSuite() {
 
     const deedRes = await getJson(
       `/api/sep50/deed/0/0?realmId=${shardId}&viewer=${encodeURIComponent(alice.address)}`,
+      await viewHeaders(alice.address),
     );
     assert.equal(
       deedRes.status,
@@ -1169,6 +1193,101 @@ async function runSuite() {
     }
 
     return `coords=${chart.coords.length}, tampered=400, imported=${importRes.data.importedCount}, scanEnergy=${eveEnergyBefore ?? 'n/a'}->${eveEnergyAfter ?? 'n/a'}`;
+  });
+
+  // 11. Every way to read the map must respect the fog, whoever the client claims to be
+  await check(11, 'Fog Bypass Attempts (anonymous, spoofed viewer, sockets, events, charts, purses)', async () => {
+    // Charlie's Keep was never exposed; Alice's was, by check 9
+    const { tiles } = await getRealm(shardId);
+    const charlieTile = tiles.find((t) => t.owner === charlie.address && t.isStronghold);
+    const charlieKey = coordKey(charlieTile.q, charlieTile.r);
+    const seesCharlie = (snap) =>
+      snap.tiles.some((t) => t.owner === charlie.address) || snap.recentEvents.some((e) => leaksCharlie(e.payload));
+    const leaksCharlie = (payload) => extractEventCoords(payload).some((c) => coordKey(c.q, c.r) === charlieKey);
+    const realmUrl = `/api/realm?realmId=${shardId}`;
+    const asCharlie = `&viewer=${encodeURIComponent(charlie.address)}`;
+    // Mallory shares no Warband or border with Charlie
+    const mallory = makeWallet('DF-Mallory');
+    await registerLord(shardId, mallory);
+    const malloryHeaders = await viewHeaders(mallory.address);
+
+    const anonymous = await getJson(realmUrl);
+    assert.equal(anonymous.status, 200);
+    assert.equal(anonymous.data.fogMode, true, 'Anonymous view must be fogged');
+    assert.equal(seesCharlie(anonymous.data), false, 'Anonymous view leaked Charlie');
+    const lit = anonymous.data.tiles.filter((t) => t.visibility !== 'unexplored').length;
+    assert.ok(lit < 60, `Anonymous view shows ${lit} of ${anonymous.data.tiles.length} hexes`);
+    assert.ok(
+      anonymous.data.recentProofs.length > 0 && anonymous.data.recentProofs.every((p) => p.publicSignals.length === 0),
+      'Proof signals contain march origins and must be hidden',
+    );
+
+    const forged = `${charlie.address}.${Date.now() + 60_000}.${Buffer.alloc(32, 7).toString('base64url')}`;
+    const spoofed = await getJson(realmUrl + asCharlie);
+    const stolen = await getJson(realmUrl + asCharlie, malloryHeaders);
+    const forgedToken = await getJson(realmUrl, { 'x-hex-view-token': forged });
+    const badObserver = await getJson(realmUrl, { 'x-hex-observer-key': 'x'.repeat(24) });
+    assert.deepEqual(
+      [spoofed.status, stolen.status, forgedToken.status, badObserver.status],
+      [401, 403, 401, 403],
+      'spoofed viewer / other lord\'s token / forged token / wrong observer key',
+    );
+
+    const events = await getJson(`/api/events?realmId=${shardId}`);
+    assert.equal(events.data.events.some((e) => leaksCharlie(e.payload)), false, 'Anonymous events leaked Charlie');
+    const deed = await getJson(`/api/sep50/deed/${charlieTile.q}/${charlieTile.r}?realmId=${shardId}`);
+    assert.equal(deed.status, 403, 'Anonymous deed lookup must be refused');
+
+    const lordsUrl = `/api/lords?realmId=${shardId}&search=${charlie.address}`;
+    const purse = async (headers) => (await getJson(lordsUrl, headers)).data.lords[0].gold;
+    assert.equal(await purse(), 0, 'Anonymous lord search leaked gold');
+    assert.equal(await purse(malloryHeaders), 0, 'Rival lord search leaked gold');
+    assert.ok((await purse(await viewHeaders(charlie.address))) > 0, 'Charlie must still see their own gold');
+    const ladder = await getJson(`/api/ladder?search=${charlie.address}`);
+    assert.equal(ladder.data.entries[0].gold, undefined, 'Ladder leaked gold');
+
+    const subscribe = (fields) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(WS_URL);
+        const timer = setTimeout(() => reject(new Error('No WebSocket reply to subscribe')), 4000);
+        ws.on('error', reject);
+        ws.on('open', () => ws.send(JSON.stringify({ type: 'subscribe', realmId: shardId, ...fields })));
+        ws.on('message', (raw) => {
+          const msg = JSON.parse(raw.toString());
+          if (msg.type !== 'snapshot' && msg.type !== 'error') return;
+          clearTimeout(timer);
+          ws.close();
+          resolve(msg);
+        });
+      });
+    const wsSpoof = await subscribe({ viewer: charlie.address });
+    assert.deepEqual([wsSpoof.type, wsSpoof.status], ['error', 401], 'WebSocket viewer must be proved');
+    const wsAnonymous = await subscribe({});
+    assert.equal(seesCharlie(wsAnonymous.data), false, 'Anonymous WebSocket leaked Charlie');
+    const wsCharlie = await subscribe({ viewToken: (await viewHeaders(charlie.address))['x-hex-view-token'] });
+    assert.ok(seesCharlie(wsCharlie.data), 'Charlie must see their own hexes over WebSocket');
+
+    // Actions used to return the whole map unless the client asked for fog
+    const action = await signedPost(shardId, mallory, 'create-warband', { name: 'DF-Moles', fogView: false });
+    assert.equal(action.status, 200, action.data.error);
+    assert.equal(action.data.snapshot.fogMode, true, 'Action reply must be fogged');
+    assert.equal(seesCharlie(action.data.snapshot), false, 'Action reply leaked Charlie');
+    const beacon = await signedRealmPost(shardId, mallory, 'beacon?fog=0', {
+      q: charlieTile.q, r: charlieTile.r, kind: 'danger', fogView: false,
+    });
+    assert.equal(beacon.status, 400, 'Beacon on an unexplored hex must fail with fog switched off');
+
+    // A chart of the whole map, signed with the fallback key that used to be in the source
+    const coords = Array.from({ length: 576 }, (_, i) => [i % 24, Math.floor(i / 24)]);
+    const body = { v: 1, realmId: shardId, seasonNumber: 1, gridSize: 24, exportedBy: mallory.address, coords };
+    const oldSecret = createHash('sha256').update('hex-and-dagger-map-chart-v1:local-node-key').digest('hex');
+    const { v: version, ...rest } = body;
+    const forgedChart = await signedRealmPost(shardId, mallory, 'map-import', {
+      chart: { version, ...rest, signature: createHmac('sha256', oldSecret).update(JSON.stringify(body)).digest('hex') },
+    });
+    assert.equal(forgedChart.status, 400, 'Chart signed with the public key must be refused');
+
+    return `anonymous=${lit}/576 hexes, spoof=401, stolen=403, forged=401, ws=401, deed=403, chart=400`;
   });
 
   const passed = results.filter((r) => r.ok).length;

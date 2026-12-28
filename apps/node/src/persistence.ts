@@ -7,6 +7,8 @@ import type {
   CrownWinner,
   DrandPulse,
   GameEvent,
+  InboxEntry,
+  SeasonPace,
   LordProfile,
   OnChainTxReceipt,
   PinnedZkIntel,
@@ -84,7 +86,15 @@ export interface PersistedRealmState {
   usedMarchCommitments?: string[];
   riftEssenceRemainder?: Record<string, number>;
   tileEssenceRemainder?: Record<string, number>;
+  /** Private: secrets behind unresolved march/Rift rolls. Never include these in a snapshot. */
+  rollSecrets?: Record<string, string>;
   exploredByLord?: Record<string, string[]>;
+  pace?: SeasonPace;
+  seasonStartedAt?: number;
+  seasonEndsAt?: number | null;
+  pastWinners?: Array<CrownWinner & { seasonNumber: number }>;
+  inboxes?: Record<string, InboxEntry[]>;
+  cooldowns?: Partial<Record<'gold' | 'scoutSlash' | 'rebirth' | 'warband' | 'broadcast', Record<string, number>>>;
 }
 
 export interface PersistedWorldFile {
